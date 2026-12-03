@@ -94,25 +94,33 @@ export const generateTokens = (id, type, companyId = null, tokenVersion = 0, acc
   return { accessToken, refreshToken };
 };
 
-export const setTokenCookies = (res, accessToken, refreshToken, accessMode = "Browser") => {
+export const isHttpsRequest = (req) => {
+  if (process.env.NODE_ENV === "production") return true;
+  if (!req) return false;
+  if (req.secure) return true;
+  const proto = String(req.headers?.["x-forwarded-proto"] || "").toLowerCase();
+  return proto.split(",")[0].trim() === "https";
+};
+
+export const getAuthCookieOptions = (req = null, maxAge = undefined) => {
+  const opts = {
+    httpOnly: true,
+    secure: isHttpsRequest(req),
+    sameSite: "lax",
+    path: "/",
+  };
+  if (typeof maxAge === "number") {
+    opts.maxAge = maxAge;
+  }
+  return opts;
+};
+
+export const setTokenCookies = (res, accessToken, refreshToken, accessMode = "Browser", req = null) => {
   const isApp = accessMode === "App";
   const accessMaxAge = isApp ? 30 * DAY_MS : 1 * DAY_MS;
   const refreshMaxAge = isApp ? 365 * DAY_MS : 1 * DAY_MS;
 
-  res.cookie("accessToken", accessToken, {
-    httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
-    sameSite: "lax",
-    path: "/",
-    maxAge: accessMaxAge,
-  });
-
-  res.cookie("refreshToken", refreshToken, {
-    httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
-    sameSite: "lax",
-    path: "/",
-    maxAge: refreshMaxAge,
-  });
+  res.cookie("accessToken", accessToken, getAuthCookieOptions(req, accessMaxAge));
+  res.cookie("refreshToken", refreshToken, getAuthCookieOptions(req, refreshMaxAge));
 };
 

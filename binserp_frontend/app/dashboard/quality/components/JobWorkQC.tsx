@@ -1,5 +1,6 @@
 "use client";
 
+import { getSessionAuthFlag } from "@/src/lib/session";
 import React, { useState, useEffect, useMemo } from "react";
 import axios from "axios";
 import {
@@ -154,7 +155,7 @@ export default function JobWorkQC() {
   useEffect(() => {
     const fetchCompanyInfo = async () => {
       try {
-        const token = localStorage.getItem("token");
+        const token = getSessionAuthFlag();
         const res = await axios.get(`${API_BASE_URL}/api/store/company-info`, {
           headers: { Authorization: `Bearer ${token}` }
         });
@@ -171,7 +172,7 @@ export default function JobWorkQC() {
   // Fetch Quality Masters
   const fetchQualityMasters = async () => {
     try {
-      const token = localStorage.getItem("token");
+      const token = getSessionAuthFlag();
       const res = await axios.get(`${API_BASE_URL}/api/quality/master`, {
         headers: { Authorization: `Bearer ${token}` }
       });
@@ -187,7 +188,7 @@ export default function JobWorkQC() {
   const fetchAllData = async () => {
     setLoading(true);
     try {
-      const token = localStorage.getItem("token");
+      const token = getSessionAuthFlag();
       const [pendingRes, historyRes] = await Promise.all([
         axios.get(`${API_BASE_URL}/api/quality/jobwork/pending`, {
           headers: { Authorization: `Bearer ${token}` }
@@ -345,7 +346,7 @@ export default function JobWorkQC() {
 
     setSubmitting(true);
     try {
-      const token = localStorage.getItem("token");
+      const token = getSessionAuthFlag();
       const recQty = Number(selectedLot.receivedQuantity || 0);
       const rejQty = Math.max(0, Math.min(recQty, Number(formData.rejectedQuantity || 0)));
       const rewQty = Math.max(0, Math.min(recQty - rejQty, Number(formData.reworkQuantity || 0)));

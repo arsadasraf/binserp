@@ -1,5 +1,6 @@
 "use client";
 
+import { getSessionAuthFlag } from "@/src/lib/session";
 import React, { useState, useEffect } from "react";
 import { 
     Users, Target, DollarSign, ArrowUpRight, TrendingUp, Award, 
@@ -16,7 +17,7 @@ export default function CRMOverview() {
     const fetchStats = async () => {
         setLoading(true);
         try {
-            const token = localStorage.getItem("token");
+            const token = getSessionAuthFlag();
             const res = await apiGet("/api/crm/stats", token);
             setStats(res.data || null);
         } catch (err) {

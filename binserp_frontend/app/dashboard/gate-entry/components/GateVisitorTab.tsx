@@ -1,5 +1,6 @@
 "use client";
 
+import { getSessionAuthFlag } from "@/src/lib/session";
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import axios from 'axios';
 import Webcam from 'react-webcam';
@@ -85,7 +86,7 @@ export default function GateVisitorTab({ initialViewMode = 'active' }: { initial
     const loadVisitors = useCallback(async () => {
         try {
             setLoading(true);
-            const token = localStorage.getItem('token');
+            const token = getSessionAuthFlag();
             let url = `${API_BASE_URL}/api/visitor/active`;
             let params = {};
 
@@ -192,7 +193,7 @@ export default function GateVisitorTab({ initialViewMode = 'active' }: { initial
 
         try {
             setEditLoading(true);
-            const token = localStorage.getItem('token');
+            const token = getSessionAuthFlag();
             await axios.put(`${API_BASE_URL}/api/visitor/${editingVisitorId}`, {
                 name: editVisitorName,
                 companyName: editCompanyName,
@@ -225,7 +226,7 @@ export default function GateVisitorTab({ initialViewMode = 'active' }: { initial
         if (!confirm("Are you sure you want to DELETE this visitor log? This action cannot be undone.")) return;
 
         try {
-            const token = localStorage.getItem('token');
+            const token = getSessionAuthFlag();
             await axios.delete(`${API_BASE_URL}/api/visitor/${id}`, {
                 headers: { Authorization: `Bearer ${token}` }
             });
@@ -246,7 +247,7 @@ export default function GateVisitorTab({ initialViewMode = 'active' }: { initial
         if (!confirm("Confirm Check Out?")) return;
         try {
             setCheckoutLoading(id);
-            const token = localStorage.getItem('token');
+            const token = getSessionAuthFlag();
             await axios.put(`${API_BASE_URL}/api/visitor/${id}/checkout`, {}, {
                 headers: { Authorization: `Bearer ${token}` }
             });
@@ -341,7 +342,7 @@ export default function GateVisitorTab({ initialViewMode = 'active' }: { initial
 
         try {
             setEntryLoading(true);
-            const token = localStorage.getItem('token');
+            const token = getSessionAuthFlag();
             await axios.post(`${API_BASE_URL}/api/visitor`, {
                 name: visitorName,
                 companyName,

@@ -1,5 +1,6 @@
 "use client";
 
+import { getSessionAuthFlag } from "@/src/lib/session";
 import React, { useState, useEffect, useCallback } from 'react';
 import axios from 'axios';
 import { Activity, History, Search, User, CheckCircle2, LogOut, Clock, X, Save, Edit2, Trash2 } from 'lucide-react';
@@ -58,7 +59,7 @@ export default function GateEmployeeMovementTab({ initialViewMode = 'active' }: 
 
     const loadEmployees = useCallback(async () => {
         try {
-            const token = localStorage.getItem('token');
+            const token = getSessionAuthFlag();
             const res = await axios.get(`${API_BASE_URL}/api/hr/employee`, {
                 headers: { Authorization: `Bearer ${token}` }
             });
@@ -71,7 +72,7 @@ export default function GateEmployeeMovementTab({ initialViewMode = 'active' }: 
     const loadMovements = useCallback(async () => {
         try {
             setLoading(true);
-            const token = localStorage.getItem('token');
+            const token = getSessionAuthFlag();
             let url = `${API_BASE_URL}/api/employee-movement/active`;
             let params = {};
 
@@ -170,7 +171,7 @@ export default function GateEmployeeMovementTab({ initialViewMode = 'active' }: 
 
         try {
             setEditLoading(true);
-            const token = localStorage.getItem('token');
+            const token = getSessionAuthFlag();
             await axios.put(`${API_BASE_URL}/api/employee-movement/${editingMovementId}`, {
                 employee: editSelectedEmployee,
                 reason: editReason,
@@ -197,7 +198,7 @@ export default function GateEmployeeMovementTab({ initialViewMode = 'active' }: 
         if (!confirm("Are you sure you want to DELETE this employee movement log? This action cannot be undone.")) return;
 
         try {
-            const token = localStorage.getItem('token');
+            const token = getSessionAuthFlag();
             await axios.delete(`${API_BASE_URL}/api/employee-movement/${id}`, {
                 headers: { Authorization: `Bearer ${token}` }
             });
@@ -224,7 +225,7 @@ export default function GateEmployeeMovementTab({ initialViewMode = 'active' }: 
         if (!confirm("Confirm Return?")) return;
         try {
             setCheckoutLoading(id);
-            const token = localStorage.getItem('token');
+            const token = getSessionAuthFlag();
             await axios.put(`${API_BASE_URL}/api/employee-movement/in/${id}`, {}, {
                 headers: { Authorization: `Bearer ${token}` }
             });
@@ -252,7 +253,7 @@ export default function GateEmployeeMovementTab({ initialViewMode = 'active' }: 
 
         try {
             setEntryLoading(true);
-            const token = localStorage.getItem('token');
+            const token = getSessionAuthFlag();
             await axios.post(`${API_BASE_URL}/api/employee-movement/out`, {
                 employee: selectedEmployee,
                 reason,

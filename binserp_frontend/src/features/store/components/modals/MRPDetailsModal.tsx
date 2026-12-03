@@ -3,11 +3,12 @@ import {
   X, Layers, Calendar, User, FileText, CheckCircle2, 
   Package, Clock, Check, Building2, Truck, ShieldCheck,
   RefreshCw, ChevronRight, ChevronDown, Download, Boxes, AlertTriangle, Cpu, Wrench,
-  Wallet, TrendingUp, IndianRupee
+  Wallet, TrendingUp, IndianRupee, FileSpreadsheet, Loader2
 } from 'lucide-react';
 import { apiGet, apiPost } from '@/src/lib/api';
 import { getCurrencySymbol } from '@/src/utils/currencyHelper';
 import { generateNestedBOMPDF } from '@/src/utils/generateNestedBOMPDF';
+import { exportMrpPlanPreviewToExcel } from '@/src/utils/mrpMatrixExcelHelper';
 import { ItemNameAndDescription, getItemDescription } from '@/src/utils/itemDisplayHelper';
 import LinkedCustomerPOsModal from '@/src/features/store/components/modals/LinkedCustomerPOsModal';
 import MRPBudgetModal from '@/src/features/store/components/modals/MRPBudgetModal';
@@ -23,6 +24,7 @@ interface MRPDetailsModalProps {
 export default function MRPDetailsModal({ isOpen, onClose, mrpPlan, onPlanUpdated }: MRPDetailsModalProps) {
   const [currentPlan, setCurrentPlan] = useState(mrpPlan);
   const [syncingBOM, setSyncingBOM] = useState(false);
+  const [exportingExcel, setExportingExcel] = useState(false);
   const [loadingGRN, setLoadingGRN] = useState(false);
   const [fgGrnHistory, setFgGrnHistory] = useState<any[]>([]);
   const [loadingOutwardPOs, setLoadingOutwardPOs] = useState(false);
@@ -307,6 +309,24 @@ export default function MRPDetailsModal({ isOpen, onClose, mrpPlan, onPlanUpdate
     ? Number(currentPlan.projectedMarginPercentage)
     : (totalIncome > 0 ? Math.round((projectedGrossProfit / totalIncome) * 10000) / 100 : 0);
 
+  const handleExportPlanExcel = async () => {
+    if (!currentPlan || exportingExcel) return;
+    try {
+      setExportingExcel(true);
+      await exportMrpPlanPreviewToExcel({
+        mrpPlan: currentPlan,
+        fgItems,
+        rmRequirements,
+        boRequirements,
+        linkedOutwardPOs,
+      });
+    } catch (err) {
+      console.error("Failed to export MRP Demand Plan to Excel:", err);
+    } finally {
+      setExportingExcel(false);
+    }
+  };
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-3 md:p-4 lg:p-5 bg-slate-950/75 backdrop-blur-md animate-in fade-in duration-200">
       <div className="bg-white dark:bg-slate-900 rounded-2xl sm:rounded-3xl w-full max-w-[96vw] 2xl:max-w-[1750px] xl:max-w-[1600px] lg:max-w-7xl max-h-[95vh] flex flex-col shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden">
@@ -418,6 +438,21 @@ export default function MRPDetailsModal({ isOpen, onClose, mrpPlan, onPlanUpdate
                 </button>
               );
             })()}
+
+            <button
+              type="button"
+              onClick={handleExportPlanExcel}
+              disabled={exportingExcel}
+              className="px-3 py-1.5 bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 font-bold text-xs rounded-xl border border-emerald-200 dark:border-emerald-800 transition-all flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              title="Download 3-Sheet Excel (Planned Items Summary, PO-Wise Complete Details & BOM Material Requirements)"
+            >
+              {exportingExcel ? (
+                <Loader2 size={13} className="animate-spin text-emerald-600 dark:text-emerald-400" />
+              ) : (
+                <FileSpreadsheet size={13} className="text-emerald-600 dark:text-emerald-400" />
+              )}
+              <span>{exportingExcel ? "Exporting..." : "Export Excel"}</span>
+            </button>
 
             <button
               type="button"

@@ -1,5 +1,6 @@
 "use client";
 
+import { getSessionAuthFlag } from "@/src/lib/session";
 import { useState, useEffect } from "react";
 import { Plus, Trash2, Search, Edit2, X, Zap } from "lucide-react";
 import axios from "axios";
@@ -29,7 +30,7 @@ export default function SkillMaster() {
 
     const fetchSkills = async () => {
         try {
-            const token = localStorage.getItem("token");
+            const token = getSessionAuthFlag();
             const response = await axios.get(
                 `${API_BASE_URL}/api/hr/skill`,
                 { headers: { Authorization: `Bearer ${token}` } }
@@ -62,7 +63,7 @@ export default function SkillMaster() {
 
         setSubmitting(true);
         try {
-            const token = localStorage.getItem("token");
+            const token = getSessionAuthFlag();
             const headers = { Authorization: `Bearer ${token}` };
             const url = `${API_BASE_URL}/api/hr/skill`;
 
@@ -90,7 +91,7 @@ export default function SkillMaster() {
     const handleDelete = async (id: string) => {
         if (!confirm("Are you sure you want to delete this skill?")) return;
         try {
-            const token = localStorage.getItem("token");
+            const token = getSessionAuthFlag();
             await axios.delete(
                 `${API_BASE_URL}/api/hr/skill/${id}`,
                 { headers: { Authorization: `Bearer ${token}` } }

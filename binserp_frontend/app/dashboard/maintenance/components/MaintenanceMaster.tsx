@@ -1,5 +1,6 @@
 "use client";
 
+import { getSessionAuthFlag } from "@/src/lib/session";
 import { useState, useEffect } from "react";
 import axios from "axios";
 import { API_BASE_URL } from "@/src/utils/config";
@@ -65,7 +66,7 @@ function PreventiveScheduleForm() {
 
     const fetchMachines = async () => {
         try {
-            const token = localStorage.getItem("token");
+            const token = getSessionAuthFlag();
             const response = await axios.get(`${API_BASE_URL}/api/ppc/machine`, {
                 headers: { Authorization: `Bearer ${token}` }
             });
@@ -82,7 +83,7 @@ function PreventiveScheduleForm() {
 
     const handleCreate = async () => {
         try {
-            const token = localStorage.getItem("token");
+            const token = getSessionAuthFlag();
             await axios.post(`${API_BASE_URL}/api/maintenance/preventive/schedule`, {
                 ...formData,
                 checklist: formData.checklist.split(',').map(s => s.trim())

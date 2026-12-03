@@ -13,11 +13,12 @@
 
 "use client";
 
+import { getSessionAuthFlag } from "@/src/lib/session";
 import React, { useState, useEffect, useMemo, useRef, useCallback } from "react";
 import {
     X, Plus, Trash2, Package, User, Calendar, Hash, FileText, Truck,
     CheckCircle2, AlertTriangle, Cog, Layers, FlaskConical,
-    ArrowRightLeft, ShoppingCart, Building2, RotateCcw
+    ArrowRightLeft, ShoppingCart, Building2, RotateCcw, Eye
 } from "lucide-react";
 import { DCModalProps, RmBoItem, CompanyInfo } from "@/src/features/store/types/store.types";
 import SearchableSelect, { SearchableOption } from "../SearchableSelect";
@@ -33,10 +34,13 @@ interface ExtendedDCModalProps extends DCModalProps {
     companyInfo?: CompanyInfo;
 }
 
-export type ItemCategoryType = 'fg' | 'rm' | 'bo' | 'consumable';
+export type ItemCategoryType = 'fg' | 'rm' | 'bo' | 'consumable' | 'jobwork' | 'service';
+export type DCType = 'sales' | 'jobwork' | 'service';
 
 interface DCItemEntry {
     itemType: ItemCategoryType;
+    poId?: string;
+    poNumber?: string;
     poItemId?: string;
     fgItem?: string;
     rawMaterial?: string;
@@ -66,11 +70,15 @@ export default function DCModal({
     companyInfo,
 }: ExtendedDCModalProps) {
     const [dcNumber, setDcNumber] = useState("");
+    const [dcType, setDcType] = useState<DCType>("sales");
     const [date, setDate] = useState(new Date().toISOString().split("T")[0]);
     const [customer, setCustomer] = useState("");
     const [customerName, setCustomerName] = useState("");
     const [customerAddress, setCustomerAddress] = useState("");
     const [customerPoReference, setCustomerPoReference] = useState("");
+    const [selectedCustomerPoNumbers, setSelectedCustomerPoNumbers] = useState<string[]>([]);
+    const [showPoItemsPreview, setShowPoItemsPreview] = useState(false);
+    const [selectedPoItemKeys, setSelectedPoItemKeys] = useState<string[]>([]);
     const [currency, setCurrency] = useState("INR");
     const [customExchangeRate, setCustomExchangeRate] = useState<number | undefined>(undefined);
     const [isEditingExchangeRate, setIsEditingExchangeRate] = useState(false);
@@ -103,7 +111,7 @@ export default function DCModal({
         let isMounted = true;
         const fetchMasterCompany = async () => {
             try {
-                const token = typeof window !== 'undefined' ? localStorage.getItem("token") : null;
+                const token = typeof window !== 'undefined' ? getSessionAuthFlag() : null;
                 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
                 const res = await fetch(`${API_BASE_URL}/api/store/company-info`, {
                     headers: token ? { Authorization: `Bearer ${token}` } : {}
@@ -319,7 +327,7 @@ export default function DCModal({
         }
         setIsLoadingCustomerPOs(true);
         try {
-            const res = await apiRequest(`/api/sales/incoming-po?customer=${encodeURIComponent(customerId)}&openOnly=true`);
+            const res = await apiRequest(`/api/sales/incoming-po?customer=${encodeURIComponent(customerId)}&openFor=dc`);
             if (res.ok) {
                 const data = await res.json();
                 setCustomerPOs(data.pos || []);
@@ -346,6 +354,9 @@ export default function DCModal({
             setCustomerAddress("");
         }
         setCustomerPoReference("");
+        setSelectedCustomerPoNumbers([]);
+        setShowPoItemsPreview(false);
+        setSelectedPoItemKeys([]);
         clearError("customer");
         if (val) {
             fetchOpenCustomerPOs(val);
@@ -354,42 +365,111 @@ export default function DCModal({
         }
     };
 
-    // Handle Customer PO Selection & Auto-fill line items
-    const handleCustomerPoSelect = (poNumber: string) => {
-        setCustomerPoReference(poNumber);
-        if (!poNumber) return;
+    // Selected POs undispatched items memo (supports multiple linked Customer POs; on-demand Preview & Fetch)
+    const selectedPoUndispatchedItems = useMemo(() => {
+        const activePoNumbers = selectedCustomerPoNumbers.length > 0
+            ? selectedCustomerPoNumbers
+            : (customerPoReference ? customerPoReference.split(",").map(s => s.trim()).filter(Boolean) : []);
+        if (activePoNumbers.length === 0) return [];
 
-        const selectedPO = customerPOs.find(p => p.poNumber === poNumber);
-        if (!selectedPO || !Array.isArray(selectedPO.items)) return;
+        const results: Array<{
+            key: string;
+            poId: string;
+            poNumber: string;
+            poItem: any;
+            orderedQty: number;
+            dispatchedQty: number;
+            remainingQty: number;
+        }> = [];
 
-        // Extract items with remaining undispatched quantities
-        const undispatchedItems = selectedPO.items
-            .map((poItem: any) => {
+        activePoNumbers.forEach((poNum) => {
+            const matchedPO = customerPOs.find(p => p.poNumber === poNum);
+            if (!matchedPO || !Array.isArray(matchedPO.items)) return;
+
+            matchedPO.items.forEach((poItem: any, idx: number) => {
                 const orderedQty = Number(poItem.quantity || 0);
                 const dispatchedQty = Number(poItem.dispatchedQuantity || 0);
                 const remainingQty = Math.max(0, orderedQty - dispatchedQty);
-                return { poItem, remainingQty };
-            })
-            .filter(({ remainingQty }: { poItem: any; remainingQty: number }) => remainingQty > 0);
+                if (remainingQty > 0) {
+                    const key = `${matchedPO._id || poNum}_${String(poItem._id || idx)}`;
+                    results.push({
+                        key,
+                        poId: String(matchedPO._id || ""),
+                        poNumber: matchedPO.poNumber,
+                        poItem,
+                        orderedQty,
+                        dispatchedQty,
+                        remainingQty
+                    });
+                }
+            });
+        });
 
-        if (undispatchedItems.length === 0) return;
+        return results;
+    }, [selectedCustomerPoNumbers, customerPoReference, customerPOs]);
 
-        // Detect material category of the PO items
-        const firstPoItem = undispatchedItems[0].poItem;
-        let detectedType: ItemCategoryType = 'fg';
-        if (firstPoItem.rawMaterial) detectedType = 'rm';
-        else if (firstPoItem.boughtOut) detectedType = 'bo';
-        else if (firstPoItem.consumableItem) detectedType = 'consumable';
+    // Handle Customer PO Selection (multi-PO additive selector)
+    const handleCustomerPoSelect = (poNumber: string) => {
+        const trimmed = (poNumber || "").trim();
+        if (!trimmed) {
+            setSelectedCustomerPoNumbers([]);
+            setCustomerPoReference("");
+            setShowPoItemsPreview(false);
+            setSelectedPoItemKeys([]);
+            return;
+        }
 
-        setDcMaterialType(detectedType);
+        const nextList = selectedCustomerPoNumbers.includes(trimmed)
+            ? selectedCustomerPoNumbers
+            : [...selectedCustomerPoNumbers, trimmed];
 
-        // Auto-fill DC items
-        const newItems: DCItemEntry[] = undispatchedItems.map(({ poItem, remainingQty }: { poItem: any; remainingQty: number }) => {
+        setSelectedCustomerPoNumbers(nextList);
+        setCustomerPoReference(nextList.join(", "));
+
+        const selectedPO = customerPOs.find(p => p.poNumber === trimmed);
+        if (selectedPO && Array.isArray(selectedPO.items)) {
+            const newKeys = selectedPO.items
+                .map((poItem: any, idx: number) => {
+                    const remaining = Math.max(0, Number(poItem.quantity || 0) - Number(poItem.dispatchedQuantity || 0));
+                    return remaining > 0 ? `${selectedPO._id || trimmed}_${String(poItem._id || idx)}` : null;
+                })
+                .filter(Boolean) as string[];
+            setSelectedPoItemKeys(prev => Array.from(new Set([...prev, ...newKeys])));
+            if (newKeys.length > 0) {
+                setShowPoItemsPreview(true);
+            }
+        }
+    };
+
+    const handleRemoveCustomerPo = (poNumToRemove: string) => {
+        const nextList = selectedCustomerPoNumbers.filter(p => p !== poNumToRemove);
+        setSelectedCustomerPoNumbers(nextList);
+        setCustomerPoReference(nextList.join(", "));
+
+        const removedPO = customerPOs.find(p => p.poNumber === poNumToRemove);
+        const prefix = `${removedPO?._id || poNumToRemove}_`;
+        setSelectedPoItemKeys(prev => prev.filter(k => !k.startsWith(prefix)));
+        if (nextList.length === 0) {
+            setShowPoItemsPreview(false);
+        }
+    };
+
+    // On-demand fetch of selected PO items into the DC line item list
+    const handleFetchSelectedPoItems = () => {
+        const toImport = selectedPoUndispatchedItems.filter((entry) => selectedPoItemKeys.includes(entry.key));
+        if (toImport.length === 0) return;
+
+        const populatedRows: DCItemEntry[] = toImport.map(({ poId, poNumber, poItem, remainingQty }) => {
+            let detectedType: ItemCategoryType = 'fg';
+            if (poItem.rawMaterial) detectedType = 'rm';
+            else if (poItem.boughtOut) detectedType = 'bo';
+            else if (poItem.consumableItem) detectedType = 'consumable';
+
             const itemId = poItem.fgItem?._id || poItem.fgItem || poItem.rawMaterial?._id || poItem.rawMaterial || poItem.boughtOut?._id || poItem.boughtOut || poItem.consumableItem?._id || poItem.consumableItem || poItem.material || "";
             const rate = Number(poItem.rate || poItem.unitPrice || poItem.price || 0);
             const amt = remainingQty * rate;
-            const name = poItem.materialName || poItem.productName || poItem.name || "";
-            const desc = poItem.description || poItem.descriptions || "";
+            const name = poItem.materialName || poItem.productName || poItem.fgItem?.name || poItem.name || "Product Item";
+            const desc = poItem.description || poItem.fgItem?.description || poItem.descriptions || "";
 
             if (itemId) {
                 itemDetailsCacheRef.current.set(String(itemId), {
@@ -398,7 +478,7 @@ export default function DCModal({
                     name,
                     description: desc,
                     unit: poItem.unit || "PCS",
-                    hsnCode: poItem.hsnCode || "",
+                    hsnCode: poItem.hsnCode || poItem.fgItem?.hsnCode || "",
                     currentStock: poItem.fgItem?.quantity !== undefined ? Number(poItem.fgItem.quantity) : undefined,
                     rate
                 });
@@ -406,24 +486,34 @@ export default function DCModal({
 
             return {
                 itemType: detectedType,
+                poId: poId || undefined,
+                poNumber: poNumber || undefined,
                 poItemId: poItem._id || poItem.id,
-                fgItem: detectedType === 'fg' ? itemId : undefined,
-                rawMaterial: detectedType === 'rm' ? itemId : undefined,
-                boughtOut: detectedType === 'bo' ? itemId : undefined,
-                consumableItem: detectedType === 'consumable' ? itemId : undefined,
-                itemCode: poItem.itemCode || "",
+                fgItem: detectedType === 'fg' ? itemId || undefined : undefined,
+                rawMaterial: detectedType === 'rm' ? itemId || undefined : undefined,
+                boughtOut: detectedType === 'bo' ? itemId || undefined : undefined,
+                consumableItem: detectedType === 'consumable' ? itemId || undefined : undefined,
+                itemCode: poItem.itemCode || poItem.code || poItem.fgItem?.code || "",
                 materialName: name,
-                hsnCode: poItem.hsnCode || "",
+                hsnCode: poItem.hsnCode || poItem.fgItem?.hsnCode || "",
                 quantity: remainingQty,
                 unit: poItem.unit || "PCS",
-                rate: rate,
+                rate,
                 amount: amt,
                 description: desc,
                 availableStock: poItem.fgItem?.quantity !== undefined ? Number(poItem.fgItem.quantity) : undefined
             };
         });
 
-        setItems(newItems);
+        const isDefaultBlank = items.length === 1 && !items[0].materialName && !items[0].fgItem && !items[0].rawMaterial && !items[0].boughtOut && !items[0].consumableItem;
+        if (isDefaultBlank) {
+            setItems(populatedRows);
+        } else {
+            const existingKeys = new Set(items.filter(it => it.poItemId).map(it => `${it.poId || it.poNumber || ""}_${it.poItemId}`));
+            const freshRows = populatedRows.filter(r => !r.poItemId || !existingKeys.has(`${r.poId || r.poNumber || ""}_${r.poItemId}`));
+            setItems(freshRows.length > 0 ? [...items, ...freshRows] : items);
+        }
+        setShowPoItemsPreview(false);
     };
 
     // Form Initialization / Editing setup
@@ -437,7 +527,17 @@ export default function DCModal({
             setCustomer(custId);
             setCustomerName(initialData.customerName || (initialData.customer as any)?.name || (initialData.customer as any)?.companyName || "");
             setCustomerAddress(initialData.customerAddress || (initialData.customer as any)?.address || "");
-            setCustomerPoReference(initialData.customerPoReference || "");
+            const initDcType = (initialData as any).dcType;
+            setDcType(initDcType === 'jobwork' || initDcType === 'service' ? initDcType : 'sales');
+            const initPoRefs: string[] = Array.isArray((initialData as any).customerPoReferences) && (initialData as any).customerPoReferences.length > 0
+                ? (initialData as any).customerPoReferences.map((s: any) => String(s).trim()).filter(Boolean)
+                : (initialData.customerPoReference
+                    ? String(initialData.customerPoReference).split(",").map(s => s.trim()).filter(Boolean)
+                    : []);
+            setSelectedCustomerPoNumbers(initPoRefs);
+            setCustomerPoReference(initPoRefs.join(", "));
+            setShowPoItemsPreview(false);
+            setSelectedPoItemKeys([]);
             setCurrency(initialData.currency || (initialData as any).po?.currency || "INR");
             setCustomExchangeRate((initialData as any).exchangeRateToINR);
             setTransportationType((initialData as any).transportationType || "Road Transport");
@@ -488,6 +588,8 @@ export default function DCModal({
 
                     return {
                         itemType: detectedType,
+                        poId: i.poId || undefined,
+                        poNumber: i.poNumber || undefined,
                         poItemId: i.poItemId,
                         fgItem: detectedType === 'fg' ? itemId : undefined,
                         rawMaterial: detectedType === 'rm' ? itemId : undefined,
@@ -529,11 +631,15 @@ export default function DCModal({
             }
         } else {
             setDcNumber(generateDCNumber());
+            setDcType("sales");
             setDate(new Date().toISOString().split("T")[0]);
             setCustomer("");
             setCustomerName("");
             setCustomerAddress("");
             setCustomerPoReference("");
+            setSelectedCustomerPoNumbers([]);
+            setShowPoItemsPreview(false);
+            setSelectedPoItemKeys([]);
             setCurrency("INR");
             setCustomExchangeRate(undefined);
             setTransportationType("Road Transport");
@@ -612,10 +718,12 @@ export default function DCModal({
     };
 
     const addItem = () => {
+        const isJobWork = dcType === 'jobwork';
+        const isService = dcType === 'service';
         setItems(prev => [
             ...prev,
             {
-                itemType: dcMaterialType,
+                itemType: isJobWork ? 'jobwork' : isService ? 'service' : dcMaterialType,
                 fgItem: "",
                 rawMaterial: "",
                 boughtOut: "",
@@ -680,7 +788,9 @@ export default function DCModal({
         fg: "Finished Goods (FG)",
         rm: "Raw Materials (RM)",
         bo: "Bought-Out Components (BO)",
-        consumable: "Consumables"
+        consumable: "Consumables",
+        jobwork: "Job Work",
+        service: "Service"
     };
 
     const validateForm = () => {
@@ -695,17 +805,20 @@ export default function DCModal({
             fg: "FG inventory",
             rm: "Raw Material (RM)",
             bo: "Bought-Out (BO)",
-            consumable: "Consumable"
+            consumable: "Consumable",
+            jobwork: "Job Work",
+            service: "Service"
         };
+        const isNonInventoryDC = dcType === 'jobwork' || dcType === 'service';
 
         items.forEach((item, idx) => {
             const hasId = item.fgItem || item.rawMaterial || item.boughtOut || item.consumableItem;
             if (!hasId && !item.materialName.trim()) {
-                errors[`item_${idx}_id`] = "Please select an item";
+                errors[`item_${idx}_id`] = isNonInventoryDC ? "Process / Service name is required" : "Please select an item";
             }
             if (Number(item.quantity) <= 0) {
                 errors[`item_${idx}_quantity`] = "Quantity must be greater than 0";
-            } else if (!isEditing && reduceStock && status !== "Cancelled" && item.availableStock !== undefined && Number(item.quantity) > Number(item.availableStock)) {
+            } else if (!isNonInventoryDC && !isEditing && reduceStock && status !== "Cancelled" && item.availableStock !== undefined && Number(item.quantity) > Number(item.availableStock)) {
                 const msg = `Requested quantity (${Number(item.quantity)} ${item.unit || 'PCS'}) exceeds available ${categoryLabelMap[item.itemType || 'fg'] || 'inventory'} stock (${Number(item.availableStock)} ${item.unit || 'PCS'}) for '${item.materialName || 'Item'}'.`;
                 errors[`item_${idx}_quantity`] = `Max available: ${Number(item.availableStock)} ${item.unit || 'PCS'}`;
                 if (!stockErrorMsg) stockErrorMsg = msg;
@@ -725,13 +838,18 @@ export default function DCModal({
         setSubmitError(null);
         if (!validateForm()) return;
 
+        const isNonInventoryDC = dcType === 'jobwork' || dcType === 'service';
         const payloadItems = items.map(entry => {
+            const resolvedItemType = dcType === 'jobwork' ? 'jobwork' : dcType === 'service' ? 'service' : (entry.itemType || 'fg');
             const itemPayload: any = {
-                itemType: entry.itemType,
+                itemType: resolvedItemType,
+                poId: entry.poId || undefined,
+                poNumber: entry.poNumber || undefined,
                 poItemId: entry.poItemId,
                 materialName: entry.materialName,
                 itemCode: entry.itemCode || "",
                 hsnCode: entry.hsnCode || "",
+                sacCode: isNonInventoryDC ? (entry.hsnCode || "") : undefined,
                 quantity: Number(entry.quantity),
                 unit: entry.unit,
                 rate: Number(entry.rate || 0),
@@ -739,15 +857,25 @@ export default function DCModal({
                 description: entry.description || ""
             };
 
-            if (entry.fgItem) itemPayload.fgItem = entry.fgItem;
-            if (entry.rawMaterial) itemPayload.rawMaterial = entry.rawMaterial;
-            if (entry.boughtOut) itemPayload.boughtOut = entry.boughtOut;
-            if (entry.consumableItem) itemPayload.consumableItem = entry.consumableItem;
+            if (!isNonInventoryDC) {
+                if (entry.fgItem) itemPayload.fgItem = entry.fgItem;
+                if (entry.rawMaterial) itemPayload.rawMaterial = entry.rawMaterial;
+                if (entry.boughtOut) itemPayload.boughtOut = entry.boughtOut;
+                if (entry.consumableItem) itemPayload.consumableItem = entry.consumableItem;
+            }
             return itemPayload;
         });
 
+        const finalPoRefs = selectedCustomerPoNumbers.length > 0
+            ? selectedCustomerPoNumbers
+            : (customerPoReference ? customerPoReference.split(",").map(s => s.trim()).filter(Boolean) : []);
+        const resolvedPoIds = finalPoRefs
+            .map(poNum => customerPOs.find(p => p.poNumber === poNum)?._id)
+            .filter(Boolean);
+
         const payload: any = {
             dcNumber,
+            dcType,
             date,
             customerName,
             customerAddress,
@@ -768,8 +896,11 @@ export default function DCModal({
             discount,
             otherDetails,
             status,
-            reduceStock,
-            customerPoReference,
+            reduceStock: isNonInventoryDC ? false : reduceStock,
+            customerPoReference: finalPoRefs.join(", "),
+            customerPoReferences: finalPoRefs,
+            incomingPOs: resolvedPoIds,
+            incomingPO: resolvedPoIds[0] || undefined,
             bankDetails,
             termsAndConditions
         };
@@ -817,6 +948,54 @@ export default function DCModal({
                     >
                         <X size={18} />
                     </button>
+                </div>
+
+                {/* Segmented Floating Pill DC Type Selector (Sales / Job Work / Service) */}
+                <div className="px-6 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex flex-wrap items-center justify-between gap-2 shrink-0">
+                    <div className="flex overflow-x-auto max-w-full no-scrollbar bg-slate-50 dark:bg-slate-950 p-1 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs gap-1 scroll-smooth touch-pan-x shrink-0 w-fit">
+                        {(
+                            [
+                                { id: 'sales', label: 'Sales DC' },
+                                { id: 'jobwork', label: 'Job Work DC' },
+                                { id: 'service', label: 'Service DC' },
+                            ] as Array<{ id: DCType; label: string }>
+                        ).map((t) => {
+                            const isActive = dcType === t.id;
+                            return (
+                                <button
+                                    key={t.id}
+                                    type="button"
+                                    onClick={() => {
+                                        setDcType(t.id);
+                                        if (t.id === 'jobwork' || t.id === 'service') {
+                                            const nextItemType: ItemCategoryType = t.id;
+                                            setItems(prev => prev.map(it => ({
+                                                ...it,
+                                                itemType: nextItemType,
+                                                unit: t.id === 'service' && (!it.unit || it.unit === 'PCS') ? 'Nos' : it.unit,
+                                                hsnCode: t.id === 'jobwork' && !it.hsnCode ? '9988' : it.hsnCode,
+                                                availableStock: undefined
+                                            })));
+                                        }
+                                    }}
+                                    className={`flex items-center justify-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all duration-150 whitespace-nowrap shrink-0 active:scale-95 cursor-pointer ${
+                                        isActive
+                                            ? 'bg-gradient-to-r from-indigo-600 to-blue-600 text-white shadow-sm shadow-indigo-500/25'
+                                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800/60'
+                                    }`}
+                                >
+                                    <span>{t.label}</span>
+                                </button>
+                            );
+                        })}
+                    </div>
+                    <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                        {dcType === 'sales'
+                            ? 'Standard dispatch challan with inventory stock tracking'
+                            : dcType === 'jobwork'
+                            ? 'Subcontract / Job Work dispatch challan (no stock deduction)'
+                            : 'Service / Returnable / Misc dispatch challan (no stock deduction)'}
+                    </span>
                 </div>
 
                 <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto p-3.5 sm:p-6 space-y-4 sm:space-y-6">
@@ -869,13 +1048,19 @@ export default function DCModal({
                             />
                         </div>
 
-                        {/* Customer Open PO Selector */}
+                        {/* Customer Open PO Selector (Multi-PO Additive) */}
                         <div className="space-y-1">
                             <label className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center justify-between">
                                 <span className="flex items-center gap-1">
                                     <ShoppingCart size={13} className="text-blue-500" /> Customer PO Ref
                                 </span>
-                                {isLoadingCustomerPOs && <span className="text-[10px] text-blue-500 animate-pulse">Loading POs...</span>}
+                                {isLoadingCustomerPOs ? (
+                                    <span className="text-[10px] text-blue-500 animate-pulse">Loading POs...</span>
+                                ) : customer && customerPOs.length > 0 ? (
+                                    <span className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/60 px-1.5 py-0.2 rounded border border-emerald-200 dark:border-emerald-800">
+                                        {customerPOs.length} Open
+                                    </span>
+                                ) : null}
                             </label>
                             <SearchableSelect
                                 options={customerPOs.map((p: any) => ({
@@ -883,9 +1068,19 @@ export default function DCModal({
                                     label: `${p.poNumber} (${p.status || 'Open'}) — ${new Date(p.poDate || p.createdAt).toLocaleDateString()}`,
                                     code: p.poNumber
                                 }))}
-                                value={customerPoReference}
+                                value=""
                                 onChange={handleCustomerPoSelect}
-                                placeholder={customer ? (customerPOs.length > 0 ? "Select Open PO (Auto-fills)" : "No Open POs found") : "Select customer first"}
+                                placeholder={
+                                    !customer
+                                        ? "Select customer first"
+                                        : isLoadingCustomerPOs
+                                            ? "Loading open POs..."
+                                            : customerPOs.length === 0
+                                                ? "Type or add PO ref..."
+                                                : selectedCustomerPoNumbers.length > 0
+                                                    ? `+ Add another PO (${selectedCustomerPoNumbers.length} linked)...`
+                                                    : "Select / Add Customer PO(s)..."
+                                }
                                 disabled={!customer}
                                 allowCustom={true}
                             />
@@ -908,20 +1103,159 @@ export default function DCModal({
                         </div>
                     </div>
 
-                    {/* Customer PO banner if selected */}
-                    {customerPoReference && (
-                        <div className="flex items-center justify-between bg-blue-50/70 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800/80 px-4 py-2 rounded-xl text-xs text-blue-900 dark:text-blue-200">
-                            <div className="flex items-center gap-2">
-                                <span className="font-semibold text-slate-600 dark:text-slate-300">Linked PO:</span>
-                                <span className="font-bold text-blue-700 dark:text-blue-300">{customerPoReference}</span>
+                    {/* Multi-PO Banner & On-Demand PO Items Preview/Fetch */}
+                    {selectedCustomerPoNumbers.length > 0 && (
+                        <div className="space-y-2">
+                            <div className="flex flex-wrap items-center justify-between gap-2 bg-indigo-50/70 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800/80 px-4 py-2.5 rounded-xl text-xs text-indigo-900 dark:text-indigo-200">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                    <span className="font-semibold text-slate-600 dark:text-slate-300 mr-1">
+                                        Linked PO{selectedCustomerPoNumbers.length > 1 ? `s (${selectedCustomerPoNumbers.length})` : ""}:
+                                    </span>
+                                    {selectedCustomerPoNumbers.map((poNum) => (
+                                        <span
+                                            key={poNum}
+                                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white dark:bg-slate-900 border border-indigo-300 dark:border-indigo-700 text-indigo-700 dark:text-indigo-300 font-mono font-bold text-[11px] shadow-2xs"
+                                        >
+                                            <span>{poNum}</span>
+                                            <button
+                                                type="button"
+                                                onClick={() => handleRemoveCustomerPo(poNum)}
+                                                className="text-slate-400 hover:text-rose-600 transition-colors cursor-pointer"
+                                                title={`Unlink ${poNum}`}
+                                            >
+                                                <X size={11} />
+                                            </button>
+                                        </span>
+                                    ))}
+                                    {selectedPoUndispatchedItems.length > 0 && (
+                                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 ml-1">
+                                            {selectedPoUndispatchedItems.length} Pending Item{selectedPoUndispatchedItems.length > 1 ? "s" : ""}
+                                        </span>
+                                    )}
+                                </div>
+                                <div className="flex items-center gap-2">
+                                    {selectedPoUndispatchedItems.length > 0 && (
+                                        <button
+                                            type="button"
+                                            onClick={() => setShowPoItemsPreview((prev) => !prev)}
+                                            className="px-3 py-1 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-[11px] font-bold flex items-center gap-1.5 shadow-xs transition-all cursor-pointer active:scale-95"
+                                        >
+                                            <Eye size={13} />
+                                            <span>{showPoItemsPreview ? "Hide PO Items" : `Preview PO Items (${selectedPoUndispatchedItems.length})`}</span>
+                                        </button>
+                                    )}
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            setSelectedCustomerPoNumbers([]);
+                                            setCustomerPoReference("");
+                                            setShowPoItemsPreview(false);
+                                            setSelectedPoItemKeys([]);
+                                        }}
+                                        className="text-indigo-600 dark:text-indigo-400 hover:underline font-bold text-[11px] ml-1 cursor-pointer"
+                                    >
+                                        Clear All
+                                    </button>
+                                </div>
                             </div>
-                            <button
-                                type="button"
-                                onClick={() => setCustomerPoReference("")}
-                                className="text-blue-600 dark:text-blue-400 hover:underline font-bold text-[11px] ml-2 cursor-pointer"
-                            >
-                                Clear Link
-                            </button>
+
+                            {showPoItemsPreview && selectedPoUndispatchedItems.length > 0 && (
+                                <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-indigo-200 dark:border-indigo-800 shadow-sm space-y-3 animate-in fade-in duration-150">
+                                    <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
+                                        <div className="flex items-center gap-2">
+                                            <Package size={15} className="text-indigo-600" />
+                                            <span className="text-xs font-extrabold uppercase tracking-wider text-slate-800 dark:text-slate-200">
+                                                Linked PO{selectedCustomerPoNumbers.length > 1 ? "s" : ""} ({selectedCustomerPoNumbers.join(", ")}) — Pending Dispatch Items
+                                            </span>
+                                        </div>
+                                        <div className="flex items-center gap-2">
+                                            <button
+                                                type="button"
+                                                onClick={() =>
+                                                    setSelectedPoItemKeys(
+                                                        selectedPoItemKeys.length === selectedPoUndispatchedItems.length
+                                                            ? []
+                                                            : selectedPoUndispatchedItems.map((e) => e.key)
+                                                    )
+                                                }
+                                                className="text-[11px] font-bold text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
+                                            >
+                                                {selectedPoItemKeys.length === selectedPoUndispatchedItems.length ? "Deselect All" : "Select All"}
+                                            </button>
+                                            <button
+                                                type="button"
+                                                disabled={selectedPoItemKeys.length === 0}
+                                                onClick={handleFetchSelectedPoItems}
+                                                className="px-3.5 py-1.5 bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-700 hover:to-blue-700 text-white rounded-xl text-xs font-bold shadow-xs transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                                            >
+                                                Fetch Selected ({selectedPoItemKeys.length}) into DC
+                                            </button>
+                                        </div>
+                                    </div>
+
+                                    <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
+                                        <table className="min-w-full divide-y divide-slate-200 dark:divide-slate-800 text-xs">
+                                            <thead className="bg-slate-50 dark:bg-slate-800/70 text-slate-600 dark:text-slate-300 uppercase font-bold text-[10px]">
+                                                <tr>
+                                                    <th className="px-3 py-2 text-center w-10">Pick</th>
+                                                    <th className="px-3 py-2 text-left w-32">PO #</th>
+                                                    <th className="px-3 py-2 text-left">Item Name &amp; Description</th>
+                                                    <th className="px-3 py-2 text-right">Ordered</th>
+                                                    <th className="px-3 py-2 text-right">Pending Qty</th>
+                                                    <th className="px-3 py-2 text-right">Rate ({getCurrencySymbol(currency)})</th>
+                                                </tr>
+                                            </thead>
+                                            <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                                                {selectedPoUndispatchedItems.map((entry) => {
+                                                    const { key, poNumber, poItem, orderedQty, remainingQty } = entry;
+                                                    const isChecked = selectedPoItemKeys.includes(key);
+                                                    const pName = poItem.productName || poItem.fgItem?.name || poItem.materialName || "Product Item";
+                                                    const pDesc = poItem.description || poItem.fgItem?.description || poItem.descriptions || "";
+                                                    const pRate = Number(poItem.rate || poItem.pricePerQuantity || 0);
+                                                    return (
+                                                        <tr
+                                                            key={key}
+                                                            onClick={() =>
+                                                                setSelectedPoItemKeys((prev) =>
+                                                                    prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]
+                                                                )
+                                                            }
+                                                            className={`cursor-pointer transition-colors ${isChecked ? "bg-indigo-50/40 dark:bg-indigo-950/30" : "hover:bg-slate-50 dark:hover:bg-slate-800/40"}`}
+                                                        >
+                                                            <td className="px-3 py-2 text-center">
+                                                                <input
+                                                                    type="checkbox"
+                                                                    checked={isChecked}
+                                                                    onChange={() => {}}
+                                                                    className="w-3.5 h-3.5 text-indigo-600 rounded cursor-pointer"
+                                                                />
+                                                            </td>
+                                                            <td className="px-3 py-2">
+                                                                <span className="inline-block px-2 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 font-mono font-bold text-[10px] border border-indigo-200/70 dark:border-indigo-800">
+                                                                    {poNumber}
+                                                                </span>
+                                                            </td>
+                                                            <td className="px-3 py-2">
+                                                                <div className="font-bold text-slate-900 dark:text-white">{pName}</div>
+                                                                {pDesc && <div className="text-[11px] text-slate-500 italic line-clamp-2">{pDesc}</div>}
+                                                            </td>
+                                                            <td className="px-3 py-2 text-right font-mono text-slate-500">
+                                                                {orderedQty} {poItem.unit || "PCS"}
+                                                            </td>
+                                                            <td className="px-3 py-2 text-right font-mono font-bold text-indigo-700 dark:text-indigo-300">
+                                                                {remainingQty} {poItem.unit || "PCS"}
+                                                            </td>
+                                                            <td className="px-3 py-2 text-right font-mono font-semibold text-slate-900 dark:text-white">
+                                                                {getCurrencySymbol(currency)}{pRate.toFixed(2)}
+                                                            </td>
+                                                        </tr>
+                                                    );
+                                                })}
+                                            </tbody>
+                                        </table>
+                                    </div>
+                                </div>
+                            )}
                         </div>
                     )}
 
@@ -998,27 +1332,50 @@ export default function DCModal({
                                                         </span>
                                                     )}
                                                 </label>
-                                                <SearchableSelect
-                                                    options={initialItemOptions}
-                                                    asyncSearch={searchItemsAsync}
-                                                    value={selectedValue}
-                                                    displayLabel={entry.materialName ? (entry.description ? `${entry.materialName} — ${entry.description}` : entry.materialName) : undefined}
-                                                    onChange={(val) => handleItemSelection(index, val)}
-                                                    placeholder="Search any FG, RM, BO or Consumable item..."
-                                                    hasError={!!formErrors[`item_${index}_id`]}
-                                                />
-
-                                                {/* Selected Item Technical Description Display (Rule 1) */}
-                                                {entry.description && (
-                                                    <p className="text-[11px] text-slate-500 dark:text-slate-400 italic px-1 pt-0.5 line-clamp-2">
-                                                        {entry.description}
-                                                    </p>
+                                                {(dcType === 'jobwork' || dcType === 'service') ? (
+                                                    <input
+                                                        type="text"
+                                                        value={entry.materialName || ''}
+                                                        onChange={(e) => {
+                                                            updateItem(index, 'materialName', e.target.value);
+                                                            clearError(`item_${index}_id`);
+                                                        }}
+                                                        placeholder={dcType === 'jobwork' ? 'Enter Job Work Process / Component Name...' : 'Enter Service / Returnable Item Name...'}
+                                                        className={`w-full px-3 py-2 bg-white dark:bg-slate-900 border rounded-xl text-xs font-bold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500 ${
+                                                            formErrors[`item_${index}_id`] ? 'border-rose-400' : 'border-slate-200 dark:border-slate-700'
+                                                        }`}
+                                                    />
+                                                ) : (
+                                                    <SearchableSelect
+                                                        options={initialItemOptions}
+                                                        asyncSearch={searchItemsAsync}
+                                                        value={selectedValue}
+                                                        displayLabel={entry.materialName ? (entry.description ? `${entry.materialName} — ${entry.description}` : entry.materialName) : undefined}
+                                                        onChange={(val) => handleItemSelection(index, val)}
+                                                        placeholder="Search any FG, RM, BO or Consumable item..."
+                                                        hasError={!!formErrors[`item_${index}_id`]}
+                                                    />
                                                 )}
 
-                                                {/* Stock Status Pill */}
-                                                {entry.materialName && entry.availableStock !== undefined && (
-                                                    <div className="pt-0.5">
-                                                        {(entry.availableStock || 0) <= 0 ? (
+                                                {/* Editable Technical Description input directly below item name */}
+                                                <input
+                                                    type="text"
+                                                    value={entry.description || ''}
+                                                    onChange={(e) => updateItem(index, 'description', e.target.value)}
+                                                    placeholder="Technical Description / Specification..."
+                                                    className="w-full px-2.5 py-1 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700/80 rounded-lg text-[11px] text-slate-600 dark:text-slate-300 italic placeholder:not-italic focus:ring-1 focus:ring-indigo-500/30"
+                                                    title="Item Technical Description"
+                                                />
+
+                                                {/* Source PO & Stock Status Pills */}
+                                                <div className="pt-0.5 flex flex-wrap items-center gap-1.5">
+                                                    {entry.poNumber && (
+                                                        <span className="text-[10px] font-bold font-mono text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/60 px-2 py-0.5 rounded-md border border-indigo-200 dark:border-indigo-800 inline-flex items-center gap-1">
+                                                            PO: {entry.poNumber}
+                                                        </span>
+                                                    )}
+                                                    {entry.materialName && entry.availableStock !== undefined && (
+                                                        (entry.availableStock || 0) <= 0 ? (
                                                             <span className="text-[10px] font-bold text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/60 px-2 py-0.5 rounded-md border border-rose-200 dark:border-rose-800 inline-flex items-center gap-1">
                                                                 <AlertTriangle size={11} /> Current Stock: 0 {entry.unit}
                                                             </span>
@@ -1026,9 +1383,9 @@ export default function DCModal({
                                                             <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/60 px-2 py-0.5 rounded-md border border-emerald-200 dark:border-emerald-800 inline-flex items-center gap-1">
                                                                 <CheckCircle2 size={11} /> In Stock: {entry.availableStock} {entry.unit}
                                                             </span>
-                                                        )}
-                                                    </div>
-                                                )}
+                                                        )
+                                                    )}
+                                                </div>
                                             </div>
 
                                             {/* HSN Code */}

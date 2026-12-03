@@ -1,5 +1,6 @@
 "use client";
 
+import { getSessionAuthFlag } from "@/src/lib/session";
 import React, { useState, useRef } from "react";
 import { 
     X, Phone, MessageSquare, Users, Mail, FileText, MapPin, 
@@ -252,7 +253,7 @@ export default function CustomerNotesModal({
                 formData.append("files", file);
             });
 
-            const token = localStorage.getItem("token");
+            const token = getSessionAuthFlag();
             const response = await apiRequest(`/api/crm/customers/${customer._id}/notes`, {
                 method: "POST",
                 token,

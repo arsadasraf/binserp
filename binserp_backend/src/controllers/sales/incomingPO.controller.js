@@ -6,6 +6,7 @@ import { uploadOnS3 } from "../../utils/s3.js";
 import { generateOrderNumber } from "./salesOrder.controller.js";
 import { checkTimeLockGovernance } from "../../utils/timeLockGovernance.js";
 import { generateUniqueOANumber } from "../../utils/oaNumberGenerator.js";
+import { reconcileCustomerPOs } from "../../services/customerPoReconciler.service.js";
 
 const getCompanyId = (req) => {
   return req.company?._id || (req.userType === "company" ? req.user.id : req.user.company?._id);
@@ -177,16 +178,17 @@ export const getAllIncomingPOs = asyncHandler(async (req, res) => {
   req.getModel("Customer", customerSchema);
   req.getModel("MRPPlan", mrpPlanSchema);
   const IncomingPO = req.getModel("IncomingPO", incomingPOSchema);
-  const DeliveryChallan = req.getModel("DeliveryChallan", deliveryChallanSchema);
-  const Invoice = req.getModel("Invoice", invoiceSchema);
   const companyId = getCompanyId(req);
+  const openFor = String(req.query.openFor || "").toLowerCase().trim();
+  const isOpenFilter = req.query.openOnly === "true" || openFor === "invoice" || openFor === "dc";
 
   const queryFilter = { company: companyId };
   if (req.query.customer) {
     queryFilter.customer = req.query.customer;
   }
-  if (req.query.openOnly === "true") {
-    queryFilter.status = { $nin: ["Completed", "Cancelled"] };
+  if (isOpenFilter) {
+    // Do NOT exclude "Completed" at DB level here because a PO dispatched via DC may still have unbilled items (or vice-versa)
+    queryFilter.status = { $ne: "Cancelled" };
   } else if (req.query.status) {
     queryFilter.status = req.query.status;
   }
@@ -200,58 +202,6 @@ export const getAllIncomingPOs = asyncHandler(async (req, res) => {
     .populate("updatedBy", "name email")
     .populate("statusHistory.updatedBy", "name email")
     .populate("items.fgItem", "name unit description descriptions specification category sellingPrice hsnCode");
-
-  // Sync real-time fulfillment status for each PO based on DCs & Invoices
-  for (const po of pos) {
-    if (po.status === "Cancelled") continue;
-
-    const dcs = await DeliveryChallan.find({
-      company: companyId,
-      $or: [
-        { customerPoReference: po._id },
-        { customerPoReference: po.poNumber },
-        { customerPoNumber: po.poNumber },
-      ]
-    });
-    const invoices = await Invoice.find({
-      company: companyId,
-      $or: [
-        { customerPoReference: po._id },
-        { customerPoReference: po.poNumber },
-        { incomingPO: po._id },
-      ]
-    });
-
-    const totalOrdered = (po.items || []).reduce((sum, i) => sum + Number(i.quantity || 0), 0);
-
-    let totalDispatched = (po.items || []).reduce((sum, i) => sum + Number(i.dispatchedQuantity || 0), 0);
-    if (dcs.length > 0) {
-      const dcSum = dcs.reduce((acc, dc) => acc + (dc.items || []).reduce((iSum, it) => iSum + Number(it.quantity || 0), 0), 0);
-      totalDispatched = Math.max(totalDispatched, dcSum);
-    }
-
-    let totalBilled = (po.items || []).reduce((sum, i) => sum + Number(i.billedQuantity || 0), 0);
-    if (invoices.length > 0) {
-      const invSum = invoices.reduce((acc, inv) => acc + (inv.items || []).reduce((iSum, it) => iSum + Number(it.quantity || 0), 0), 0);
-      totalBilled = Math.max(totalBilled, invSum);
-    }
-
-    const effectiveFulfilled = Math.max(totalDispatched, totalBilled);
-
-    if (totalOrdered > 0 && effectiveFulfilled > 0) {
-      let expectedStatus = po.status;
-      if (effectiveFulfilled >= totalOrdered) {
-        expectedStatus = "Completed";
-      } else {
-        expectedStatus = "Partially Dispatched";
-      }
-
-      if (po.status !== expectedStatus) {
-        po.status = expectedStatus;
-        await IncomingPO.updateOne({ _id: po._id }, { status: expectedStatus });
-      }
-    }
-  }
 
   // Auto-backfill unique OA numbers for any existing PO missing it or in legacy format
   for (const po of pos) {
@@ -272,9 +222,33 @@ export const getAllIncomingPOs = asyncHandler(async (req, res) => {
     }
   }
 
-  const filteredPos = req.query.openOnly === "true"
-    ? pos.filter(po => po.status !== "Completed" && po.status !== "Cancelled")
-    : pos;
+  let filteredPos = pos;
+  if (openFor === "invoice") {
+    filteredPos = pos.filter((po) => {
+      if (po.status === "Cancelled") return false;
+      const itemsArr = Array.isArray(po.items) ? po.items : [];
+      if (itemsArr.length === 0) return po.status !== "Completed";
+      return itemsArr.some((item) => Number(item.quantity || 0) > Number(item.billedQuantity || 0));
+    });
+  } else if (openFor === "dc") {
+    filteredPos = pos.filter((po) => {
+      if (po.status === "Cancelled") return false;
+      const itemsArr = Array.isArray(po.items) ? po.items : [];
+      if (itemsArr.length === 0) return po.status !== "Completed";
+      return itemsArr.some((item) => Number(item.quantity || 0) > Number(item.dispatchedQuantity || 0));
+    });
+  } else if (req.query.openOnly === "true") {
+    filteredPos = pos.filter((po) => {
+      if (po.status === "Cancelled") return false;
+      const itemsArr = Array.isArray(po.items) ? po.items : [];
+      if (itemsArr.length === 0) return po.status !== "Completed";
+      return itemsArr.some(
+        (item) =>
+          Number(item.quantity || 0) > Number(item.billedQuantity || 0) ||
+          Number(item.quantity || 0) > Number(item.dispatchedQuantity || 0)
+      );
+    });
+  }
 
   res.status(200).json({ pos: filteredPos });
 });
@@ -663,10 +637,12 @@ export const updatePODeliverySchedule = asyncHandler(async (req, res) => {
     }
   });
 
-  if (totalPoPlanned >= totalPoDemanded && totalPoDemanded > 0) {
-    incomingPO.status = "MRP Done";
-  } else if (totalPoPlanned > 0) {
-    incomingPO.status = "Partially Planned";
+  if (!["Partially Dispatched", "Completed", "Cancelled"].includes(incomingPO.status)) {
+    if (totalPoPlanned >= totalPoDemanded && totalPoDemanded > 0) {
+      incomingPO.status = "MRP Done";
+    } else if (totalPoPlanned > 0) {
+      incomingPO.status = "Partially Planned";
+    }
   }
 
   incomingPO.updatedBy = req.user?.id || req.user?._id;
@@ -680,6 +656,26 @@ export const updatePODeliverySchedule = asyncHandler(async (req, res) => {
     success: true,
     message: "Monthly delivery schedule saved successfully",
     incomingPO: populated,
+  });
+});
+
+export const reconcileAllIncomingPOs = asyncHandler(async (req, res) => {
+  const IncomingPO = req.getModel("IncomingPO", incomingPOSchema);
+  const companyId = getCompanyId(req);
+  const userId = req.user?.id || req.user?._id;
+
+  const poIds = (
+    await IncomingPO.find({ company: companyId, status: { $ne: "Cancelled" } }).select("_id").lean()
+  ).map((p) => p._id);
+
+  const reconciled = poIds.length > 0
+    ? await reconcileCustomerPOs(req, poIds, companyId, userId)
+    : [];
+
+  res.status(200).json({
+    success: true,
+    message: `Reconciled fulfillment status for ${reconciled.length} customer PO(s)`,
+    reconciledCount: reconciled.length,
   });
 });
 

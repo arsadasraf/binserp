@@ -1,5 +1,6 @@
 "use client";
 
+import { getSessionAuthFlag } from "@/src/lib/session";
 import React, { useState, useMemo } from "react";
 import {
   Search,
@@ -80,7 +81,7 @@ export default function UnifiedGrnHistoryTable({ onEdit, onDelete, initialTypeFi
       if (cached) setCompanyInfo(JSON.parse(cached));
     } catch (e) {}
 
-    const token = typeof window !== "undefined" ? localStorage.getItem("token") : null;
+    const token = typeof window !== "undefined" ? getSessionAuthFlag() : null;
     if (token) {
       fetch(`${API_BASE_URL}/api/store/company-info`, {
         headers: { Authorization: `Bearer ${token}` }

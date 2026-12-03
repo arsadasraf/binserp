@@ -1,5 +1,6 @@
 "use client";
 
+import { getSessionAuthFlag } from "@/src/lib/session";
 import React, { useState, useEffect, useMemo } from "react";
 import { 
     Plus, Search, Filter, RefreshCw, FileText, CheckCircle2, Clock, 
@@ -159,7 +160,7 @@ export default function CRMProposalsLedger() {
     const fetchProposals = async () => {
         setLoading(true);
         try {
-            const token = localStorage.getItem("token");
+            const token = getSessionAuthFlag();
             let url = `/api/crm/proposals?search=${encodeURIComponent(search)}`;
             if (statusFilter !== "All") url += `&status=${encodeURIComponent(statusFilter)}`;
 
@@ -176,7 +177,7 @@ export default function CRMProposalsLedger() {
     const fetchMasterProducts = async () => {
         setLoadingMasters(true);
         try {
-            const token = localStorage.getItem("token");
+            const token = getSessionAuthFlag();
             const [fgRes, crmMasterRes] = await Promise.all([
                 apiGet("/api/store/fg-item", token).catch(() => []),
                 apiGet("/api/crm/masters/product", token).catch(() => ({ data: [] }))
@@ -417,7 +418,7 @@ export default function CRMProposalsLedger() {
         e.preventDefault();
         setSubmitting(true);
         try {
-            const token = localStorage.getItem("token");
+            const token = getSessionAuthFlag();
             const payload = {
                 ...formData,
                 subtotal,
@@ -465,7 +466,7 @@ export default function CRMProposalsLedger() {
         if (!revisionTarget) return;
         setSubmitting(true);
         try {
-            const token = localStorage.getItem("token");
+            const token = getSessionAuthFlag();
             await apiPost(`/api/crm/proposals/${revisionTarget._id}/revision`, {
                 changeNotes: revisionChangeNotes,
                 items: formData.items,
@@ -497,7 +498,7 @@ export default function CRMProposalsLedger() {
         if (!piTargetProposal) return;
         setConvertingPI(true);
         try {
-            const token = localStorage.getItem("token");
+            const token = getSessionAuthFlag();
             await apiPost(`/api/crm/proposals/${piTargetProposal._id}/convert-to-pi`, {
                 advanceRequired: piAdvanceRequired,
                 paymentTerms: piPaymentTerms
@@ -515,7 +516,7 @@ export default function CRMProposalsLedger() {
     const handleDelete = async (id: string, propNo: string) => {
         if (!confirm(`Delete proposal ${propNo}?`)) return;
         try {
-            const token = localStorage.getItem("token");
+            const token = getSessionAuthFlag();
             await apiDelete(`/api/crm/proposals/${id}`, token);
             fetchProposals();
         } catch (err) {

@@ -123,6 +123,10 @@ export const purchaseOrderSchema = new mongoose.Schema(
           type: mongoose.Schema.Types.ObjectId,
           ref: "RmBoItem",
         },
+        fgItem: {
+          type: mongoose.Schema.Types.ObjectId,
+          ref: "FGItem",
+        },
         component: {
           type: mongoose.Schema.Types.ObjectId,
           ref: "Component",
@@ -130,8 +134,8 @@ export const purchaseOrderSchema = new mongoose.Schema(
         itemType: {
           type: String,
           enum: [
-            "rm", "bo", "consumable", "service", "raw_material", "bought_out", "component", "subassembly", "assembly", "custom",
-            "RM", "BO", "CONSUMABLE", "SERVICE", "RAW_MATERIAL", "BOUGHT_OUT", "COMPONENT", "SUBASSEMBLY", "ASSEMBLY", "CUSTOM"
+            "rm", "bo", "consumable", "fg", "service", "raw_material", "bought_out", "finished_good", "component", "subassembly", "assembly", "custom",
+            "RM", "BO", "CONSUMABLE", "FG", "SERVICE", "RAW_MATERIAL", "BOUGHT_OUT", "FINISHED_GOOD", "COMPONENT", "SUBASSEMBLY", "ASSEMBLY", "CUSTOM"
           ],
           default: "rm",
           set: (v) => (typeof v === "string" ? v.toLowerCase() : "rm"),

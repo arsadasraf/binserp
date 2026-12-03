@@ -1,5 +1,6 @@
 "use client";
 
+import { getSessionAuthFlag } from "@/src/lib/session";
 import React, { useState, useEffect, useMemo } from 'react';
 import { 
   AlertTriangle, RotateCcw, Truck, Trash2, CheckCircle2, 
@@ -126,7 +127,7 @@ export default function RejectionReworkHub({ context = 'quality' }: RejectionRew
 
   useEffect(() => {
     if (typeof window !== 'undefined') {
-      setToken(localStorage.getItem('token'));
+      setToken(getSessionAuthFlag());
     }
   }, []);
 

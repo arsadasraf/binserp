@@ -1,3 +1,4 @@
+import { getSessionAuthFlag } from "@/src/lib/session";
 import { useState, useEffect, useCallback } from 'react';
 import { API_BASE_URL } from '@/src/utils/config';
 
@@ -92,7 +93,7 @@ export function useStoreApprovalSettings(token?: string | null) {
   }, []);
 
   const fetchSettings = useCallback(async () => {
-    const authToken = token || (typeof window !== 'undefined' ? localStorage.getItem('token') : null);
+    const authToken = token || (typeof window !== 'undefined' ? getSessionAuthFlag() : null);
     if (!authToken) return;
 
     try {

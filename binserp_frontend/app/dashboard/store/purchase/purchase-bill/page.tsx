@@ -1,5 +1,6 @@
 "use client";
 
+import { getSessionAuthFlag } from "@/src/lib/session";
 import React, { useState, useEffect, useCallback } from 'react';
 import PurchaseBillTable from "@/src/features/store/components/tables/PurchaseBillTable";
 import { PurchaseBill, PurchaseBillMetrics } from "@/src/features/purchase/types/purchaseBill.types";
@@ -21,7 +22,7 @@ const getCurrentMonthRange = () => {
 };
 
 export default function PurchaseBillPage() {
-  const token = typeof window !== "undefined" ? localStorage.getItem("token") || "" : "";
+  const token = typeof window !== "undefined" ? getSessionAuthFlag() || "" : "";
 
   const [bills, setBills] = useState<PurchaseBill[]>([]);
   const [metrics, setMetrics] = useState<PurchaseBillMetrics | undefined>(undefined);

@@ -14,11 +14,12 @@ interface InventoryTabProps {
     token: string | null;
     masterTab?: string;
     setMasterTab?: (tab: any) => void;
-    activeSubTab: 'rm' | 'bo' | 'consumable' | 'inhouse' | 'history' | 'fg-history' | 'ledger';
+    activeSubTab: 'all' | 'rm' | 'bo' | 'consumable' | 'inhouse' | 'history' | 'fg-history' | 'ledger';
+    onOpenGrnModal?: () => void;
 }
 
 
-export default function InventoryTab({ storeData, token, masterTab, setMasterTab, activeSubTab }: InventoryTabProps) {
+export default function InventoryTab({ storeData, token, masterTab, setMasterTab, activeSubTab, onOpenGrnModal }: InventoryTabProps) {
 
     // Modals
     const [showGRNModal, setShowGRNModal] = useState(false);
@@ -468,6 +469,49 @@ export default function InventoryTab({ storeData, token, masterTab, setMasterTab
         });
     }, [inHouseComponents, wipLookupMap]);
 
+    // Unified All Inventory list combining RM, BO, Consumables, and Finished Goods (computed only when activeSubTab === 'all')
+    const mappedAllInventory = useMemo(() => {
+        if (activeSubTab !== 'all') return [];
+        const combined: any[] = [];
+        const seen = new Set<string>();
+
+        const pushUnique = (item: any, invType: 'rm' | 'bo' | 'consumable' | 'fg', invLabel: string) => {
+            if (!item) return;
+            const rawId = item._id || item.id;
+            const key = rawId ? `${invType}:${String(rawId)}` : `${invType}:${item.materialName || item.name || combined.length}`;
+            if (seen.has(key)) return;
+            seen.add(key);
+            combined.push({
+                ...item,
+                inventoryType: invType,
+                inventoryTypeLabel: invLabel,
+                isFgItem: invType === 'fg',
+            });
+        };
+
+        mappedRmInventory.forEach((it: any) => pushUnique(it, 'rm', 'Raw Material'));
+        mappedBoInventory.forEach((it: any) => pushUnique(it, 'bo', 'Bought Out'));
+        mappedConsumableInventory.forEach((it: any) => pushUnique(it, 'consumable', 'Consumable'));
+        mappedInHouseComponents.forEach((it: any) => {
+            const normalizedFg = {
+                ...it,
+                materialName: it.name || it.componentName || it.materialName || 'Finished Good',
+                materialCode: it.code || it.componentCode || it.materialCode || 'N/A',
+                itemType: 'Finished Good',
+                description: it.description || it.descriptions || '-',
+                descriptions: it.descriptions || it.description || '-',
+                currentStock: it.currentStock !== undefined ? Number(it.currentStock) : Number(it.quantity || 0),
+                reorderLevel: it.minimumStock !== undefined ? Number(it.minimumStock) : Number(it.reorderLevel || 0),
+                unit: it.unit || 'Nos',
+                category: it.categoryId || it.category || 'Finished Good',
+                location: it.locationId || it.location || '-',
+            };
+            pushUnique(normalizedFg, 'fg', 'Finished Good');
+        });
+
+        return combined;
+    }, [activeSubTab, mappedRmInventory, mappedBoInventory, mappedConsumableInventory, mappedInHouseComponents]);
+
     // All store inventory materials across RM, BO, and Consumables for multi-category GRNs
     const allStoreMaterials = useMemo(() => {
         const combined = [
@@ -576,14 +620,14 @@ export default function InventoryTab({ storeData, token, masterTab, setMasterTab
                 </div>
             ) : (
                     <InventoryTable
-                        data={activeSubTab === 'consumable' ? mappedConsumableInventory : activeSubTab === 'rm' ? mappedRmInventory : activeSubTab === 'bo' ? mappedBoInventory : []}
+                        data={activeSubTab === 'all' ? mappedAllInventory : activeSubTab === 'consumable' ? mappedConsumableInventory : activeSubTab === 'rm' ? mappedRmInventory : activeSubTab === 'bo' ? mappedBoInventory : []}
                         inHouseData={activeSubTab === 'inhouse' ? mappedInHouseComponents : []}
                         wipLookupMap={wipLookupMap}
                         vendorPriceLists={vendorPriceLists}
                         priceLists={priceLists}
                         onEdit={handleMasterEdit}
                         onDelete={handleDelete}
-                        activeSubTab={activeSubTab === 'inhouse' ? 'inhouse' : activeSubTab === 'consumable' ? 'consumable' : (activeSubTab === 'rm' ? 'rm' : 'bo')}
+                        activeSubTab={activeSubTab === 'all' ? 'all' : activeSubTab === 'inhouse' ? 'inhouse' : activeSubTab === 'consumable' ? 'consumable' : (activeSubTab === 'rm' ? 'rm' : 'bo')}
                         onSubTabChange={() => {}}
                         hideTabs={true}
                         onItemClick={(item) => {
@@ -596,6 +640,7 @@ export default function InventoryTab({ storeData, token, masterTab, setMasterTab
                             fetchWipData();
                         }}
                         onCreateGRN={() => {
+                            if (onOpenGrnModal) onOpenGrnModal();
                             setEditingGRN(undefined);
                             setShowGRNModal(true);
                         }}
@@ -629,7 +674,11 @@ export default function InventoryTab({ storeData, token, masterTab, setMasterTab
                     setSelectedItem(null);
                 }}
                 item={selectedItem}
-                type={activeSubTab === 'inhouse' ? 'inhouse' : activeSubTab === 'consumable' ? 'consumable' : (activeSubTab === 'rm' ? 'rm' : 'bo')}
+                type={
+                    activeSubTab === 'all'
+                        ? (selectedItem?.inventoryType === 'fg' ? 'inhouse' : (selectedItem?.inventoryType || 'rm'))
+                        : (activeSubTab === 'inhouse' ? 'inhouse' : activeSubTab === 'consumable' ? 'consumable' : (activeSubTab === 'rm' ? 'rm' : 'bo'))
+                }
             />
         </div>
     );

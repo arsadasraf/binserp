@@ -1,5 +1,6 @@
 "use client";
 
+import { getSessionAuthFlag } from "@/src/lib/session";
 import React, { useState, useEffect } from 'react';
 import { 
   Building2, Search, Filter, ShoppingCart, CheckCircle2, 
@@ -21,7 +22,7 @@ export default function VendorPOBucketView() {
   const fetchBucketData = async () => {
     setLoading(true);
     try {
-      const token = typeof window !== 'undefined' ? localStorage.getItem('token') : '';
+      const token = typeof window !== 'undefined' ? getSessionAuthFlag() : '';
       const res = await fetch(`${API_BASE_URL}/api/purchase/vendor-bucket`, {
         headers: { Authorization: `Bearer ${token}` }
       });

@@ -1,3 +1,4 @@
+import { getSessionAuthFlag } from "@/src/lib/session";
 import React, { useState, useEffect, useMemo } from 'react';
 import {
   X,
@@ -121,7 +122,7 @@ export default function CreateServiceBillModal({
   defaultBillType = 'material'
 }: CreateServiceBillModalProps) {
   const [activeTab, setActiveTab] = useState<BillModalTab>(defaultBillType);
-  const token = typeof window !== 'undefined' ? localStorage.getItem('token') || '' : '';
+  const token = typeof window !== 'undefined' ? getSessionAuthFlag() || '' : '';
 
   // Common Bill Header States
   const [selectedVendorId, setSelectedVendorId] = useState<string>('');

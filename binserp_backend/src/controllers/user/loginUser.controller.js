@@ -132,7 +132,7 @@ export const loginUser = async (req, res) => {
       user.lastActiveAt = new Date();
       await user.save({ validateBeforeSave: false });
 
-      setTokenCookies(res, accessToken, refreshToken, deviceInfo.accessMode);
+      setTokenCookies(res, accessToken, refreshToken, deviceInfo.accessMode, req);
 
       // Track Session History
       const SessionHistoryModel = getTenantModel(company.dbName, "SessionHistory", sessionHistorySchema);
@@ -238,7 +238,7 @@ export const loginUser = async (req, res) => {
 
       const roleLevel = employee.roleLevel || 1;
 
-      setTokenCookies(res, accessToken, refreshToken, deviceInfo.accessMode);
+      setTokenCookies(res, accessToken, refreshToken, deviceInfo.accessMode, req);
 
       // Track Session History
       const SessionHistoryModel = getTenantModel(company.dbName, "SessionHistory", sessionHistorySchema);

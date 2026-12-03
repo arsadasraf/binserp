@@ -1,5 +1,6 @@
 "use client";
 
+import { getSessionAuthFlag } from "@/src/lib/session";
 import React, { useState, useMemo, useEffect } from "react";
 import { X, Pencil, Plus, Trash2, Save, IndianRupee, AlertCircle } from "lucide-react";
 import { PurchaseBill } from "@/src/features/purchase/types/purchaseBill.types";
@@ -29,7 +30,7 @@ export default function EditPurchaseBillModal({
   onClose,
   onSuccess,
 }: EditPurchaseBillModalProps) {
-  const token = typeof window !== "undefined" ? localStorage.getItem("token") || "" : "";
+  const token = typeof window !== "undefined" ? getSessionAuthFlag() || "" : "";
 
   const [supplierInvoiceNumber, setSupplierInvoiceNumber] = useState<string>(
     bill.supplierInvoiceNumber || ""

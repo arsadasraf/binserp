@@ -1,5 +1,6 @@
 "use client";
 
+import { getSessionAuthFlag } from "@/src/lib/session";
 import React, { useState, useEffect, useCallback } from 'react';
 import axios from 'axios';
 import { Eye, Clock, Search, ExternalLink, Calendar, LogIn, LogOut, CheckCircle2, ChevronLeft, ChevronRight, X, Truck, User, Car, Activity, Save, Building, MapPin, ArrowDown, ArrowUp, FileText, History, Download, Camera, Upload, Phone, Sparkles, RotateCcw, Edit2, Trash2 } from 'lucide-react';
@@ -103,7 +104,7 @@ export default function GateVehicleTab({
     // Load Suggestions
     const loadSuggestions = useCallback(async () => {
         try {
-            const token = localStorage.getItem('token');
+            const token = getSessionAuthFlag();
             const res = await axios.get(`${API_BASE_URL}/api/vehicle/suggestions`, {
                 headers: { Authorization: `Bearer ${token}` }
             });
@@ -311,7 +312,7 @@ export default function GateVehicleTab({
 
         try {
             setEntryLoading(true);
-            const token = localStorage.getItem('token');
+            const token = getSessionAuthFlag();
             const payload = {
                 driverName,
                 phone,
@@ -369,7 +370,7 @@ export default function GateVehicleTab({
     const loadVehicles = useCallback(async () => {
         try {
             setLoading(true);
-            const token = localStorage.getItem('token');
+            const token = getSessionAuthFlag();
             let url = `${API_BASE_URL}/api/vehicle/active`;
             let params = {};
 
@@ -462,7 +463,7 @@ export default function GateVehicleTab({
         if (!confirm("Are you sure you want to DELETE this vehicle log? This action cannot be undone.")) return;
 
         try {
-            const token = localStorage.getItem('token');
+            const token = getSessionAuthFlag();
             await axios.delete(`${API_BASE_URL}/api/vehicle/${id}`, {
                 headers: { Authorization: `Bearer ${token}` }
             });
@@ -509,7 +510,7 @@ export default function GateVehicleTab({
     const executeCheckOut = async (id: string, payload: any = {}) => {
         try {
             setCheckoutLoading(id);
-            const token = localStorage.getItem('token');
+            const token = getSessionAuthFlag();
             await axios.put(`${API_BASE_URL}/api/vehicle/${id}/checkout`, payload, {
                 headers: { Authorization: `Bearer ${token}` }
             });

@@ -1,5 +1,6 @@
 "use client";
 
+import { getSessionAuthFlag } from "@/src/lib/session";
 import React, { useState, useEffect, useMemo } from "react";
 import {
   Calendar,
@@ -127,7 +128,7 @@ export default function AttendanceValidationTab({
   const fetchDailyAttendance = async () => {
     setDailyLoading(true);
     try {
-      const token = localStorage.getItem("token");
+      const token = getSessionAuthFlag();
       const res = await axios.get(
         `${API_BASE_URL}/api/hr/attendance-validation/daily`,
         {
@@ -152,7 +153,7 @@ export default function AttendanceValidationTab({
   const fetchMonthlySummaries = async () => {
     setMonthlyLoading(true);
     try {
-      const token = localStorage.getItem("token");
+      const token = getSessionAuthFlag();
       const res = await axios.get(
         `${API_BASE_URL}/api/hr/attendance-validation/month-summary`,
         {
@@ -296,7 +297,7 @@ export default function AttendanceValidationTab({
   const handleSaveSingleEmployee = async (row: any) => {
     setSavingRowId(row.employee._id);
     try {
-      const token = localStorage.getItem("token");
+      const token = getSessionAuthFlag();
       await axios.post(
         `${API_BASE_URL}/api/hr/attendance-validation/daily`,
         {
@@ -335,7 +336,7 @@ export default function AttendanceValidationTab({
   const handleSaveAllDaily = async () => {
     setDailySaving(true);
     try {
-      const token = localStorage.getItem("token");
+      const token = getSessionAuthFlag();
       const payload = {
         date: selectedDate,
         validations: dailyData.map((row) => ({

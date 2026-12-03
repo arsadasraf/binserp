@@ -1,5 +1,6 @@
 "use client";
 
+import { getSessionAuthFlag } from "@/src/lib/session";
 import { useRouter } from "next/navigation";
 import { useEffect } from "react";
 import LoadingSpinner from "@/src/components/LoadingSpinner";
@@ -45,7 +46,7 @@ function getPrimaryLandingPage(userType: string | null, roles: any[], department
       return "/dashboard/hr?tab=home";
     }
     if (allowedModules.has("STORE")) {
-      return "/dashboard/store/inventory/rm-stock";
+      return "/dashboard/store/inventory/all-stock";
     }
     if (allowedModules.has("PPC")) {
       return "/dashboard/ppc/overview";
@@ -76,7 +77,7 @@ function getPrimaryLandingPage(userType: string | null, roles: any[], department
     return "/dashboard/hr?tab=home";
   }
   if (upperDept.includes("STORE")) {
-    return "/dashboard/store/inventory/rm-stock";
+    return "/dashboard/store/inventory/all-stock";
   }
   if (upperDept.includes("PPC")) {
     return "/dashboard/ppc/overview";
@@ -95,7 +96,7 @@ export default function Dashboard() {
   const router = useRouter();
 
   useEffect(() => {
-    const token = localStorage.getItem("token");
+    const token = getSessionAuthFlag();
     const userType = localStorage.getItem("userType");
     const userInfoStr = localStorage.getItem("userInfo");
 

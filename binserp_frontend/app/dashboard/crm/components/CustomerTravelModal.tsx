@@ -1,5 +1,6 @@
 "use client";
 
+import { getSessionAuthFlag } from "@/src/lib/session";
 import React, { useState } from "react";
 import { 
     X, MapPin, Navigation, Calendar, Clock, DollarSign, 
@@ -117,7 +118,7 @@ export default function CustomerTravelModal({
             selectedPhotos.forEach((photo) => formData.append("photos", photo));
             selectedFiles.forEach((file) => formData.append("files", file));
 
-            const token = localStorage.getItem("token");
+            const token = getSessionAuthFlag();
             const response = await apiRequest(`/api/crm/customers/${customer._id}/travel-logs`, {
                 method: "POST",
                 token,

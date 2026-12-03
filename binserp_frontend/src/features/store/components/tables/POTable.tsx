@@ -1,3 +1,4 @@
+import { getSessionAuthFlag } from "@/src/lib/session";
 /**
  * POTable Component
  * 
@@ -25,6 +26,7 @@ import ColumnFilter from './ColumnFilter';
 import { useTimeLockPolicy } from '@/src/hooks/useTimeLockPolicy';
 import { useStoreApprovalSettings } from '@/src/hooks/useStoreApprovalSettings';
 import { resolveLineItemDisplay } from '@/src/utils/dualUomHelper';
+import { exportOutwardPOsToExcel } from '@/src/utils/outwardPoExcelHelper';
 import SearchableSelect, { SearchableOption } from '../SearchableSelect';
 import { showDestructiveConfirm, showConfirmDialog, showWarningDialog, showErrorDialog, showSuccessToast, showWarningToast } from '@/src/features/store/utils/storeDialogHelper';
 
@@ -125,6 +127,7 @@ export default function POTable({ data = [], onEdit, onDelete, onCreatePO, vendo
     const [searchTerm, setSearchTerm] = useState('');
     const [viewMode, setViewMode] = useState<'po' | 'items'>('po');
     const [updatingStatusId, setUpdatingStatusId] = useState<string | null>(null);
+    const [isExportingExcel, setIsExportingExcel] = useState(false);
     const [fetchedCompanyInfo, setFetchedCompanyInfo] = useState<any>(null);
 
     // Approval workflow policies
@@ -370,7 +373,7 @@ export default function POTable({ data = [], onEdit, onDelete, onCreatePO, vendo
     // Fetch company info if not passed
     useEffect(() => {
         if (!companyInfo || !companyInfo.companyName) {
-            const token = typeof window !== 'undefined' ? localStorage.getItem('token') : null;
+            const token = typeof window !== 'undefined' ? getSessionAuthFlag() : null;
             if (token) {
                 apiGet('/api/store/company-info', token)
                 .then(info => {
@@ -475,7 +478,7 @@ export default function POTable({ data = [], onEdit, onDelete, onCreatePO, vendo
         if (!newCommentText.trim() || !selectedPoPreview) return;
         setIsSubmittingComment(true);
         try {
-            const token = localStorage.getItem('token');
+            const token = getSessionAuthFlag();
             const poId = selectedPoPreview._id || selectedPoPreview.id;
             
             // Try dedicated follow-up endpoint first
@@ -544,9 +547,10 @@ export default function POTable({ data = [], onEdit, onDelete, onCreatePO, vendo
         }
     };
 
-    const downloadPOAsPDF = async (po: any) => {
-        if (isPoPdfLocked(po)) {
-            await showWarningDialog("Approval Required", "Approval Required: This Outward Purchase Order must be approved before generating or downloading the official PDF.");
+    const downloadPOAsPDF = async (po: any, options?: { isApprovalDraft?: boolean }) => {
+        const isApprovalDraft = Boolean(options?.isApprovalDraft);
+        if (!isApprovalDraft && isPoPdfLocked(po)) {
+            await showWarningDialog("Approval Required", "Approval Required: This Outward Purchase Order must be approved before generating or downloading the official Original PO PDF.");
             return;
         }
 
@@ -557,7 +561,7 @@ export default function POTable({ data = [], onEdit, onDelete, onCreatePO, vendo
         
         // Ensure fresh company info from API if missing logo or GSTIN
         if (!resolvedCompany || !resolvedCompany.companyName || !resolvedCompany.gstNumber || !resolvedCompany.logo) {
-            const token = typeof window !== 'undefined' ? localStorage.getItem('token') : null;
+            const token = typeof window !== 'undefined' ? getSessionAuthFlag() : null;
             if (token) {
                 try {
                     const info = await apiGet('/api/store/company-info', token);
@@ -586,7 +590,7 @@ export default function POTable({ data = [], onEdit, onDelete, onCreatePO, vendo
             } catch (e) {}
         }
 
-        generateFrontendPoPDF({ po, vendor: resolvedVendor, companyInfo: resolvedCompany });
+        generateFrontendPoPDF({ po, vendor: resolvedVendor, companyInfo: resolvedCompany, isApprovalDraft });
     };
 
     const downloadPOAsExcel = async (po: any) => {
@@ -610,7 +614,7 @@ export default function POTable({ data = [], onEdit, onDelete, onCreatePO, vendo
 
         setUpdatingStatusId(poId);
         try {
-            const token = localStorage.getItem('token');
+            const token = getSessionAuthFlag();
             const res = await fetch(`${API_BASE_URL}/api/purchase/po/${poId}`, {
                 method: 'PUT',
                 headers: {
@@ -727,7 +731,7 @@ export default function POTable({ data = [], onEdit, onDelete, onCreatePO, vendo
 
         if (mrpPlanList.length === 0) {
             setIsLoadingMrpPlans(true);
-            const token = typeof window !== 'undefined' ? localStorage.getItem('token') : null;
+            const token = typeof window !== 'undefined' ? getSessionAuthFlag() : null;
             apiGet('/api/purchase/mrp/plans', token)
                 .then(res => {
                     const plans = Array.isArray(res?.mrpPlans) ? res.mrpPlans : (Array.isArray(res?.data) ? res.data : (Array.isArray(res) ? res : []));
@@ -745,7 +749,7 @@ export default function POTable({ data = [], onEdit, onDelete, onCreatePO, vendo
         if (!linkingPO) return;
         setIsSavingLinkMrp(true);
         const poId = linkingPO._id || linkingPO.id;
-        const token = typeof window !== 'undefined' ? localStorage.getItem('token') : null;
+        const token = typeof window !== 'undefined' ? getSessionAuthFlag() : null;
 
         try {
             await apiPut(`/api/purchase/po/${poId}`, {
@@ -792,7 +796,7 @@ export default function POTable({ data = [], onEdit, onDelete, onCreatePO, vendo
         }
         setIsSavingLinkMrp(true);
         const poId = linkingPO._id || linkingPO.id;
-        const token = typeof window !== 'undefined' ? localStorage.getItem('token') : null;
+        const token = typeof window !== 'undefined' ? getSessionAuthFlag() : null;
 
         try {
             await apiPut(`/api/purchase/po/${poId}`, {
@@ -1154,61 +1158,38 @@ export default function POTable({ data = [], onEdit, onDelete, onCreatePO, vendo
         setTableSortConfig(null);
     };
 
-    const exportPOListToExcel = () => {
-        let sumActual = 0;
-        let sumTax = 0;
-        let sumGrand = 0;
-        let sumItems = 0;
+    const exportPOListToExcel = async () => {
+        if (!sortedData || sortedData.length === 0) {
+            showWarningToast("No Purchase Orders match the current filters to export.");
+            return;
+        }
+        try {
+            setIsExportingExcel(true);
+            await exportOutwardPOsToExcel({
+                pos: sortedData,
+                companyInfo: companyInfo || fetchedCompanyInfo,
+                vendors,
+                localMrpMap,
+                filters: {
+                    periodLabel,
+                    poTypeFilter,
+                    statusList: colFilterStatus,
+                    vendorNames: colFilterVendor,
+                    materialTypes: colFilterType,
+                    searchTerm,
+                    scopeTag: activeDateDropdownValue || "Filtered",
+                },
+            });
+            showSuccessToast(`Exported ${sortedData.length} Outward PO(s) (Summary + Item-Wise sheets).`);
+        } catch (err) {
+            console.error("Failed to export Outward POs to Excel:", err);
+            await showErrorDialog("Export Failed", "Failed to generate the Outward PO Excel workbook.");
+        } finally {
+            setIsExportingExcel(false);
+        }
+    };
 
-        const exportData: Record<string, any>[] = sortedData.map((po: any, idx: number) => {
-            const items = Array.isArray(po.items) && po.items.length > 0 ? po.items : [];
-            let pcs = 0;
-            items.forEach((it: any) => pcs += Number(it.pieceCount || it.count || 0));
-
-            const { actual, tax, grandTotal } = getPOFinancials(po);
-            sumActual += actual;
-            sumTax += tax;
-            sumGrand += grandTotal;
-            sumItems += items.length || 1;
-
-            return {
-                'S.No': idx + 1,
-                'PO Number': po.poNumber || '-',
-                'PO Type': isJobWorkPO(po) ? 'Job Work PO' : isServicePO(po) ? 'Service PO' : 'Purchase PO',
-                'Material Type': getPoCategoryLabel(po),
-                'PO Date': new Date(po.date || po.createdAt || Date.now()).toLocaleDateString('en-GB'),
-                'Vendor Name': getVendorNameStr(po),
-                'Items Count': items.length || 1,
-                'Total Piece Count': pcs > 0 ? `${pcs} Pcs` : '-',
-                'Actual / Taxable (₹)': Number(actual.toFixed(2)),
-                'Tax / GST (₹)': Number(tax.toFixed(2)),
-                'Grand Total (₹)': Number(grandTotal.toFixed(2)),
-                'Status': po.status || 'Released',
-                'Created By': po.createdByName || po.createdBy?.name || 'Admin User'
-            };
-        });
-
-        exportData.push({
-            'S.No': '',
-            'PO Number': 'TOTAL',
-            'PO Type': `${sortedData.length} PO(s)`,
-            'Material Type': '',
-            'PO Date': '',
-            'Vendor Name': '',
-            'Items Count': sumItems,
-            'Total Piece Count': '',
-            'Actual / Taxable (₹)': Number(sumActual.toFixed(2)),
-            'Tax / GST (₹)': Number(sumTax.toFixed(2)),
-            'Grand Total (₹)': Number(sumGrand.toFixed(2)),
-            'Status': '',
-            'Created By': ''
-        });
-
-        const ws = XLSX.utils.json_to_sheet(exportData);
-        const wb = XLSX.utils.book_new();
-        XLSX.utils.book_append_sheet(wb, ws, 'Purchase Orders');
-        XLSX.writeFile(wb, `Purchase_Orders_${activeDateDropdownValue}_${formatLocalYMD(new Date())}.xlsx`);
-    };    return (
+    return (
         <div className="w-full h-full flex-1 overflow-y-auto space-y-4 pb-28 sm:pb-20 pr-1 sm:pr-2 scroll-smooth">
             {/* Top Dashboard: Dynamic KPI & Operations Summary (Lazy: calculated only when KPIs button is clicked) */}
             {showDashboard && metrics && (
@@ -1477,15 +1458,20 @@ export default function POTable({ data = [], onEdit, onDelete, onCreatePO, vendo
                             <ChevronDown className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" size={13} />
                         </div>
 
-                        {/* Export to Excel (Hidden on mobile phones, unchanged on tablet/desktop) */}
+                        {/* Export to Excel (2-sheet: PO Summary + Item-Wise Details based on active filters) */}
                         <button
                             type="button"
                             onClick={exportPOListToExcel}
-                            className="hidden md:flex px-2.5 sm:px-3 py-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800 border border-emerald-200 rounded-xl text-xs font-bold transition-all items-center justify-center gap-1.5 cursor-pointer shadow-2xs shrink-0 active:scale-95"
-                            title="Export filtered PO list to Excel"
+                            disabled={isExportingExcel || sortedData.length === 0}
+                            className="hidden md:flex px-2.5 sm:px-3 py-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800 border border-emerald-200 rounded-xl text-xs font-bold transition-all items-center justify-center gap-1.5 cursor-pointer shadow-2xs shrink-0 active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed"
+                            title={`Export ${sortedData.length} filtered Outward PO(s) to Excel (2 sheets: PO Summary + Item-Wise Details)`}
                         >
-                            <FileSpreadsheet size={14} className="text-emerald-600 dark:text-emerald-400" />
-                            <span>Export</span>
+                            {isExportingExcel ? (
+                                <Loader2 size={14} className="animate-spin text-emerald-600 dark:text-emerald-400" />
+                            ) : (
+                                <FileSpreadsheet size={14} className="text-emerald-600 dark:text-emerald-400" />
+                            )}
+                            <span>{isExportingExcel ? "Exporting..." : `Export (${sortedData.length})`}</span>
                         </button>
 
                         {/* Reset date filter button */}
@@ -3273,19 +3259,21 @@ export default function POTable({ data = [], onEdit, onDelete, onCreatePO, vendo
                                     )}
                                     <button 
                                         type="button"
-                                        onClick={() => showWarningDialog("Approval Required", "This Outward PO must be marked as Approved before generating official PDF.")}
-                                        className="w-full sm:w-auto px-4 py-2.5 bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border border-amber-300 dark:border-amber-700 font-bold text-xs rounded-xl flex items-center justify-center gap-1.5 cursor-pointer active:scale-95"
-                                        title="Approval Required before generating PDF"
+                                        onClick={() => downloadPOAsPDF(selectedPoPreview, { isApprovalDraft: true })}
+                                        className="w-full sm:w-auto px-4 py-2.5 bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/50 dark:hover:bg-amber-950/80 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-700 font-bold text-xs rounded-xl flex items-center justify-center gap-1.5 cursor-pointer active:scale-95 transition-all shadow-xs"
+                                        title="Download internal draft PDF clearly marked ONLY FOR APPROVAL. Original PO PDF unlocks after approval."
                                     >
-                                        <Lock size={14} /> PDF Locked (Approval Required)
+                                        <Download size={14} className="text-amber-600 dark:text-amber-400" />
+                                        <span>Download PDF (Only For Approval)</span>
                                     </button>
                                 </div>
                             ) : (
                                 <button 
-                                    onClick={() => downloadPOAsPDF(selectedPoPreview)} 
+                                    type="button"
+                                    onClick={() => downloadPOAsPDF(selectedPoPreview, { isApprovalDraft: false })} 
                                     className="w-full sm:w-auto px-5 py-2.5 bg-purple-600 hover:bg-purple-700 text-white font-bold text-xs rounded-xl transition-all shadow-md shadow-purple-600/20 flex items-center justify-center gap-2 cursor-pointer active:scale-95"
                                 >
-                                    <Printer size={15} /> Print / Save PO PDF (Frontend)
+                                    <Printer size={15} /> Download Original PO PDF
                                 </button>
                             )}
                         </div>

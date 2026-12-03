@@ -1,5 +1,6 @@
 "use client";
 
+import { getSessionAuthFlag } from "@/src/lib/session";
 import { useEffect, useState } from "react";
 import axios from "axios";
 import { API_BASE_URL } from "@/src/utils/config";
@@ -22,7 +23,7 @@ export default function AccountsOverview() {
 
     const fetchStats = async () => {
         try {
-            const token = localStorage.getItem("token");
+            const token = getSessionAuthFlag();
             const response = await axios.get(`${API_BASE_URL}/api/accounts/stats`, {
                 headers: { Authorization: `Bearer ${token}` }
             });

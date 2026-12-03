@@ -12,6 +12,7 @@ import path from 'path';
 
 import { getUserAudit } from "../../utils/userAudit.helper.js";
 import { syncGRNToPurchaseBill } from "../../utils/purchaseBillSync.helper.js";
+import { collectOutwardPoTokensFromGrn, resolveOutwardPOsFromTokens, reconcileOutwardPOs } from "../../services/outwardPoReconciler.service.js";
 
 const getCompanyId = (req) => {
   return req.company?._id || (req.userType === "company" ? req.user.id : req.user.company?._id);
@@ -76,6 +77,7 @@ export const updateGRN = async (req, res) => {
 
     const oldStatus = grn.status;
     const newStatus = status || grn.status;
+    const oldPoTokens = collectOutwardPoTokensFromGrn(grn);
 
     // Handle PDF upload if provided
     if (req.files && req.files['pdf'] && req.files['pdf'][0]) {
@@ -331,6 +333,14 @@ export const updateGRN = async (req, res) => {
       req.body.totalAmount = parseFloat(req.body.totalAmount) || 0;
     }
 
+    // Normalize purchaseOrder / poNumber if supplied in update payload
+    if (req.body.purchaseOrder || req.body.poNumber) {
+      const candidateTokens = collectOutwardPoTokensFromGrn(req.body);
+      const { poIds: resolvedIds, poNumbers: resolvedNums } = await resolveOutwardPOsFromTokens(req, candidateTokens, companyId);
+      if (resolvedIds[0]) req.body.purchaseOrder = resolvedIds[0];
+      if (resolvedNums[0]) req.body.poNumber = resolvedNums[0];
+    }
+
     const updatedGRN = await GRN.findOneAndUpdate(
       { _id: id, company: companyId },
       req.body,
@@ -417,6 +427,16 @@ export const updateGRN = async (req, res) => {
       await syncGRNToPurchaseBill(req, updatedGRN, 'update');
     } catch (syncErr) {
       console.error("[updateGRN] Failed to sync to Purchase Bill:", syncErr);
+    }
+
+    // Deterministically reconcile all previously and newly linked Outward POs
+    const allPoTokens = [...oldPoTokens, ...collectOutwardPoTokensFromGrn(updatedGRN)];
+    if (allPoTokens.length > 0) {
+      try {
+        await reconcileOutwardPOs(req, allPoTokens, companyId, userId, userName);
+      } catch (poErr) {
+        console.error("[updateGRN] Failed to reconcile linked Purchase Order:", poErr);
+      }
     }
 
     res.status(200).json({ message: "GRN updated successfully", grn: grnObj });

@@ -1,11 +1,12 @@
 import { purchaseOrderSchema, mrpPlanSchema } from "../../models/purchase/index.js";
-import { vendorSchema, grnSchema, rmBoItemSchema, rawMaterialSchema, boughtOutSchema, consumableItemSchema, storePrefixSchema, jobWorkSchema } from "../../models/store/index.js";
+import { vendorSchema, grnSchema, rmBoItemSchema, rawMaterialSchema, boughtOutSchema, consumableItemSchema, fgItemSchema, storePrefixSchema, jobWorkSchema } from "../../models/store/index.js";
 import { asyncHandler } from "../../utils/asyncHandler.js";
 import { ApiError } from "../../utils/ApiError.js";
 import { ApiResponse } from "../../utils/ApiResponse.js";
 import { checkTimeLockGovernance } from "../../utils/timeLockGovernance.js";
 import { syncMRPPlanFinancials } from "./mrpPlan.controller.js";
 import { computeDualUomLinePricing, computePOTaxAndGrandTotals } from "../../utils/dualUomHelper.js";
+import { reconcileOutwardPOs } from "../../services/outwardPoReconciler.service.js";
 
 const getCompanyId = (req) => {
   return req.company?._id || (req.userType === "company" ? req.user.id : req.user.company?._id);
@@ -578,13 +579,14 @@ export const getVendorActivePOs = asyncHandler(async (req, res) => {
   const RawMaterial = req.getModel('RawMaterial', rawMaterialSchema);
   const BoughtOut = req.getModel('BoughtOut', boughtOutSchema);
   const ConsumableItem = req.getModel('ConsumableItem', consumableItemSchema);
+  const FGItem = req.getModel('FGItem', fgItemSchema);
   const PurchaseOrder = req.getModel('PurchaseOrder', purchaseOrderSchema);
   const companyId = getCompanyId(req);
   const { vendorId } = req.params;
 
   const query = {
     company: companyId,
-    status: { $nin: ["Completed", "Cancelled"] }
+    status: { $ne: "Cancelled" }
   };
   if (vendorId && vendorId !== 'all') {
     query.vendor = vendorId;
@@ -595,7 +597,7 @@ export const getVendorActivePOs = asyncHandler(async (req, res) => {
     .sort({ date: -1 })
     .lean();
 
-  // Collect all material IDs referenced in POs (both top-level and in items)
+  // Collect all material & FG IDs referenced in POs (both top-level and in items)
   const materialIdSet = new Set();
   pos.forEach(po => {
     if (po.material && isValidObjectId(po.material)) {
@@ -607,14 +609,18 @@ export const getVendorActivePOs = asyncHandler(async (req, res) => {
         if (matVal && isValidObjectId(matVal)) {
           materialIdSet.add(matVal.toString());
         }
+        const fgVal = typeof it.fgItem === 'object' && it.fgItem !== null ? it.fgItem._id : it.fgItem;
+        if (fgVal && isValidObjectId(fgVal)) {
+          materialIdSet.add(fgVal.toString());
+        }
       });
     }
   });
 
   const validObjectIds = Array.from(materialIdSet);
 
-  // Query separated material collections in parallel
-  const [rawMaterials, boughtOuts, consumables, rmBoItems] = await Promise.all([
+  // Query separated material & FG collections in parallel
+  const [rawMaterials, boughtOuts, consumables, fgItemsList, rmBoItems] = await Promise.all([
     validObjectIds.length > 0
       ? RawMaterial.find({ company: companyId, _id: { $in: validObjectIds } })
           .select('name code unit category descriptions description specification photos minimumStock')
@@ -631,6 +637,11 @@ export const getVendorActivePOs = asyncHandler(async (req, res) => {
       ? ConsumableItem.find({ company: companyId, _id: { $in: validObjectIds } })
           .select('name code unit category descriptions description specification photos minimumStock')
           .populate('categoryId', 'name unit')
+          .lean()
+      : [],
+    validObjectIds.length > 0
+      ? FGItem.find({ company: companyId, _id: { $in: validObjectIds } })
+          .select('name code unit category description descriptions specification hsnCode')
           .lean()
       : [],
     validObjectIds.length > 0
@@ -652,6 +663,7 @@ export const getVendorActivePOs = asyncHandler(async (req, res) => {
   rawMaterials.forEach(item => materialMap.set(item._id.toString(), { ...item, itemCategory: 'rm' }));
   boughtOuts.forEach(item => materialMap.set(item._id.toString(), { ...item, itemCategory: 'bo' }));
   consumables.forEach(item => materialMap.set(item._id.toString(), { ...item, itemCategory: 'consumable' }));
+  fgItemsList.forEach(item => materialMap.set(item._id.toString(), { ...item, itemCategory: 'fg' }));
 
   const posFormatted = pos.map(po => {
     const poObj = { ...po };
@@ -677,7 +689,9 @@ export const getVendorActivePOs = asyncHandler(async (req, res) => {
     // Process items array or synthesize from top-level
     if (Array.isArray(poObj.items) && poObj.items.length > 0) {
       poObj.items = poObj.items.map(it => {
-        const matIdStr = it.material ? (typeof it.material === 'object' ? it.material._id?.toString() : it.material.toString()) : null;
+        const matIdStr = it.material
+          ? (typeof it.material === 'object' ? it.material._id?.toString() : it.material.toString())
+          : (it.fgItem ? (typeof it.fgItem === 'object' ? it.fgItem._id?.toString() : it.fgItem.toString()) : null);
         const resolved = matIdStr ? materialMap.get(matIdStr) : null;
 
         const resolvedMaterialObj = resolved ? {
@@ -738,6 +752,11 @@ export const getVendorActivePOs = asyncHandler(async (req, res) => {
     }
 
     return poObj;
+  }).filter(poObj => {
+    if (poObj.status === "Cancelled") return false;
+    const itemsArr = Array.isArray(poObj.items) ? poObj.items : [];
+    if (itemsArr.length === 0) return poObj.status !== "Completed";
+    return itemsArr.some(it => Number(it.quantity || 0) > Number(it.receivedQuantity || 0));
   });
 
   res.status(200).json(new ApiResponse(200, posFormatted, "Active Vendor POs retrieved successfully"));
@@ -1296,5 +1315,28 @@ export const addPOFollowUp = asyncHandler(async (req, res) => {
     followUps: existingPO.followUps,
     newFollowUp: followUpEntry
   }, "Follow-up note added successfully"));
+});
+
+export const reconcileAllOutwardPOs = asyncHandler(async (req, res) => {
+  const PurchaseOrder = req.getModel("PurchaseOrder", purchaseOrderSchema);
+  const companyId = getCompanyId(req);
+  const userId = req.user?.id || req.user?._id;
+  const userName = req.user?.name || req.user?.username || req.user?.email || "Admin";
+
+  const poIds = (
+    await PurchaseOrder.find({ company: companyId, status: { $ne: "Cancelled" } }).select("_id").lean()
+  ).map((p) => p._id);
+
+  const reconciled = poIds.length > 0
+    ? await reconcileOutwardPOs(req, poIds, companyId, userId, userName)
+    : [];
+
+  res.status(200).json(
+    new ApiResponse(
+      200,
+      { reconciledCount: reconciled.length },
+      `Reconciled GRN receipts and status for ${reconciled.length} outward PO(s)`
+    )
+  );
 });
 

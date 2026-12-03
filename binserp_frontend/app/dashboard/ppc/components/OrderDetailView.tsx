@@ -1,5 +1,6 @@
 "use client";
 
+import { getSessionAuthFlag } from "@/src/lib/session";
 import React, { useState, useEffect } from "react";
 import { ArrowLeft, ChevronRight, Package, Calendar, User, Truck, FileText } from "lucide-react";
 import { API_BASE_URL } from "@/src/utils/config";
@@ -19,7 +20,7 @@ export default function OrderDetailView({ orderId, onBack }: OrderDetailViewProp
     useEffect(() => {
         const fetchOrder = async () => {
             try {
-                const token = localStorage.getItem("token");
+                const token = getSessionAuthFlag();
                 const res = await fetch(`${API_BASE_URL}/api/ppc/order/${orderId}`, {
                     headers: { Authorization: `Bearer ${token}` }
                 });

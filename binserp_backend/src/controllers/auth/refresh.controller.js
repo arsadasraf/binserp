@@ -5,16 +5,11 @@ import { employeeSchema } from "../../models/hr/index.js";
 import { Company } from "../../models/company/index.js";
 import { SaasAdmin } from "../../models/saasadmin/index.js";
 import { ApiError } from "../../utils/ApiError.js";
-import { generateTokens, setTokenCookies } from "../../utils/token.js";
+import { generateTokens, setTokenCookies, getAuthCookieOptions } from "../../utils/token.js";
 import { clearCachedCompany } from "../../middlewares/auth.middleware.js";
 
-const clearAuthCookies = (res) => {
-  const cookieOptions = {
-    httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
-    sameSite: "lax",
-    path: "/",
-  };
+const clearAuthCookies = (res, req = null) => {
+  const cookieOptions = getAuthCookieOptions(req);
   res.clearCookie("accessToken", cookieOptions);
   res.clearCookie("refreshToken", cookieOptions);
   res.clearCookie("saasAdminToken", cookieOptions);
@@ -117,8 +112,8 @@ export const refreshTokens = async (req, res, next) => {
       }
     }
 
-    // Set new cookies
-    setTokenCookies(res, newAccessToken, activeRefreshToken, accessMode);
+    // Set new HttpOnly cookies
+    setTokenCookies(res, newAccessToken, activeRefreshToken, accessMode, req);
 
     return res.status(200).json({
       message: "Tokens refreshed successfully",

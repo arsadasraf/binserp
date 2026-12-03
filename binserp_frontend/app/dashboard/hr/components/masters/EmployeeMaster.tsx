@@ -1,5 +1,6 @@
 "use client";
 
+import { getSessionAuthFlag } from "@/src/lib/session";
 import { useState, useEffect, useRef } from "react";
 import { Plus, Trash2, Search, Edit2, X, Camera, Upload, Coins, Briefcase, User, IndianRupee, Save, Phone, Mail, Check, Zap, ChevronDown, ChevronUp, History, Clock, Download, Eye, FileText, IdCard, RefreshCw } from "lucide-react";
 import axios from "axios";
@@ -194,7 +195,7 @@ export default function EmployeeMaster() {
 
     const fetchCompanyDetails = async () => {
         try {
-            const token = localStorage.getItem("token");
+            const token = getSessionAuthFlag();
             if (!token) return;
             const [storeRes, hrPrefixRes, compMeRes] = await Promise.all([
                 axios.get(`${API_BASE_URL}/api/store/company-info`, { headers: { Authorization: `Bearer ${token}` } }).catch(() => null),
@@ -241,7 +242,7 @@ export default function EmployeeMaster() {
 
     const fetchPrefixSettings = async () => {
         try {
-            const token = localStorage.getItem("token");
+            const token = getSessionAuthFlag();
             const res = await axios.get(`${API_BASE_URL}/api/hr-prefix`, {
                 headers: { Authorization: `Bearer ${token}` }
             });
@@ -280,7 +281,7 @@ export default function EmployeeMaster() {
 
     const fetchEmployees = async () => {
         try {
-            const token = localStorage.getItem("token");
+            const token = getSessionAuthFlag();
             const response = await axios.get(
                 `${API_BASE_URL}/api/hr/employee?_t=${new Date().getTime()}`,
                 { headers: { Authorization: `Bearer ${token}` } }
@@ -291,7 +292,7 @@ export default function EmployeeMaster() {
 
     const fetchDepartments = async () => {
         try {
-            const token = localStorage.getItem("token");
+            const token = getSessionAuthFlag();
             const response = await axios.get(
                 `${API_BASE_URL}/api/hr/department`,
                 { headers: { Authorization: `Bearer ${token}` } }
@@ -302,7 +303,7 @@ export default function EmployeeMaster() {
 
     const fetchDesignations = async () => {
         try {
-            const token = localStorage.getItem("token");
+            const token = getSessionAuthFlag();
             const response = await axios.get(
                 `${API_BASE_URL}/api/hr/designation`,
                 { headers: { Authorization: `Bearer ${token}` } }
@@ -313,7 +314,7 @@ export default function EmployeeMaster() {
 
     const fetchEmployeeTypes = async () => {
         try {
-            const token = localStorage.getItem("token");
+            const token = getSessionAuthFlag();
             const response = await axios.get(
                 `${API_BASE_URL}/api/hr/employee-type`,
                 { headers: { Authorization: `Bearer ${token}` } }
@@ -471,7 +472,7 @@ export default function EmployeeMaster() {
 
         setSubmitting(true);
         try {
-            const token = localStorage.getItem("token");
+            const token = getSessionAuthFlag();
             const headers = { Authorization: `Bearer ${token}`, "Content-Type": "multipart/form-data" };
             const url = `${API_BASE_URL}/api/hr/employee`;
 
@@ -555,7 +556,7 @@ export default function EmployeeMaster() {
     const handleDelete = async (id: string) => {
         if (!confirm("Are you sure you want to delete this employee?\n\nNote: If attendance or salary has already been marked, the employee cannot be deleted and must be deactivated (toggle Active/Inactive).")) return;
         try {
-            const token = localStorage.getItem("token");
+            const token = getSessionAuthFlag();
             await axios.delete(`${API_BASE_URL}/api/hr/employee/${id}`, { headers: { Authorization: `Bearer ${token}` } });
             fetchEmployees();
         } catch (error: any) {
@@ -565,7 +566,7 @@ export default function EmployeeMaster() {
 
     const handleToggleStatus = async (id: string) => {
         try {
-            const token = localStorage.getItem("token");
+            const token = getSessionAuthFlag();
             await axios.put(`${API_BASE_URL}/api/hr/employee/${id}/toggle-status`, {}, { headers: { Authorization: `Bearer ${token}` } });
             fetchEmployees();
         } catch (error: any) {

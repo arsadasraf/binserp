@@ -1,5 +1,6 @@
 "use client";
 
+import { getSessionAuthFlag } from "@/src/lib/session";
 import React, { useState, useEffect, useMemo } from "react";
 import { Plus, Trash2, X, FileText, Download, Building2, Package, Truck, Calculator, ArrowRightLeft } from "lucide-react";
 import Swal from "sweetalert2";
@@ -86,7 +87,7 @@ export default function QuotationModal({
   useEffect(() => {
     const fetchPrefix = async () => {
       try {
-        const token = typeof window !== 'undefined' ? localStorage.getItem("token") : null;
+        const token = typeof window !== 'undefined' ? getSessionAuthFlag() : null;
         if (!token) return;
         const res = await fetch(`${API_BASE_URL}/api/store/prefix`, {
           headers: {

@@ -1,5 +1,6 @@
 "use client";
 
+import { getSessionAuthFlag } from "@/src/lib/session";
 import React, { useState } from 'react';
 import VendorPriceListTable from "../../components/tables/VendorPriceListTable";
 import VendorPriceListModal from "../../components/modals/VendorPriceListModal";
@@ -13,7 +14,7 @@ import {
 import { showDestructiveConfirm, showSuccessToast, showErrorDialog } from "@/src/features/store/utils/storeDialogHelper";
 
 export default function PurchaseVendorPriceListPage() {
-  const token = typeof window !== "undefined" ? localStorage.getItem("token") || "" : "";
+  const token = typeof window !== "undefined" ? getSessionAuthFlag() || "" : "";
 
   const [showModal, setShowModal] = useState(false);
   const [editingItem, setEditingItem] = useState<any>(null);

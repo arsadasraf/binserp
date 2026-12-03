@@ -20,6 +20,7 @@ import { uploadOnS3 } from "../../utils/s3.js";
 import { getUserAudit } from "../../utils/userAudit.helper.js";
 import { syncGRNToPurchaseBill } from "../../utils/purchaseBillSync.helper.js";
 import { computeProfessionalTotalWithRoundOff } from "../../utils/roundingHelper.js";
+import { collectOutwardPoTokensFromGrn, resolveOutwardPOsFromTokens, reconcileOutwardPOs } from "../../services/outwardPoReconciler.service.js";
 
 const getCompanyId = (req) => {
   return req.company?._id || (req.userType === "company" ? req.user.id : req.user.company?._id);
@@ -331,6 +332,7 @@ export const createGRN = async (req, res) => {
           consumable: validConsumableId,
           fgItem: validFgItemId,
           component: validComponentId,
+          poItemId: item.poItemId && isValidObjectId(item.poItemId.toString()) ? item.poItemId.toString() : undefined,
           materialName: itemName || 'Received Item',
           hsnCode: item.hsnCode || doc?.hsnCode || "",
           description: item.description || item.descriptions || doc?.descriptions || doc?.description || undefined,
@@ -449,6 +451,16 @@ export const createGRN = async (req, res) => {
       console.log(`[createGRN] Adjusted duplicate grnNumber to: ${grnNumber}`);
     }
 
+    // Resolve linked Outward PO cleanly before saving GRN so both purchaseOrder (_id) & poNumber are normalized
+    const initialPoTokens = collectOutwardPoTokensFromGrn({ purchaseOrder, poNumber, poReference, invoiceNumber });
+    const { poIds: resolvedPoIds, poNumbers: resolvedPoNumbers } = await resolveOutwardPOsFromTokens(
+      req,
+      initialPoTokens,
+      companyId
+    );
+    const normalizedPoId = resolvedPoIds[0] || (purchaseOrder && isValidObjectId(purchaseOrder.toString()) ? purchaseOrder.toString() : undefined);
+    const normalizedPoNumber = resolvedPoNumbers[0] || poNumber || (poReference && poReference !== invoiceNumber ? poReference : "");
+
     const grn = await GRN.create({
       company: companyId,
       type: normalizedType,
@@ -458,10 +470,10 @@ export const createGRN = async (req, res) => {
       supplierName: supplierName || undefined,
       supplierAddress: supplierAddress || undefined,
       customer: rawCustomerId && isValidObjectId(rawCustomerId.toString()) ? rawCustomerId.toString() : undefined,
-      purchaseOrder: purchaseOrder && isValidObjectId(purchaseOrder.toString()) ? purchaseOrder.toString() : undefined,
-      invoiceNumber: invoiceNumber || poReference || "",
-      poNumber: poNumber || poReference || "",
-      poReference: invoiceNumber || poNumber || poReference || "",
+      purchaseOrder: normalizedPoId,
+      invoiceNumber: invoiceNumber || "",
+      poNumber: normalizedPoNumber,
+      poReference: normalizedPoNumber || invoiceNumber || poReference || "",
       mrpPlan: mrpPlan && isValidObjectId(mrpPlan.toString()) ? mrpPlan.toString() : undefined,
       mrpNumber: mrpNumber || "",
       items: itemsArray,
@@ -500,74 +512,13 @@ export const createGRN = async (req, res) => {
       console.error("[createGRN] Failed to sync to Purchase Bill:", syncErr);
     }
 
-    // Update Linked Purchase Order Item Quantities & Status if linked
-    if (purchaseOrder || poNumber || poReference) {
+    // Deterministically reconcile linked Outward Purchase Order from all active GRNs
+    const poTokensToReconcile = collectOutwardPoTokensFromGrn(grn);
+    if (poTokensToReconcile.length > 0) {
       try {
-        const PurchaseOrder = req.getModel('PurchaseOrder', purchaseOrderSchema);
-        const poQuery = purchaseOrder && isValidObjectId(purchaseOrder.toString())
-          ? { _id: purchaseOrder, company: companyId } 
-          : { poNumber: poNumber || poReference, company: companyId };
-        
-        const poDoc = await PurchaseOrder.findOne(poQuery);
-        if (poDoc) {
-          let poUpdated = false;
-          let allItemsCompleted = true;
-          let anyItemReceived = false;
-
-          if (Array.isArray(poDoc.items) && poDoc.items.length > 0) {
-            poDoc.items.forEach(poItem => {
-              const matchingGrnItem = itemsArray.find(gItem => {
-                if (gItem.material && poItem.material && gItem.material.toString() === poItem.material.toString()) return true;
-                if (gItem.materialName && poItem.materialName) {
-                  const gName = gItem.materialName.toLowerCase().trim();
-                  const pName = poItem.materialName.toLowerCase().trim();
-                  if (gName === pName || gName.includes(pName) || pName.includes(gName)) return true;
-                }
-                return false;
-              });
-
-              if (matchingGrnItem) {
-                const addedQty = parseFloat(matchingGrnItem.quantity || matchingGrnItem.receivedQuantity || 0);
-                poItem.receivedQuantity = (poItem.receivedQuantity || 0) + addedQty;
-                poItem.pendingQuantity = Math.max(0, (poItem.quantity || 0) - poItem.receivedQuantity);
-                if (poItem.receivedQuantity >= poItem.quantity) {
-                  poItem.itemStatus = "Completed";
-                } else if (poItem.receivedQuantity > 0) {
-                  poItem.itemStatus = "Partially Received";
-                }
-                poUpdated = true;
-              }
-
-              if ((poItem.receivedQuantity || 0) < (poItem.quantity || 0)) {
-                allItemsCompleted = false;
-              }
-              if ((poItem.receivedQuantity || 0) > 0) {
-                anyItemReceived = true;
-              }
-            });
-          } else {
-            // Single material PO fallback
-            const totalRec = itemsArray.reduce((sum, g) => sum + (parseFloat(g.quantity || g.receivedQuantity || 0)), 0);
-            poDoc.receivedQuantity = (poDoc.receivedQuantity || 0) + totalRec;
-            poDoc.pendingQuantity = Math.max(0, (poDoc.quantity || 0) - poDoc.receivedQuantity);
-            poUpdated = true;
-            if (poDoc.receivedQuantity >= (poDoc.quantity || 0)) {
-              allItemsCompleted = true;
-              anyItemReceived = true;
-            } else if (poDoc.receivedQuantity > 0) {
-              allItemsCompleted = false;
-              anyItemReceived = true;
-            }
-          }
-
-          if (poUpdated) {
-            if (allItemsCompleted) poDoc.status = "Completed";
-            else if (anyItemReceived) poDoc.status = "Partially Received";
-            await poDoc.save();
-          }
-        }
+        await reconcileOutwardPOs(req, poTokensToReconcile, companyId, userId, userName);
       } catch (poErr) {
-        console.error("Error updating linked purchase order from GRN:", poErr);
+        console.error("Error reconciling linked purchase order from GRN:", poErr);
       }
     }
 

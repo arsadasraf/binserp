@@ -59,7 +59,7 @@ export const loginCompany = async (req, res) => {
     clearCachedCompany(company.companyId, String(company._id));
 
     // SET HTTP ONLY COOKIE
-    setTokenCookies(res, accessToken, refreshToken, deviceInfo.accessMode);
+    setTokenCookies(res, accessToken, refreshToken, deviceInfo.accessMode, req);
 
     res.status(200).json({
       message: "Login successful",

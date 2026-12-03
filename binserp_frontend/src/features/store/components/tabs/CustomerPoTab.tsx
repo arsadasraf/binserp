@@ -255,27 +255,55 @@ export default function CustomerPoTab({ token, onError, onSuccess }: CustomerPoT
             const res = await apiGet(`/api/sales/incoming-po/${poId}/dispatch-history`, token);
             const dcs = res.data?.deliveryChallans || res.deliveryChallans || [];
             const invs = res.data?.invoices || res.invoices || [];
+            const reconciledPo = res.data?.po || res.po || null;
             setTimelineData({
                 deliveryChallans: dcs,
                 invoices: invs
             });
 
-            if (selectedPo && Array.isArray(selectedPo.items)) {
-                const totalOrd = selectedPo.items.reduce((acc: number, cur: any) => acc + Number(cur.quantity || 0), 0);
-                const totalDisp = dcs.reduce((acc: number, dc: any) => acc + (dc.items || []).reduce((iAcc: number, it: any) => iAcc + Number(it.quantity || 0), 0), 0);
-                const totalInv = invs.reduce((acc: number, inv: any) => acc + (inv.items || []).reduce((iAcc: number, it: any) => iAcc + Number(it.quantity || 0), 0), 0);
-                const effectiveFulfilled = Math.max(totalDisp, totalInv);
+            // Sync authoritative backend-reconciled status & per-item quantities into local state (never mutate from frontend)
+            if (reconciledPo && reconciledPo._id) {
+                const mergePo = (poObj: any) => {
+                    if (!poObj || poObj._id !== reconciledPo._id) return poObj;
+                    const itemMap = new Map<string, any>();
+                    (reconciledPo.items || []).forEach((it: any) => {
+                        if (it._id) itemMap.set(String(it._id), it);
+                    });
+                    const mergedItems = Array.isArray(poObj.items)
+                        ? poObj.items.map((it: any) => {
+                            const updated = it._id ? itemMap.get(String(it._id)) : null;
+                            return updated
+                                ? {
+                                    ...it,
+                                    billedQuantity: updated.billedQuantity ?? it.billedQuantity ?? 0,
+                                    dispatchedQuantity: updated.dispatchedQuantity ?? it.dispatchedQuantity ?? 0,
+                                }
+                                : it;
+                        })
+                        : poObj.items;
+                    return {
+                        ...poObj,
+                        status: reconciledPo.status || poObj.status,
+                        items: mergedItems,
+                    };
+                };
 
-                if (totalOrd > 0 && effectiveFulfilled > 0) {
-                    if (effectiveFulfilled >= totalOrd && selectedPo.status !== 'Completed') {
-                        handleStatusChange(selectedPo._id, 'Completed');
-                    } else if (effectiveFulfilled < totalOrd && selectedPo.status !== 'Partially Dispatched' && selectedPo.status !== 'Completed') {
-                        handleStatusChange(selectedPo._id, 'Partially Dispatched');
-                    }
-                }
+                setPoList((prev: any[]) => prev.map(mergePo));
+                setSelectedPo((prev: any) => {
+                    if (!prev || prev._id !== reconciledPo._id) return prev;
+                    const statusChanged = reconciledPo.status && prev.status !== reconciledPo.status;
+                    const qtyChanged = (reconciledPo.items || []).some((u: any) => {
+                        const orig = (prev.items || []).find((i: any) => String(i._id) === String(u._id));
+                        return orig && (
+                            Number(orig.billedQuantity || 0) !== Number(u.billedQuantity || 0) ||
+                            Number(orig.dispatchedQuantity || 0) !== Number(u.dispatchedQuantity || 0)
+                        );
+                    });
+                    return (statusChanged || qtyChanged) ? mergePo(prev) : prev;
+                });
             }
         } catch (err: any) {
-            console.error("Fetch PO Timeline error:", err);
+            console.warn("Fetch PO Timeline warning:", err?.message || err);
         } finally {
             setTimelineLoading(false);
         }
@@ -287,7 +315,7 @@ export default function CustomerPoTab({ token, onError, onSuccess }: CustomerPoT
         } else {
             setTimelineData({ deliveryChallans: [], invoices: [] });
         }
-    }, [selectedPo]);
+    }, [selectedPo?._id]);
 
     const generatePoNo = () => {
         const dateStr = new Date().toISOString().slice(0, 10).replace(/-/g, '');

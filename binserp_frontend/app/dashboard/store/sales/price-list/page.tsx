@@ -1,5 +1,6 @@
 "use client";
 
+import { getSessionAuthFlag } from "@/src/lib/session";
 import React, { useState } from 'react';
 import PriceListTable from "../../components/tables/PriceListTable";
 import PriceListModal from "../../components/modals/PriceListModal";
@@ -10,7 +11,7 @@ import { useCreateStoreRecordMutation, useDeleteStoreRecordMutation } from "@/sr
 import { showDestructiveConfirm, showSuccessToast, showErrorDialog } from "@/src/features/store/utils/storeDialogHelper";
 
 export default function SalesPriceListPage() {
-  const token = typeof window !== "undefined" ? localStorage.getItem("token") || "" : "";
+  const token = typeof window !== "undefined" ? getSessionAuthFlag() || "" : "";
   const { priceLists, fgItems, categories, loading, refetch } = useStoreData("price-list", "vendor", token);
   const [createStoreRecord] = useCreateStoreRecordMutation();
   const [deleteStoreRecord] = useDeleteStoreRecordMutation();

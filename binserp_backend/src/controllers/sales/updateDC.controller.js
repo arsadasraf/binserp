@@ -4,6 +4,7 @@ import { incomingPOSchema, deliveryChallanSchema } from "../../models/sales/inde
 import { validateSalesItemsStock, deductSalesItemsStock, reverseSalesItemsStock } from "./salesStockHelper.js";
 import { checkTimeLockGovernance } from "../../utils/timeLockGovernance.js";
 import { computeProfessionalTotalWithRoundOff } from "../../utils/roundingHelper.js";
+import { collectPoTokensFromDoc, resolveLinkedPOsFromTokens, reconcileCustomerPOs } from "../../services/customerPoReconciler.service.js";
 
 const getCompanyId = (req) => {
   return req.company?._id || (req.userType === "company" ? req.user.id : req.user.company?._id);
@@ -29,12 +30,16 @@ export const updateDC = async (req, res) => {
       return res.status(403).json({ message: lockCheck.message });
     }
 
+    const rawDcType = String(req.body.dcType !== undefined ? req.body.dcType : (existingDC.dcType || 'sales')).toLowerCase().trim();
+    const nextDcType = (rawDcType === 'jobwork' || rawDcType === 'service') ? rawDcType : 'sales';
+    const isNextNonInventory = nextDcType === 'jobwork' || nextDcType === 'service';
+
     const wasStockDeducted = existingDC.stockDeducted !== undefined
       ? Boolean(existingDC.stockDeducted)
       : (existingDC.reduceStock !== false && existingDC.status !== "Cancelled");
-    const nextReduceStock = req.body.reduceStock !== undefined
+    const nextReduceStock = !isNextNonInventory && (req.body.reduceStock !== undefined
       ? (req.body.reduceStock !== false && req.body.reduceStock !== 'false')
-      : (existingDC.reduceStock !== false);
+      : (existingDC.reduceStock !== false));
     const nextStatus = req.body.status || existingDC.status || "Draft";
     const shouldDeductNext = nextReduceStock && nextStatus !== "Cancelled";
     const itemsToDeduct = Array.isArray(req.body.items) ? req.body.items : existingDC.items;
@@ -86,114 +91,27 @@ export const updateDC = async (req, res) => {
       }
     }
 
-    // 2. Customer PO Sync
-    const oldPoRef = existingDC.customerPoReference || existingDC.incomingPO;
-    const newPoRef = req.body.customerPoReference || req.body.incomingPO;
+    // 2. Collect old & new Customer PO tokens (reconciliation runs deterministically after DC save)
+    const oldTokens = collectPoTokensFromDoc(existingDC);
+    const updatedItems = Array.isArray(req.body.items) ? req.body.items : existingDC.items;
+    const newTokens = collectPoTokensFromDoc({ ...req.body, items: updatedItems });
+    const { poIds: resolvedPoIds, poNumbers: resolvedPoNumbers } = await resolveLinkedPOsFromTokens(
+      req,
+      newTokens,
+      companyId
+    );
 
-    // Rollback old PO dispatched quantities
-    if (oldPoRef) {
-      const oldPO = await IncomingPO.findOne({
-        company: companyId,
-        $or: [
-          { _id: existingDC.incomingPO },
-          { _id: mongoose.Types.ObjectId.isValid(oldPoRef) ? oldPoRef : null },
-          { poNumber: oldPoRef }
-        ]
-      });
-
-      if (oldPO && Array.isArray(oldPO.items) && Array.isArray(existingDC.items)) {
-        for (const dcItem of existingDC.items) {
-          const poItem = oldPO.items.find(i =>
-            (dcItem.poItemId && i._id && i._id.toString() === dcItem.poItemId.toString()) ||
-            (i.productName && dcItem.materialName && i.productName.trim().toLowerCase() === dcItem.materialName.trim().toLowerCase()) ||
-            (dcItem.fgItem && i.fgItem && i.fgItem.toString() === dcItem.fgItem.toString()) ||
-            (dcItem.material && i.material && i.material.toString() === dcItem.material.toString())
-          );
-          if (poItem) {
-            poItem.dispatchedQuantity = Math.max(0, (poItem.dispatchedQuantity || 0) - Number(dcItem.quantity || 0));
-          }
-        }
-        const totalOrdered = oldPO.items.reduce((acc, item) => acc + (Number(item.quantity) || 0), 0);
-        const totalDispatched = oldPO.items.reduce((acc, item) => acc + (Number(item.dispatchedQuantity) || 0), 0);
-
-        let oldStatus = oldPO.status;
-        if (totalDispatched <= 0) {
-          oldStatus = oldPO.salesOrderGenerated ? "Sales Order Generated" : "Received";
-        } else if (totalDispatched < totalOrdered) {
-          oldStatus = "Partially Dispatched";
-        } else {
-          oldStatus = "Completed";
-        }
-
-        if (oldPO.status !== oldStatus) {
-          oldPO.status = oldStatus;
-          oldPO.statusHistory = oldPO.statusHistory || [];
-          oldPO.statusHistory.push({
-            status: oldStatus,
-            updatedBy: userId,
-            updatedAt: new Date()
-          });
-        }
-        await oldPO.save();
-      }
-    }
-
-    // Apply new PO dispatched quantities
-    let incomingPoDocId = null;
-    let finalPoReference = newPoRef || "";
-    if (newPoRef) {
-      const newPO = await IncomingPO.findOne({
-        company: companyId,
-        $or: [
-          { _id: mongoose.Types.ObjectId.isValid(newPoRef) ? newPoRef : null },
-          { poNumber: newPoRef }
-        ]
-      });
-
-      if (newPO) {
-        incomingPoDocId = newPO._id;
-        finalPoReference = newPO.poNumber || newPoRef;
-
-        const updatedItems = Array.isArray(req.body.items) ? req.body.items : existingDC.items;
-        if (Array.isArray(newPO.items) && Array.isArray(updatedItems)) {
-          for (const dcItem of updatedItems) {
-            const poItem = newPO.items.find(i =>
-              (dcItem.poItemId && i._id && i._id.toString() === dcItem.poItemId.toString()) ||
-              (i.productName && dcItem.materialName && i.productName.trim().toLowerCase() === dcItem.materialName.trim().toLowerCase()) ||
-              (dcItem.fgItem && i.fgItem && i.fgItem.toString() === dcItem.fgItem.toString()) ||
-              (dcItem.material && i.material && i.material.toString() === dcItem.material.toString())
-            );
-            if (poItem) {
-              poItem.dispatchedQuantity = (poItem.dispatchedQuantity || 0) + Number(dcItem.quantity || 0);
-            }
-          }
-
-          const totalOrdered = newPO.items.reduce((acc, item) => acc + (Number(item.quantity) || 0), 0);
-          const totalDispatched = newPO.items.reduce((acc, item) => acc + (Number(item.dispatchedQuantity) || 0), 0);
-
-          let nextStatus = newPO.status;
-          if (totalDispatched >= totalOrdered && totalOrdered > 0) {
-            nextStatus = "Completed";
-          } else if (totalDispatched > 0) {
-            nextStatus = "Partially Dispatched";
-          }
-
-          if (newPO.status !== nextStatus) {
-            newPO.status = nextStatus;
-            newPO.statusHistory = newPO.statusHistory || [];
-            newPO.statusHistory.push({
-              status: nextStatus,
-              updatedBy: userId,
-              updatedAt: new Date()
-            });
-          }
-          await newPO.save();
-        }
-      }
-    }
+    const finalPoRefsList = Array.from(new Set([
+      ...resolvedPoNumbers,
+      ...(Array.isArray(req.body.customerPoReferences) ? req.body.customerPoReferences.map(s => String(s).trim()).filter(s => s && !mongoose.Types.ObjectId.isValid(s)) : []),
+      ...(req.body.customerPoReference ? String(req.body.customerPoReference).split(',').map(s => s.trim()).filter(s => s && !mongoose.Types.ObjectId.isValid(s)) : []),
+    ]));
+    const finalPoReference = finalPoRefsList.join(', ');
+    const incomingPoDocId = resolvedPoIds.length > 0 ? resolvedPoIds[0] : null;
 
     // 3. Update Delivery Challan Record
     if (req.body.dcNumber) existingDC.dcNumber = req.body.dcNumber;
+    existingDC.dcType = nextDcType;
     existingDC.date = req.body.date || existingDC.date;
     existingDC.reduceStock = nextReduceStock;
     existingDC.stockDeducted = shouldDeductNext;
@@ -201,7 +119,9 @@ export const updateDC = async (req, res) => {
     existingDC.customerName = req.body.customerName || existingDC.customerName;
     existingDC.customerAddress = req.body.customerAddress !== undefined ? req.body.customerAddress : existingDC.customerAddress;
     existingDC.customerPoReference = finalPoReference;
+    existingDC.customerPoReferences = finalPoRefsList;
     existingDC.incomingPO = incomingPoDocId;
+    existingDC.incomingPOs = resolvedPoIds;
     existingDC.currency = req.body.currency || existingDC.currency;
     existingDC.exchangeRateToINR = Number(req.body.exchangeRateToINR || existingDC.exchangeRateToINR || 1);
     if (Array.isArray(req.body.items)) existingDC.items = req.body.items;
@@ -245,6 +165,12 @@ export const updateDC = async (req, res) => {
     existingDC.updatedBy = userId;
 
     await existingDC.save();
+
+    // Deterministically reconcile all previously and newly linked Customer POs
+    const allAffectedTokens = [...oldTokens, ...newTokens, ...resolvedPoIds];
+    if (allAffectedTokens.length > 0) {
+      await reconcileCustomerPOs(req, allAffectedTokens, companyId, userId);
+    }
 
     res.status(200).json({ message: "Delivery Challan updated successfully", dc: existingDC });
   } catch (error) {

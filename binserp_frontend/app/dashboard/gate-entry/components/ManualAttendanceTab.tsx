@@ -1,5 +1,6 @@
 "use client";
 
+import { getSessionAuthFlag } from "@/src/lib/session";
 import React, { useState, useEffect } from 'react';
 import axios from 'axios';
 import { API_BASE_URL } from '@/src/utils/config';
@@ -26,7 +27,7 @@ export default function ManualAttendanceTab() {
     const fetchData = async (showLoading = true) => {
         try {
             if (showLoading) setLoading(true);
-            const token = localStorage.getItem('token');
+            const token = getSessionAuthFlag();
             
             // Fetch active employees
             const empRes = axios.get(`${API_BASE_URL}/api/hr/employee?status=Active`, {
@@ -87,7 +88,7 @@ export default function ManualAttendanceTab() {
     const handleAttendance = async (employeeIdStr: string, employeeDbId: string, type: 'checkIn' | 'checkOut' | 'undoCheckIn' | 'undoCheckOut') => {
         try {
             setActionLoading(employeeDbId);
-            const token = localStorage.getItem('token');
+            const token = getSessionAuthFlag();
             const res = await axios.post(`${API_BASE_URL}/api/hr/attendance`, {
                 employeeId: employeeIdStr, 
                 type: type,

@@ -11,26 +11,23 @@ function AuthSuccessContent() {
   const searchParams = useSearchParams();
 
   useEffect(() => {
-    const token = searchParams.get("token");
-    const refreshToken = searchParams.get("refreshToken") || undefined;
     const userType = searchParams.get("type");
     const encodedData = searchParams.get("data");
 
-    if (token && userType && encodedData) {
+    if (userType && encodedData) {
       try {
         const decodedData = JSON.parse(atob(encodedData));
 
-        // Clear sensitive query params from browser URL and history
+        // Clear query params from browser URL and history
         if (typeof window !== "undefined") {
           window.history.replaceState({}, document.title, window.location.pathname);
         }
 
+        // JWT tokens are already set as HttpOnly cookies by the backend OAuth callback
         persistSession({
-          token,
-          refreshToken,
           accessMode: decodedData?.deviceInfo?.accessMode,
           userType: userType as any,
-          user: decodedData // The company or saasadmin object
+          user: decodedData
         });
 
         if (userType === "saasadmin") {

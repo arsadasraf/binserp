@@ -11,6 +11,11 @@ export const deliveryChallanSchema = new mongoose.Schema(
       type: String,
       required: true,
     },
+    dcType: {
+      type: String,
+      enum: ["sales", "jobwork", "service"],
+      default: "sales",
+    },
     date: {
       type: Date,
       required: true,
@@ -27,10 +32,21 @@ export const deliveryChallanSchema = new mongoose.Schema(
     customerPoReference: {
       type: String,
     },
+    customerPoReferences: [
+      {
+        type: String,
+      },
+    ],
     incomingPO: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "IncomingPO",
     },
+    incomingPOs: [
+      {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: "IncomingPO",
+      },
+    ],
     customerAddress: String,
     currency: {
       type: String,
@@ -66,17 +82,25 @@ export const deliveryChallanSchema = new mongoose.Schema(
           type: mongoose.Schema.Types.ObjectId,
           ref: "Component",
         },
+        poId: {
+          type: mongoose.Schema.Types.ObjectId,
+          ref: "IncomingPO",
+        },
+        poNumber: {
+          type: String,
+        },
         poItemId: {
           type: mongoose.Schema.Types.ObjectId,
         },
         itemType: {
           type: String,
-          enum: ["fg", "rm", "bo", "consumable"],
+          enum: ["fg", "rm", "bo", "consumable", "jobwork", "service"],
           default: "fg",
         },
         itemCode: String,
         materialName: { type: String, required: true },
         hsnCode: String,
+        sacCode: String,
         quantity: { type: Number, required: true },
         unit: { type: String, default: "PCS" },
         rate: Number, // Optional for DC
@@ -133,5 +157,3 @@ export const deliveryChallanSchema = new mongoose.Schema(
   },
   { timestamps: true }
 );
-
-// Invoice Schema

@@ -1,5 +1,6 @@
 "use client";
 
+import { getSessionAuthFlag } from "@/src/lib/session";
 import { useState, useEffect, useMemo } from "react";
 import axios from "axios";
 import { API_BASE_URL } from "@/src/utils/config";
@@ -69,7 +70,7 @@ export default function IncomingQC() {
 
   const fetchCompanyInfo = async () => {
     try {
-      const token = localStorage.getItem("token");
+      const token = getSessionAuthFlag();
       const res = await axios.get(`${API_BASE_URL}/api/store/company-info`, {
         headers: { Authorization: `Bearer ${token}` }
       });
@@ -88,7 +89,7 @@ export default function IncomingQC() {
 
   const fetchVendorsAndCustomers = async () => {
     try {
-      const token = localStorage.getItem("token");
+      const token = getSessionAuthFlag();
       const [vRes, cRes] = await Promise.all([
         axios.get(`${API_BASE_URL}/api/store/vendor`, { headers: { Authorization: `Bearer ${token}` } }),
         axios.get(`${API_BASE_URL}/api/store/customer`, { headers: { Authorization: `Bearer ${token}` } })
@@ -157,7 +158,7 @@ export default function IncomingQC() {
 
   const fetchPendingGRNs = async () => {
     try {
-      const token = localStorage.getItem("token");
+      const token = getSessionAuthFlag();
       const res = await axios.get(`${API_BASE_URL}/api/store/grn`, {
         headers: { Authorization: `Bearer ${token}` }
       });
@@ -174,7 +175,7 @@ export default function IncomingQC() {
 
   const fetchRecords = async () => {
     try {
-      const token = localStorage.getItem("token");
+      const token = getSessionAuthFlag();
       const res = await axios.get(`${API_BASE_URL}/api/quality/incoming`, {
         headers: { Authorization: `Bearer ${token}` }
       });
@@ -350,7 +351,7 @@ export default function IncomingQC() {
     if (!selectedGRN) return;
 
     try {
-      const token = localStorage.getItem("token");
+      const token = getSessionAuthFlag();
       const promises = selectedGRN.items.map((item: any) => {
         const data = inspectionData[item._id] || { rejectedQuantity: 0, defectCategory: "", remarks: "" };
         const prevInspected = records

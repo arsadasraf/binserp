@@ -1,5 +1,6 @@
 "use client";
 
+import { getSessionAuthFlag } from "@/src/lib/session";
 import React, { useState, useMemo } from 'react';
 import BillingTable from "../../components/tables/BillingTable";
 import BillingModal from "../../components/modals/BillingModal";
@@ -14,7 +15,7 @@ import LoadingSpinner from "@/src/components/LoadingSpinner";
 import Swal from "sweetalert2";
 
 export default function SalesBillingPage() {
-  const token = typeof window !== "undefined" ? localStorage.getItem("token") || "" : "";
+  const token = typeof window !== "undefined" ? getSessionAuthFlag() || "" : "";
   const [showModal, setShowModal] = useState(false);
   const [editingBilling, setEditingBilling] = useState<any>(null);
 

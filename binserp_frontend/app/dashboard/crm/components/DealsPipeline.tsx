@@ -1,5 +1,6 @@
 "use client";
 
+import { getSessionAuthFlag } from "@/src/lib/session";
 import React, { useState, useEffect } from "react";
 import { 
     Plus, Search, Filter, RefreshCw, IndianRupee, Calendar, User, 
@@ -85,7 +86,7 @@ export default function DealsPipeline() {
     const fetchDeals = async () => {
         setLoading(true);
         try {
-            const token = localStorage.getItem("token");
+            const token = getSessionAuthFlag();
             const res = await apiGet(`/api/crm/deals?search=${encodeURIComponent(search)}&stage=${stageFilter}`, token);
             setDeals(res.data || []);
         } catch (err) {
@@ -139,7 +140,7 @@ export default function DealsPipeline() {
         e.preventDefault();
         setSubmitting(true);
         try {
-            const token = localStorage.getItem("token");
+            const token = getSessionAuthFlag();
             if (editingDeal) {
                 await apiPut(`/api/crm/deals/${editingDeal._id}`, formData, token);
             } else {
@@ -156,7 +157,7 @@ export default function DealsPipeline() {
 
     const handleQuickStageChange = async (dealId: string, newStage: string) => {
         try {
-            const token = localStorage.getItem("token");
+            const token = getSessionAuthFlag();
             await apiPut(`/api/crm/deals/${dealId}`, { stage: newStage }, token);
             fetchDeals();
         } catch (err) {
@@ -167,7 +168,7 @@ export default function DealsPipeline() {
     const handleDelete = async (dealId: string, title: string) => {
         if (!confirm(`Are you sure you want to delete Deal '${title}'?`)) return;
         try {
-            const token = localStorage.getItem("token");
+            const token = getSessionAuthFlag();
             await apiDelete(`/api/crm/deals/${dealId}`, token);
             fetchDeals();
         } catch (err) {

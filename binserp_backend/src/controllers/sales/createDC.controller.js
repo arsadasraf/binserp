@@ -4,6 +4,7 @@ import { recordStockTransaction } from "../../services/stockTransaction.service.
 import { incomingRFQSchema, quotationSchema, incomingPOSchema, salesOrderSchema, salesOrderDispatchHistorySchema, deliveryChallanSchema, invoiceSchema } from "../../models/sales/index.js";
 import { validateSalesItemsStock, deductSalesItemsStock } from "./salesStockHelper.js";
 import { computeProfessionalTotalWithRoundOff } from "../../utils/roundingHelper.js";
+import { collectPoTokensFromDoc, resolveLinkedPOsFromTokens, reconcileCustomerPOs } from "../../services/customerPoReconciler.service.js";
 
 import { storePrefixSchema } from "../../models/store/index.js";
 import { componentSchema, jobSchema, processSchema } from "../../models/ppc/index.js";
@@ -52,13 +53,16 @@ export const createDC = async (req, res) => {
     const DeliveryChallan = req.getModel('DeliveryChallan', deliveryChallanSchema);
 
     const companyId = getCompanyId(req);
-    const { dcNumber, date, customer, items, status, customerPoReference } = req.body;
+    const { dcNumber, date, customer, items, status, customerPoReference, customerPoReferences, incomingPO, incomingPOs } = req.body;
+    const rawDcType = String(req.body.dcType || 'sales').toLowerCase().trim();
+    const resolvedDcType = (rawDcType === 'jobwork' || rawDcType === 'service') ? rawDcType : 'sales';
+    const isNonInventoryDC = resolvedDcType === 'jobwork' || resolvedDcType === 'service';
 
-    console.log("Creating DC:", { dcNumber, companyId });
+    console.log("Creating DC:", { dcNumber, dcType: resolvedDcType, companyId });
 
-    const shouldReduceStock = req.body.reduceStock !== false && req.body.reduceStock !== 'false';
+    const shouldReduceStock = !isNonInventoryDC && req.body.reduceStock !== false && req.body.reduceStock !== 'false';
 
-    // Validate inventory stock across FG, RM, BO, and Consumables BEFORE mutating Customer PO
+    // Validate inventory stock across FG, RM, BO, and Consumables BEFORE mutating Customer PO (skipped for Job Work / Service DCs)
     if (shouldReduceStock && status !== "Cancelled" && Array.isArray(items)) {
       const validation = await validateSalesItemsStock(req, items, companyId);
       if (!validation.valid) {
@@ -66,52 +70,24 @@ export const createDC = async (req, res) => {
       }
     }
 
-    let finalPoReference = customerPoReference || "";
-    let incomingPoDocId = null;
-    let linkedPO = null;
+    // Collect and resolve all linked Customer PO references/IDs (supports Multi-PO + legacy single-PO)
+    const poTokens = collectPoTokensFromDoc(req.body);
+    const userId = req.user?.id || req.user?._id;
+    const { pos: linkedPOs, poIds: resolvedPoIds, poNumbers: resolvedPoNumbers } = await resolveLinkedPOsFromTokens(
+      req,
+      poTokens,
+      companyId
+    );
 
-    if (customerPoReference) {
-      const IncomingPO = req.getModel('IncomingPO', incomingPOSchema);
-      const po = await IncomingPO.findOne({
-        company: companyId,
-        $or: [
-          { _id: mongoose.Types.ObjectId.isValid(customerPoReference) ? customerPoReference : null },
-          { poNumber: customerPoReference }
-        ]
-      });
-      
-      if (po) {
-        linkedPO = po;
-        incomingPoDocId = po._id;
-        finalPoReference = po.poNumber || customerPoReference;
-
-        // Validate and update dispatched quantities
-        for (const dcItem of items) {
-          const poItem = po.items.find(i => 
-            (dcItem.poItemId && i._id && i._id.toString() === dcItem.poItemId.toString()) ||
-            (i.productName && dcItem.materialName && i.productName.trim().toLowerCase() === dcItem.materialName.trim().toLowerCase()) || 
-            (i.fgItem && dcItem.fgItem && i.fgItem.toString() === dcItem.fgItem.toString()) ||
-            (i.material && dcItem.material && i.material.toString() === dcItem.material.toString())
-          );
-          if (poItem) {
-            poItem.dispatchedQuantity = (poItem.dispatchedQuantity || 0) + Number(dcItem.quantity || 0);
-          }
-        }
-
-        // Auto-update Customer PO fulfillment status
-        const totalOrdered = po.items.reduce((acc, item) => acc + (Number(item.quantity) || 0), 0);
-        const totalDispatched = po.items.reduce((acc, item) => acc + (Number(item.dispatchedQuantity) || 0), 0);
-        if (totalOrdered > 0) {
-          if (totalDispatched >= totalOrdered) {
-            po.status = "Completed";
-          } else if (totalDispatched > 0) {
-            po.status = "Partially Dispatched";
-          }
-        }
-
-        await po.save();
-      }
-    }
+    // Preserve any custom/manual PO ref strings not in IncomingPO collection
+    const finalPoRefsList = Array.from(new Set([
+      ...resolvedPoNumbers,
+      ...(Array.isArray(customerPoReferences) ? customerPoReferences.map(s => String(s).trim()).filter(s => s && !mongoose.Types.ObjectId.isValid(s)) : []),
+      ...(customerPoReference ? String(customerPoReference).split(',').map(s => s.trim()).filter(s => s && !mongoose.Types.ObjectId.isValid(s)) : []),
+    ]));
+    const finalPoReference = finalPoRefsList.join(', ');
+    const incomingPoDocId = resolvedPoIds.length > 0 ? resolvedPoIds[0] : null;
+    const linkedPO = linkedPOs.length > 0 ? linkedPOs[0] : null;
 
     const dcCurrency = req.body.currency || (linkedPO ? linkedPO.currency : undefined) || 'INR';
 
@@ -160,12 +136,15 @@ export const createDC = async (req, res) => {
     const dc = await DeliveryChallan.create({
       company: companyId,
       dcNumber,
+      dcType: resolvedDcType,
       date,
       customerName: req.body.customerName,
       customer,
       customerAddress: req.body.customerAddress,
       customerPoReference: finalPoReference,
+      customerPoReferences: finalPoRefsList,
       incomingPO: incomingPoDocId,
+      incomingPOs: resolvedPoIds,
       currency: dcCurrency,
       exchangeRateToINR: Number(req.body.exchangeRateToINR || 1),
       items,
@@ -202,6 +181,11 @@ export const createDC = async (req, res) => {
         performedBy: req.user?.id || req.user?._id,
         docDate: dc.date || dc.createdAt
       });
+    }
+
+    // Deterministically reconcile all linked Customer POs from saved DB documents
+    if (resolvedPoIds.length > 0 || poTokens.length > 0) {
+      await reconcileCustomerPOs(req, [...resolvedPoIds, ...poTokens], companyId, userId);
     }
 
     res.status(201).json({ message: "DC created successfully", dc });

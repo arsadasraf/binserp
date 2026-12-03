@@ -1,3 +1,4 @@
+import { getSessionAuthFlag } from "@/src/lib/session";
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
 import * as XLSX from "xlsx";
@@ -21,7 +22,7 @@ const loadPdfLogoInfo = async (logoUrl?: string | null): Promise<LoadedPdfLogo |
   } else {
     // 1. Express backend proxy (bypasses S3/external CORS cleanly)
     try {
-      const token = localStorage.getItem("token");
+      const token = getSessionAuthFlag();
       const headers: Record<string, string> = { "Content-Type": "application/json" };
       if (token) headers["Authorization"] = `Bearer ${token}`;
       const res = await fetch(`${API_BASE_URL}/api/company/image-to-base64`, {
@@ -177,7 +178,13 @@ export const downloadDirectDcPDF = async ({ doc, companyInfo, copyType = "all" }
     const custGst = doc.customerGST || custObj?.gstin || custObj?.gstNumber || custObj?.gst || "-";
     const custPhone = doc.customerPhone || custObj?.phone || custObj?.contactNumber || custObj?.mobile || "-";
     const custEmail = doc.customerEmail || custObj?.email || "-";
-    const custPoRef = doc.customerPoReference || doc.poNumber || "-";
+    const dcPoList: string[] = Array.isArray(doc.customerPoReferences) && doc.customerPoReferences.length > 0
+      ? doc.customerPoReferences.map((s: any) => String(s).trim()).filter(Boolean)
+      : (doc.customerPoReference
+          ? String(doc.customerPoReference).split(",").map((s: string) => s.trim()).filter(Boolean)
+          : []);
+    const custPoRef = dcPoList.length > 0 ? dcPoList.join(", ") : (doc.poNumber || "-");
+    const hasMultipleDcPOs = dcPoList.length > 1;
 
     // 5. Logistics & Financials
     const docNum = doc.dcNumber || "DC-001";
@@ -212,7 +219,8 @@ export const downloadDirectDcPDF = async ({ doc, companyInfo, copyType = "all" }
       const rate = Number(item.rate || 0);
       const lineAmt = Number(item.amount || (qty * rate));
       const unit = (item.unit || item.uom || "PCS").toUpperCase();
-      const combinedCell = itemDesc ? `${itemName}\n${itemDesc}` : itemName;
+      const poTag = hasMultipleDcPOs && item.poNumber ? `[PO: ${item.poNumber}]` : "";
+      const combinedCell = [itemName, itemDesc, poTag].filter(Boolean).join("\n");
 
       return [
         String(idx + 1),

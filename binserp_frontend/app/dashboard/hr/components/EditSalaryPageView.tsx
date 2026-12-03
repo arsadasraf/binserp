@@ -1,5 +1,6 @@
 "use client";
 
+import { getSessionAuthFlag } from "@/src/lib/session";
 import React, { useState, useEffect, useMemo } from "react";
 import {
   ChevronLeft,
@@ -468,7 +469,7 @@ export default function EditSalaryPageView({
   const handleSaveSalary = async () => {
     setSaving(true);
     try {
-      const token = localStorage.getItem("token");
+      const token = getSessionAuthFlag();
       const payload = {
         employeeId: emp._id,
         month,

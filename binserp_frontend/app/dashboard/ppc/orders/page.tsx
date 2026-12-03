@@ -1,5 +1,6 @@
 "use client";
 
+import { getSessionAuthFlag } from "@/src/lib/session";
 import React, { useState, useEffect, useMemo } from 'react';
 import PPCTabs from "../components/PPCTabs";
 import { 
@@ -53,7 +54,7 @@ export default function PPCOrdersPage() {
   const [mfgStatusFilter, setMfgStatusFilter] = useState<string>('All');
 
   const fetchMrpIntake = async () => {
-    const token = typeof window !== 'undefined' ? localStorage.getItem('token') : null;
+    const token = typeof window !== 'undefined' ? getSessionAuthFlag() : null;
     if (!token) return;
     setLoadingMrp(true);
     try {

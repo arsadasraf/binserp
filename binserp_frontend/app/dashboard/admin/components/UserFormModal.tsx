@@ -1,3 +1,4 @@
+import { getSessionAuthFlag } from "@/src/lib/session";
 import { useState, useEffect } from "react";
 import { User, Mail, Lock, Briefcase, MapPin, Globe, Shield, X, Save } from "lucide-react";
 
@@ -40,7 +41,7 @@ export default function UserFormModal({ isOpen, onClose, onSubmit, editingUser, 
     const fetchRoles = async () => {
         try {
             const res = await fetch(`${API_BASE_URL}/api/roles?_t=${Date.now()}`, {
-                headers: { Authorization: `Bearer ${localStorage.getItem("token")}` },
+                headers: { Authorization: `Bearer ${getSessionAuthFlag()}` },
                 cache: 'no-store'
             });
             const data = await res.json();

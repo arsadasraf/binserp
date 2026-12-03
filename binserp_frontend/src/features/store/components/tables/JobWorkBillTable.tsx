@@ -1,5 +1,6 @@
 "use client";
 
+import { getSessionAuthFlag } from "@/src/lib/session";
 import React, { useState, useMemo, useEffect } from 'react';
 import { 
   Search, Plus, Filter, Calendar, Download, Eye, CreditCard, 
@@ -42,7 +43,7 @@ export default function JobWorkBillTable({
   onRefresh,
   vendors = []
 }: JobWorkBillTableProps) {
-  const token = typeof window !== 'undefined' ? localStorage.getItem('token') || '' : '';
+  const token = typeof window !== 'undefined' ? getSessionAuthFlag() || '' : '';
   const { isTimeLockExpired, formatRemainingTime } = useTimeLockPolicy(token);
 
   const formatLocalYMD = (d: Date) => {

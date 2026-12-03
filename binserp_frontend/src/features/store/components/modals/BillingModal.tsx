@@ -11,6 +11,7 @@
 
 "use client";
 
+import { getSessionAuthFlag } from "@/src/lib/session";
 import React, { useState, useEffect, useMemo, useRef, useCallback } from "react";
 import {
     X, Plus, Trash2, Package, User, Calendar, Hash, FileText, Truck,
@@ -126,7 +127,7 @@ export default function BillingModal({
         let isMounted = true;
         const fetchMasterCompany = async () => {
             try {
-                const token = typeof window !== 'undefined' ? localStorage.getItem("token") : null;
+                const token = typeof window !== 'undefined' ? getSessionAuthFlag() : null;
                 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
                 const res = await fetch(`${API_BASE_URL}/api/store/company-info`, {
                     headers: token ? { Authorization: `Bearer ${token}` } : {}
@@ -344,7 +345,7 @@ export default function BillingModal({
         }
         setIsLoadingCustomerPOs(true);
         try {
-            const res = await apiRequest(`/api/sales/incoming-po?customer=${encodeURIComponent(customerId)}&openOnly=true`);
+            const res = await apiRequest(`/api/sales/incoming-po?customer=${encodeURIComponent(customerId)}&openFor=invoice`);
             if (res.ok) {
                 const data = await res.json();
                 setCustomerPOs(data.pos || []);
@@ -604,6 +605,9 @@ export default function BillingModal({
                 })
                 .filter(Boolean) as string[];
             setSelectedPoItemKeys(prev => Array.from(new Set([...prev, ...newKeys])));
+            if (newKeys.length > 0) {
+                setShowPoItemsPreview(true);
+            }
         }
     };
 
@@ -1193,11 +1197,15 @@ export default function BillingModal({
     const customerPoOptions: SearchableOption[] = [
         { value: "", label: "None / Direct Sale (No Customer PO)", description: "Generate invoice without linking to a Customer PO" },
         ...customerPOs.map(po => {
-            const unbilledCount = (po.items || []).filter((i: any) => (Number(i.quantity || 0) - Number(i.billedQuantity || 0)) > 0).length;
+            const poItemsArr = Array.isArray(po.items) ? po.items : [];
+            const totalItems = poItemsArr.length;
+            const unbilledItems = poItemsArr.filter((i: any) => (Number(i.quantity || 0) - Number(i.billedQuantity || 0)) > 0);
+            const unbilledCount = unbilledItems.length;
+            const remainingQtyTotal = unbilledItems.reduce((sum: number, i: any) => sum + Math.max(0, Number(i.quantity || 0) - Number(i.billedQuantity || 0)), 0);
             return {
                 value: po.poNumber,
-                label: `${po.poNumber} (${po.date ? new Date(po.date).toLocaleDateString() : 'N/A'}) — Status: ${po.status || 'Received'}`,
-                description: `${unbilledCount} unbilled item(s) available for invoicing`,
+                label: `${po.poNumber} (${po.date ? new Date(po.date).toLocaleDateString() : 'N/A'}) — ${po.status || 'Received'}`,
+                description: `${unbilledCount} of ${totalItems} item(s) pending billing (${remainingQtyTotal} qty remaining)`,
                 badge: po.status,
                 po
             };

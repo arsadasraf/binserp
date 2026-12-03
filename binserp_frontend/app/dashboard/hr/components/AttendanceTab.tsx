@@ -1,5 +1,6 @@
 "use client";
 
+import { getSessionAuthFlag } from "@/src/lib/session";
 import { useState, useRef, useEffect, useCallback } from "react";
 import Webcam from "react-webcam";
 import axios from "axios";
@@ -89,7 +90,7 @@ export default function AttendanceTab() {
                 formData.append("forceCheckOut", "true");
             }
 
-            const token = typeof window !== "undefined" ? localStorage.getItem("token") : null;
+            const token = typeof window !== "undefined" ? getSessionAuthFlag() : null;
             if (!token) {
                 setLastScanResult({ status: "error", message: "Authentication failed. Please login again." });
                 return;

@@ -1,3 +1,4 @@
+import { getSessionAuthFlag } from "@/src/lib/session";
 import React, { useState, useEffect } from 'react';
 import { X, Layers, GitBranch, ShoppingCart, Wrench, CheckCircle2, RefreshCw, ChevronRight, ChevronDown, Sparkles, Box, Send } from 'lucide-react';
 import Swal from 'sweetalert2';
@@ -34,7 +35,7 @@ export default function SalesOrderMRPModal({
     if (!salesOrder?._id) return;
     setLoading(true);
     try {
-      const authToken = token || localStorage.getItem("token") || "";
+      const authToken = token || getSessionAuthFlag() || "";
       const res = await fetch(`${API_BASE_URL}/api/store/mrp/explode-so`, {
         method: "POST",
         headers: {
@@ -75,7 +76,7 @@ export default function SalesOrderMRPModal({
     const allocateQty = Number(qtyStr);
     setAllocatingFgId(fgItemId);
     try {
-      const authToken = token || localStorage.getItem("token") || "";
+      const authToken = token || getSessionAuthFlag() || "";
       const res = await fetch(`${API_BASE_URL}/api/store/fg/allocate`, {
         method: "POST",
         headers: {
@@ -108,7 +109,7 @@ export default function SalesOrderMRPModal({
   const handleSendToPurchaseMRPBucket = async () => {
     setLoading(true);
     try {
-      const authToken = token || localStorage.getItem("token") || "";
+      const authToken = token || getSessionAuthFlag() || "";
       const res = await fetch(`${API_BASE_URL}/api/sales/order/${salesOrder._id}/move-to-mrp`, {
         method: "POST",
         headers: {

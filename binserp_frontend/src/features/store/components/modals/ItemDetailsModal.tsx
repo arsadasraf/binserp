@@ -1,3 +1,4 @@
+import { getSessionAuthFlag } from "@/src/lib/session";
 import React, { useEffect, useState } from 'react';
 import { 
   X, 
@@ -58,7 +59,7 @@ export default function ItemDetailsModal({ isOpen, onClose, item, type }: ItemDe
     const [displayOpeningStock, setDisplayOpeningStock] = useState<number | null>(null);
     const [isUpdating, setIsUpdating] = useState(false);
 
-    const token = typeof window !== 'undefined' ? localStorage.getItem('token') : null;
+    const token = typeof window !== 'undefined' ? getSessionAuthFlag() : null;
 
     useEffect(() => {
         setDisplayOpeningStock(item?.monthlyData?.openingStock ?? null);

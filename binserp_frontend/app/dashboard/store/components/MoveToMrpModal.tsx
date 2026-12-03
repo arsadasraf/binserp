@@ -1,3 +1,4 @@
+import { getSessionAuthFlag } from "@/src/lib/session";
 /**
  * MoveToMrpModal Component
  * 
@@ -34,7 +35,7 @@ export default function MoveToMrpModal({ isOpen, order, onClose, onSuccess }: Mo
     const fetchStockStatus = async () => {
         setLoading(true);
         try {
-            const token = typeof window !== 'undefined' ? localStorage.getItem('token') || '' : '';
+            const token = typeof window !== 'undefined' ? getSessionAuthFlag() || '' : '';
             const res = await fetch(`${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000'}/api/sales/order/${order._id}/stock-status`, {
                 headers: {
                     'Authorization': `Bearer ${token}`
@@ -86,7 +87,7 @@ export default function MoveToMrpModal({ isOpen, order, onClose, onSuccess }: Mo
         e.preventDefault();
         setSubmitting(true);
         try {
-            const token = typeof window !== 'undefined' ? localStorage.getItem('token') || '' : '';
+            const token = typeof window !== 'undefined' ? getSessionAuthFlag() || '' : '';
             const payload = {
                 allocations: Object.entries(allocations).map(([fgItem, val]) => ({
                     fgItem,

@@ -1,5 +1,6 @@
 "use client";
 
+import { getSessionAuthFlag } from "@/src/lib/session";
 import React, { useState, useEffect, useRef } from "react";
 import { 
     X, Phone, MessageSquare, Users, Mail, FileText, MapPin, 
@@ -363,7 +364,7 @@ export default function LeadFollowUpModal({
                 formData.append("files", file);
             });
 
-            const token = localStorage.getItem("token");
+            const token = getSessionAuthFlag();
             const response = await apiRequest(`/api/crm/leads/${lead._id}/follow-ups`, {
                 method: "POST",
                 token,

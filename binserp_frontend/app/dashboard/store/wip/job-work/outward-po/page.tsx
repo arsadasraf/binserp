@@ -1,5 +1,6 @@
 "use client";
 
+import { getSessionAuthFlag } from "@/src/lib/session";
 import React, { useState, useEffect, useCallback, Suspense } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useGetStoreDataQuery } from '@/src/store/services/storeService';
@@ -18,7 +19,7 @@ function JobWorkOutwardPOContent() {
 
   useEffect(() => {
     if (typeof window !== "undefined") {
-      const storedToken = localStorage.getItem("token");
+      const storedToken = getSessionAuthFlag();
       if (!storedToken) {
         router.push("/login");
       } else {

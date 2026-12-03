@@ -72,6 +72,9 @@ export const grnSchema = new mongoose.Schema(
           type: mongoose.Schema.Types.ObjectId,
           ref: "Component"
         },
+        poItemId: {
+          type: mongoose.Schema.Types.ObjectId,
+        },
         materialName: { type: String, required: true },
         hsnCode: { type: String, trim: true, default: "" },
         quantity: { type: Number, required: true },

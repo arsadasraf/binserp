@@ -1,5 +1,6 @@
 "use client";
 
+import { getSessionAuthFlag } from "@/src/lib/session";
 import React, { useState, useEffect } from 'react';
 import CustomerPoTab from "@/src/features/store/components/tabs/CustomerPoTab";
 import LoadingSpinner from "@/src/components/LoadingSpinner";
@@ -11,7 +12,7 @@ export default function SalesCustomerPoPage() {
 
   useEffect(() => {
     if (typeof window !== "undefined") {
-      setToken(localStorage.getItem("token"));
+      setToken(getSessionAuthFlag());
     }
   }, []);
 

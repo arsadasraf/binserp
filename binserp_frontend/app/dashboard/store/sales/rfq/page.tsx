@@ -1,5 +1,6 @@
 "use client";
 
+import { getSessionAuthFlag } from "@/src/lib/session";
 import React, { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import InwardRfqTab from '@/src/features/store/components/tabs/InwardRfqTab';
@@ -13,7 +14,7 @@ export default function SalesRFQPage() {
 
   useEffect(() => {
     if (typeof window !== "undefined") {
-      const storedToken = localStorage.getItem("token");
+      const storedToken = getSessionAuthFlag();
       if (!storedToken) {
         router.push("/login");
       } else {

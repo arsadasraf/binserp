@@ -1,3 +1,4 @@
+import { getSessionAuthFlag } from "@/src/lib/session";
 import { useState, useEffect, useCallback } from 'react';
 import { API_BASE_URL } from '@/src/utils/config';
 import { 
@@ -24,7 +25,7 @@ export function useExchangeRates(token?: string | null) {
 
   // Fetch settings from API
   useEffect(() => {
-    const authToken = token || (typeof window !== 'undefined' ? localStorage.getItem('token') : null);
+    const authToken = token || (typeof window !== 'undefined' ? getSessionAuthFlag() : null);
     if (!authToken) return;
 
     let isMounted = true;

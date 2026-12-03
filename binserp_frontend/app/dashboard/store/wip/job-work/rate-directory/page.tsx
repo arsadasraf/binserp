@@ -1,5 +1,6 @@
 "use client";
 
+import { getSessionAuthFlag } from "@/src/lib/session";
 import React, { useState, useEffect, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import LoadingSpinner from "@/src/components/LoadingSpinner";
@@ -17,7 +18,7 @@ export default function JobWorkRateDirectoryPage() {
 
   useEffect(() => {
     if (typeof window !== "undefined") {
-      const storedToken = localStorage.getItem("token");
+      const storedToken = getSessionAuthFlag();
       if (!storedToken) {
         router.push("/login");
       } else {

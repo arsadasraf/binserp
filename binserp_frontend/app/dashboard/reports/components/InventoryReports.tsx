@@ -1,5 +1,6 @@
 "use client";
 
+import { getSessionAuthFlag } from "@/src/lib/session";
 import React, { useState, useEffect } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import {
@@ -46,7 +47,7 @@ export default function InventoryReports() {
   const fetchMaterialReports = async () => {
     try {
       setLoading(true);
-      const token = localStorage.getItem("token");
+      const token = getSessionAuthFlag();
       const res = await fetch(`${API_BASE_URL}/api/reports/materials`, {
         headers: { Authorization: `Bearer ${token}` }
       });

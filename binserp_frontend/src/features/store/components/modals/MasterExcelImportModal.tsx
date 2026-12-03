@@ -1,3 +1,4 @@
+import { getSessionAuthFlag } from "@/src/lib/session";
 /**
  * MasterExcelImportModal Component
  * 
@@ -63,7 +64,7 @@ export default function MasterExcelImportModal({ isOpen, masterTab, onClose, onS
             if (namesToCheck.length > 0) {
                 setCheckingDuplicates(true);
                 try {
-                    const token = localStorage.getItem('token');
+                    const token = getSessionAuthFlag();
                     const dupRes = await fetch(`${API_BASE_URL}/api/store/masters/check-duplicates`, {
                         method: 'POST',
                         headers: {
@@ -129,7 +130,7 @@ export default function MasterExcelImportModal({ isOpen, masterTab, onClose, onS
 
         setSubmitting(true);
         try {
-            const token = localStorage.getItem('token');
+            const token = getSessionAuthFlag();
             const res = await fetch(`${API_BASE_URL}/api/store/masters/bulk-import`, {
                 method: 'POST',
                 headers: {

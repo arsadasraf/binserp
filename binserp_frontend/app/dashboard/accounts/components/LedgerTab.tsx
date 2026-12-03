@@ -1,5 +1,6 @@
 "use client";
 
+import { getSessionAuthFlag } from "@/src/lib/session";
 import { useState, useEffect } from "react";
 import axios from "axios";
 import { API_BASE_URL } from "@/src/utils/config";
@@ -20,7 +21,7 @@ export default function LedgerTab() {
 
     const fetchTransactions = async () => {
         try {
-            const token = localStorage.getItem("token");
+            const token = getSessionAuthFlag();
             const res = await axios.get(`${API_BASE_URL}/api/accounts/transactions`, {
                 headers: { Authorization: `Bearer ${token}` }
             });
@@ -39,7 +40,7 @@ export default function LedgerTab() {
     const handleSubmit = async (e: any) => {
         e.preventDefault();
         try {
-            const token = localStorage.getItem("token");
+            const token = getSessionAuthFlag();
             await axios.post(`${API_BASE_URL}/api/accounts/transactions`, formData, {
                 headers: { Authorization: `Bearer ${token}` }
             });

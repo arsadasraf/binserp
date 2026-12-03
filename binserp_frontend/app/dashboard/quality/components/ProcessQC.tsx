@@ -1,5 +1,6 @@
 "use client";
 
+import { getSessionAuthFlag } from "@/src/lib/session";
 import { useState, useEffect } from "react";
 import axios from "axios";
 import { API_BASE_URL } from "@/src/utils/config";
@@ -31,7 +32,7 @@ export default function ProcessQC() {
 
     const fetchData = async () => {
         try {
-            const token = localStorage.getItem("token");
+            const token = getSessionAuthFlag();
             const headers = { Authorization: `Bearer ${token}` };
 
             // 1. Fetch Pending Jobs for QC
@@ -65,7 +66,7 @@ export default function ProcessQC() {
 
     const handleSubmit = async () => {
         try {
-            const token = localStorage.getItem("token");
+            const token = getSessionAuthFlag();
             // Auto-calculate Status if not manually set? 
             // Logic: If Rejected > 0, maybe warn? But for now trust user input.
 

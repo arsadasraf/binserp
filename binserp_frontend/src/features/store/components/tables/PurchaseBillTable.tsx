@@ -1,3 +1,4 @@
+import { getSessionAuthFlag } from "@/src/lib/session";
 import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { 
   Search, 
@@ -116,7 +117,7 @@ export default function PurchaseBillTable({
     return `Purchase Bill (${matLabel})`;
   };
 
-  const token = typeof window !== 'undefined' ? localStorage.getItem('token') || '' : '';
+  const token = typeof window !== 'undefined' ? getSessionAuthFlag() || '' : '';
   const { isTimeLockExpired, formatRemainingTime } = useTimeLockPolicy(token);
   const { isApprovalRequired, canUserApprove, getApproverDisplay } = useStoreApprovalSettings(token);
 

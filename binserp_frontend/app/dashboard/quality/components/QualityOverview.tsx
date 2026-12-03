@@ -6,6 +6,7 @@
 
 "use client";
 
+import { getSessionAuthFlag } from "@/src/lib/session";
 import { useEffect, useState, useMemo } from "react";
 import axios from "axios";
 import { API_BASE_URL } from "@/src/utils/config";
@@ -135,7 +136,7 @@ export default function QualityOverview() {
     const fetchStats = async () => {
         try {
             setIsRefreshing(true);
-            const token = localStorage.getItem("token");
+            const token = getSessionAuthFlag();
             const response = await axios.get(`${API_BASE_URL}/api/quality/stats`, {
                 headers: { Authorization: `Bearer ${token}` }
             });

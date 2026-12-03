@@ -1,5 +1,6 @@
 "use client";
 
+import { getSessionAuthFlag } from "@/src/lib/session";
 import React, { useState, useEffect } from "react";
 import { 
     Plus, Search, Filter, RefreshCw, Phone, Video, Mail, MessageSquare, 
@@ -44,7 +45,7 @@ export default function ActivitiesLog() {
     const fetchActivities = async () => {
         setLoading(true);
         try {
-            const token = localStorage.getItem("token");
+            const token = getSessionAuthFlag();
             let url = "/api/crm/activities?";
             if (typeFilter !== "All") url += `type=${encodeURIComponent(typeFilter)}&`;
             if (statusFilter !== "All") url += `isCompleted=${statusFilter === "Completed"}&`;
@@ -78,7 +79,7 @@ export default function ActivitiesLog() {
         e.preventDefault();
         setSubmitting(true);
         try {
-            const token = localStorage.getItem("token");
+            const token = getSessionAuthFlag();
             await apiPost("/api/crm/activities", formData, token);
             setIsModalOpen(false);
             fetchActivities();
@@ -91,7 +92,7 @@ export default function ActivitiesLog() {
 
     const handleToggleComplete = async (act: Activity) => {
         try {
-            const token = localStorage.getItem("token");
+            const token = getSessionAuthFlag();
             await apiPut(`/api/crm/activities/${act._id}`, {
                 isCompleted: !act.isCompleted,
                 outcome: !act.isCompleted ? (act.outcome || "Completed successfully") : ""
@@ -105,7 +106,7 @@ export default function ActivitiesLog() {
     const handleDelete = async (id: string) => {
         if (!confirm("Are you sure you want to delete this interaction log?")) return;
         try {
-            const token = localStorage.getItem("token");
+            const token = getSessionAuthFlag();
             await apiDelete(`/api/crm/activities/${id}`, token);
             fetchActivities();
         } catch (err) {

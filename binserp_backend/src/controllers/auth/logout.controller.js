@@ -5,7 +5,7 @@ import { employeeSchema } from "../../models/hr/index.js";
 import { Company } from "../../models/company/index.js";
 import { SaasAdmin } from "../../models/saasadmin/index.js";
 import { sessionHistorySchema } from "../../models/user/sessionHistory.model.js";
-import { parseDeviceInfo } from "../../utils/token.js";
+import { parseDeviceInfo, getAuthCookieOptions } from "../../utils/token.js";
 import { clearCachedCompany } from "../../middlewares/auth.middleware.js";
 
 export const logout = async (req, res, next) => {
@@ -70,12 +70,7 @@ export const logout = async (req, res, next) => {
       }
     }
 
-    const cookieOptions = {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === "production",
-      sameSite: "lax",
-      path: "/",
-    };
+    const cookieOptions = getAuthCookieOptions(req);
 
     res.clearCookie("accessToken", cookieOptions);
     res.clearCookie("refreshToken", cookieOptions);

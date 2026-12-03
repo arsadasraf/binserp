@@ -9,6 +9,8 @@ import { checkTimeLockGovernance } from "../../utils/timeLockGovernance.js";
 import fs from 'fs';
 import path from 'path';
 import { syncGRNToPurchaseBill } from "../../utils/purchaseBillSync.helper.js";
+import { getUserAudit } from "../../utils/userAudit.helper.js";
+import { collectOutwardPoTokensFromGrn, reconcileOutwardPOs } from "../../services/outwardPoReconciler.service.js";
 
 const getCompanyId = (req) => {
   return req.company?._id || (req.userType === "company" ? req.user.id : req.user.company?._id);
@@ -83,7 +85,19 @@ export const deleteGRN = async (req, res) => {
       }
     }
 
+    const poTokensToReconcile = collectOutwardPoTokensFromGrn(grn);
+    const { userId, userName } = getUserAudit(req);
+
     await GRN.findByIdAndDelete(id);
+
+    // Deterministically reconcile linked Outward Purchase Order after GRN deletion
+    if (poTokensToReconcile.length > 0) {
+      try {
+        await reconcileOutwardPOs(req, poTokensToReconcile, companyId, userId, userName);
+      } catch (poErr) {
+        console.error("[deleteGRN] Failed to reconcile linked Purchase Order:", poErr);
+      }
+    }
 
     // Dynamically delete linked Purchase Bill if RM, BO, or Consumables GRN
     try {

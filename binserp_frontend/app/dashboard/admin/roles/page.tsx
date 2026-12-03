@@ -1,5 +1,6 @@
 "use client";
 
+import { getSessionAuthFlag } from "@/src/lib/session";
 import { useState, useEffect, useMemo } from "react";
 import Link from "next/link";
 import { 
@@ -50,7 +51,7 @@ export default function RolesPage() {
     try {
       const res = await fetch(`${API_BASE_URL}/api/roles?_t=${Date.now()}`, {
         headers: {
-          Authorization: `Bearer ${localStorage.getItem("token")}`,
+          Authorization: `Bearer ${getSessionAuthFlag()}`,
         },
         cache: 'no-store'
       });
@@ -90,7 +91,7 @@ export default function RolesPage() {
       const res = await fetch(`${API_BASE_URL}/api/roles/${id}`, {
         method: "DELETE",
         headers: {
-          Authorization: `Bearer ${localStorage.getItem("token")}`,
+          Authorization: `Bearer ${getSessionAuthFlag()}`,
         },
       });
       if (res.ok) {

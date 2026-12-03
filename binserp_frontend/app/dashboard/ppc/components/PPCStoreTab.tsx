@@ -1,5 +1,6 @@
 "use client";
 
+import { getSessionAuthFlag } from "@/src/lib/session";
 import { useState, useMemo } from "react";
 import LoadingSpinner from "@/src/components/LoadingSpinner";
 import ErrorAlert from "@/src/components/ErrorAlert";
@@ -63,7 +64,7 @@ export default function PPCStoreTab() {
     // Material Request Modal State
     const [isRequestModalOpen, setIsRequestModalOpen] = useState(false);
 
-    const token = typeof window !== "undefined" ? localStorage.getItem("token") : null;
+    const token = typeof window !== "undefined" ? getSessionAuthFlag() : null;
 
     // Use Store Hook
     const {

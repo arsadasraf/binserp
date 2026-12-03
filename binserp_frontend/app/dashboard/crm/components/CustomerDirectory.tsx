@@ -1,5 +1,6 @@
 "use client";
 
+import { getSessionAuthFlag } from "@/src/lib/session";
 import React, { useState, useEffect } from "react";
 import { 
     Plus, Search, Filter, RefreshCw, Users, Building2, Phone, Mail, 
@@ -75,7 +76,7 @@ export default function CustomerDirectory() {
     const fetchCustomers = async () => {
         setLoading(true);
         try {
-            const token = localStorage.getItem("token");
+            const token = getSessionAuthFlag();
             let url = `/api/crm/customers?search=${encodeURIComponent(search)}`;
             if (tierFilter !== "All") url += `&tier=${encodeURIComponent(tierFilter)}`;
 
@@ -96,7 +97,7 @@ export default function CustomerDirectory() {
         setLoading360(true);
         setSelectedCustomer360(null);
         try {
-            const token = localStorage.getItem("token");
+            const token = getSessionAuthFlag();
             const res = await apiGet(`/api/crm/customers/${customerId}/360`, token);
             setSelectedCustomer360(res.data || null);
         } catch (err) {
@@ -160,7 +161,7 @@ export default function CustomerDirectory() {
         e.preventDefault();
         setSubmitting(true);
         try {
-            const token = localStorage.getItem("token");
+            const token = getSessionAuthFlag();
             const payload = {
                 ...formData,
                 address: {
@@ -189,7 +190,7 @@ export default function CustomerDirectory() {
     const handleDelete = async (id: string, name: string) => {
         if (!confirm(`Are you sure you want to delete customer '${name}'?`)) return;
         try {
-            const token = localStorage.getItem("token");
+            const token = getSessionAuthFlag();
             await apiDelete(`/api/crm/customers/${id}`, token);
             fetchCustomers();
             if (selectedCustomer360?.customer?._id === id) {

@@ -1,5 +1,6 @@
 "use client";
 
+import { getSessionAuthFlag } from "@/src/lib/session";
 import React, { useState, useEffect, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import JobWorkBillTable from '@/src/features/store/components/tables/JobWorkBillTable';
@@ -15,7 +16,7 @@ export default function JobWorkBillsPage() {
 
   useEffect(() => {
     if (typeof window !== "undefined") {
-      const storedToken = localStorage.getItem("token");
+      const storedToken = getSessionAuthFlag();
       if (!storedToken) {
         router.push("/login");
       } else {

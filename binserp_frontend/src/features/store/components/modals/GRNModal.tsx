@@ -1,3 +1,4 @@
+import { getSessionAuthFlag } from "@/src/lib/session";
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { 
     X, 
@@ -65,6 +66,10 @@ interface MaterialEntry {
     rateUnit?: 'primary' | 'secondary';
     primaryRate?: number;
     secondaryRate?: number;
+    poItemId?: string;
+    poOrderedQty?: number;
+    poReceivedQty?: number;
+    poPendingQty?: number;
 }
 
 export default function GRNModal({
@@ -150,7 +155,7 @@ export default function GRNModal({
             if (cached) setCompanyInfo(JSON.parse(cached));
         } catch (e) {}
 
-        const token = typeof window !== 'undefined' ? localStorage.getItem("token") : null;
+        const token = typeof window !== 'undefined' ? getSessionAuthFlag() : null;
         if (token) {
             fetch(`${API_BASE_URL}/api/store/company-info`, {
                 headers: { 'Authorization': `Bearer ${token}` }
@@ -211,7 +216,7 @@ export default function GRNModal({
     useEffect(() => {
         const fetchPrefixes = async () => {
             try {
-                const token = typeof window !== 'undefined' ? localStorage.getItem('token') : null;
+                const token = typeof window !== 'undefined' ? getSessionAuthFlag() : null;
                 if (!token) return;
                 const data = await apiGet('/api/store/prefix', token).catch(() => null);
                 if (data && data.settings) {
@@ -345,6 +350,7 @@ export default function GRNModal({
 
                         return {
                             material: matId,
+                            poItemId: item.poItemId ? String(item.poItemId) : undefined,
                             materialName: item.materialName || (typeof mObj === 'object' ? mObj.name : '') || '',
                             description: desc || '',
                             hsnCode: hsn,
@@ -433,7 +439,7 @@ export default function GRNModal({
             setLoadingPOs(true);
             const fetchPOs = async () => {
                 try {
-                    const token = localStorage.getItem('token');
+                    const token = getSessionAuthFlag();
                     const res = await fetch(`${API_BASE_URL}/api/purchase/po/active-by-vendor/${supplierId}`, {
                         headers: { 'Authorization': `Bearer ${token}` }
                     });
@@ -461,7 +467,7 @@ export default function GRNModal({
     // Fetch active MRP plans for InHouse / FG GRN
     useEffect(() => {
         if (isOpen && (grnType === 'inhouse' || grnType === 'fg')) {
-            const token = localStorage.getItem('token');
+            const token = getSessionAuthFlag();
             if (token) {
                 apiGet('/api/purchase/mrp/plans', token)
                     .then(res => setMrpPlansList(res.mrpPlans || []))
@@ -559,10 +565,10 @@ export default function GRNModal({
 
     // Helper to map a raw PO item into a standardized MaterialEntry
     const mapPoItemToMaterialEntry = (poItem: any, foundPO: any): MaterialEntry => {
-        const materialObj = poItem.material;
+        const materialObj = poItem.material || poItem.fgItem;
         let matId = typeof materialObj === 'object' && materialObj !== null
             ? String(materialObj._id || '') 
-            : (poItem.material ? String(poItem.material) : (poItem.item ? String(poItem.item) : ''));
+            : (poItem.material ? String(poItem.material) : (poItem.fgItem ? String(poItem.fgItem) : (poItem.item ? String(poItem.item) : '')));
 
         let matName = poItem.materialName || (typeof materialObj === 'object' && materialObj !== null ? materialObj.name : '') || poItem.itemName || poItem.name || '';
 
@@ -661,6 +667,10 @@ export default function GRNModal({
             currentStock: curStock,
             secondaryCurrentStock: secStock,
             selectedUnit: activeSelectedUnit,
+            poItemId: poItem._id ? String(poItem._id) : undefined,
+            poOrderedQty: qty,
+            poReceivedQty: recQty,
+            poPendingQty: qtyRemaining,
         };
     };
 
@@ -732,9 +742,21 @@ export default function GRNModal({
                     : (foundPO.material || foundPO.materialName ? [foundPO] : []);
 
                 if (poItemsList.length > 0) {
-                    const newEntries: MaterialEntry[] = poItemsList.map((poItem: any) => mapPoItemToMaterialEntry(poItem, foundPO));
+                    const pendingPoItems = poItemsList.filter((it: any) => {
+                        const qty = Number(it.quantity) || 0;
+                        const rec = Number(it.receivedQuantity) || 0;
+                        const pending = it.pendingQuantity !== undefined ? Number(it.pendingQuantity) : Math.max(0, qty - rec);
+                        return pending > 0;
+                    });
+                    const itemsToLoad = pendingPoItems.length > 0 ? pendingPoItems : poItemsList;
+                    const completedSkipped = poItemsList.length - itemsToLoad.length;
+                    const newEntries: MaterialEntry[] = itemsToLoad.map((poItem: any) => mapPoItemToMaterialEntry(poItem, foundPO));
                     setMaterialEntries(newEntries);
-                    setPoLinkedNotice(`Loaded all ${newEntries.length} item(s) from PO #${foundPO.poNumber} with prices & remaining quantities`);
+                    setPoLinkedNotice(
+                        completedSkipped > 0
+                            ? `Loaded ${newEntries.length} pending item(s) from PO #${foundPO.poNumber} (${completedSkipped} already fully received)`
+                            : `Loaded all ${newEntries.length} pending item(s) from PO #${foundPO.poNumber} with prices & remaining quantities`
+                    );
                 }
             }
         }
@@ -789,10 +811,22 @@ export default function GRNModal({
 
         if (poItemsList.length > 0) {
             if (autoFetchAllPOItems) {
-                // Toggle is ON: automatically load all items from PO
-                const newEntries: MaterialEntry[] = poItemsList.map((poItem: any) => mapPoItemToMaterialEntry(poItem, foundPO));
+                // Toggle is ON: automatically load only pending items from PO (never re-load already-completed items)
+                const pendingPoItems = poItemsList.filter((it: any) => {
+                    const qty = Number(it.quantity) || 0;
+                    const rec = Number(it.receivedQuantity) || 0;
+                    const pending = it.pendingQuantity !== undefined ? Number(it.pendingQuantity) : Math.max(0, qty - rec);
+                    return pending > 0;
+                });
+                const itemsToLoad = pendingPoItems.length > 0 ? pendingPoItems : poItemsList;
+                const completedSkipped = poItemsList.length - itemsToLoad.length;
+                const newEntries: MaterialEntry[] = itemsToLoad.map((poItem: any) => mapPoItemToMaterialEntry(poItem, foundPO));
                 setMaterialEntries(newEntries);
-                setPoLinkedNotice(`Loaded all ${newEntries.length} item(s) from PO #${foundPO.poNumber} with prices, remaining quantities & descriptions`);
+                setPoLinkedNotice(
+                    completedSkipped > 0
+                        ? `Loaded ${newEntries.length} pending item(s) from PO #${foundPO.poNumber} (${completedSkipped} already fully received)`
+                        : `Loaded all ${newEntries.length} pending item(s) from PO #${foundPO.poNumber} with prices, remaining quantities & descriptions`
+                );
             } else {
                 // Toggle is OFF (Default): Open Item Picker Checklist so user selects which items are received
                 const initialSelected = new Set<number>();
@@ -1384,6 +1418,7 @@ export default function GRNModal({
                 material: matId || undefined,
                 consumable: matId || undefined,
                 fgItem: matId || undefined,
+                poItemId: entry.poItemId || undefined,
                 materialName: entry.materialName || 'Material Item',
                 description: entry.description || '',
                 descriptions: entry.description || '',

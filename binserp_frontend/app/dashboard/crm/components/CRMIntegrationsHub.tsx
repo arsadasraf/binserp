@@ -1,5 +1,6 @@
 "use client";
 
+import { getSessionAuthFlag } from "@/src/lib/session";
 import React, { useState, useEffect } from "react";
 import { 
     Zap, RefreshCw, CheckCircle2, AlertTriangle, Key, Phone, 
@@ -40,7 +41,7 @@ export default function CRMIntegrationsHub() {
     const fetchIntegrationData = async () => {
         setLoading(true);
         try {
-            const token = localStorage.getItem("token");
+            const token = getSessionAuthFlag();
             const [intRes, logsRes] = await Promise.all([
                 apiGet("/api/crm/integrations", token),
                 apiGet("/api/crm/integrations/logs", token)
@@ -89,7 +90,7 @@ export default function CRMIntegrationsHub() {
         setSaving(true);
         setMsg(null);
         try {
-            const token = localStorage.getItem("token");
+            const token = getSessionAuthFlag();
             await apiPost("/api/crm/integrations/save", {
                 indiaMart: indiaMartForm,
                 tradeIndia: tradeIndiaForm,
@@ -109,7 +110,7 @@ export default function CRMIntegrationsHub() {
         setSyncingIndiaMart(true);
         setMsg(null);
         try {
-            const token = localStorage.getItem("token");
+            const token = getSessionAuthFlag();
             const res = await apiPost("/api/crm/integrations/sync-indiamart", {}, token);
             setMsg({ type: "success", text: res.message || "IndiaMART inquiries synced successfully!" });
             fetchIntegrationData();

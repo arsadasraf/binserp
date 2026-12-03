@@ -1,5 +1,6 @@
 "use client";
 
+import { getSessionAuthFlag } from "@/src/lib/session";
 import React, { useState } from 'react';
 import POTable from "@/src/features/store/components/tables/POTable";
 import POModal from "../../components/modals/POModal";
@@ -8,7 +9,7 @@ import LoadingSpinner from "@/src/components/LoadingSpinner";
 import { Plus } from "lucide-react";
 
 export default function PurchasePOPage() {
-  const token = typeof window !== "undefined" ? localStorage.getItem("token") || "" : "";
+  const token = typeof window !== "undefined" ? getSessionAuthFlag() || "" : "";
   const { data: poList, vendors, materials, fgItems, vendorPriceLists, companyInfo, loading, refetch, handlePOSubmit, handlePOUpdate, handleDelete } = useStoreData("po", "vendor", token);
 
   const [showModal, setShowModal] = useState(false);

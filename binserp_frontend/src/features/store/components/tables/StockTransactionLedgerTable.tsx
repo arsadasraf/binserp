@@ -513,7 +513,7 @@ export default function StockTransactionLedgerTable({ token }: StockTransactionL
         {/* Main Controls Row */}
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           {/* Search Box with Clear Button */}
-          <div className="relative flex-1 max-w-md">
+          <div className="relative flex-1 max-w-xl min-w-[260px]">
             <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-400" size={18} />
             <input
               type="text"

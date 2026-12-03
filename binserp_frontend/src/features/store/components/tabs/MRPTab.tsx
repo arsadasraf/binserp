@@ -1,3 +1,4 @@
+import { getSessionAuthFlag } from "@/src/lib/session";
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { 
   Layers, Plus, Search, Calendar, User, Eye, Trash2, Package, 
@@ -5,7 +6,7 @@ import {
   LayoutGrid, List, Edit2, ShieldCheck, Download, ShoppingCart, 
   Sparkles, RefreshCw, FileText, AlertCircle, Send, CheckSquare, Square,
   Check, Boxes, ChevronRight, Factory, Play, ChevronDown, ChevronUp, Target, RotateCcw, Lock,
-  IndianRupee, AlertTriangle, TrendingUp, TrendingDown, ExternalLink, Users
+  IndianRupee, AlertTriangle, TrendingUp, TrendingDown, ExternalLink, Users, FileSpreadsheet, Loader2
 } from 'lucide-react';
 import { apiGet, apiPost, apiPut, apiDelete } from '@/src/lib/api';
 import Swal from 'sweetalert2';
@@ -24,6 +25,7 @@ import MoveToProductionModal from '../modals/MoveToProductionModal';
 import { calculateMRPLockStatus } from '@/src/features/mrp/utils/mrpStatusHelper';
 import { useTimeLockPolicy } from '@/src/hooks/useTimeLockPolicy';
 import { isSpaceFreeMatch } from '@/src/utils/spaceFreeSearchHelper';
+import { exportMrpPlanPreviewToExcel } from '@/src/utils/mrpMatrixExcelHelper';
 
 interface MRPTabProps {
   token?: string | null;
@@ -38,6 +40,7 @@ export default function MRPTab({ token: propToken, onError, onSuccess }: MRPTabP
   const [viewMode, setViewMode] = useState<'plans' | 'items'>('plans');
   const [showPlansDashboard, setShowPlansDashboard] = useState<boolean>(false);
   const [showItemsDashboard, setShowItemsDashboard] = useState<boolean>(false);
+  const [isExportingSelectedPlanExcel, setIsExportingSelectedPlanExcel] = useState<boolean>(false);
   const isCurrentDashboardShown = viewMode === 'plans' ? showPlansDashboard : showItemsDashboard;
   const toggleDashboard = () => {
     if (viewMode === 'plans') {
@@ -336,7 +339,7 @@ export default function MRPTab({ token: propToken, onError, onSuccess }: MRPTabP
   const [inHouseItems, setInHouseItems] = useState<any[]>([]);
   const [priceLists, setPriceLists] = useState<any[]>([]);
 
-  const token = propToken || (typeof window !== 'undefined' ? localStorage.getItem('token') || '' : '');
+  const token = propToken || (typeof window !== 'undefined' ? getSessionAuthFlag() || '' : '');
 
   const fetchSecondaryDependencies = async () => {
     if (!token) return;
@@ -445,7 +448,7 @@ export default function MRPTab({ token: propToken, onError, onSuccess }: MRPTabP
 
   const handleSyncBOM = async (plan: any, e?: React.MouseEvent) => {
     if (e) e.stopPropagation();
-    const token = propToken || localStorage.getItem('token') || '';
+    const token = propToken || getSessionAuthFlag() || '';
     if (!token || !plan?._id) return;
 
     try {
@@ -479,7 +482,7 @@ export default function MRPTab({ token: propToken, onError, onSuccess }: MRPTabP
   const [isBulkSyncing, setIsBulkSyncing] = useState(false);
 
   const handleSyncAllBOMs = async () => {
-    const token = propToken || localStorage.getItem('token') || '';
+    const token = propToken || getSessionAuthFlag() || '';
     if (!token) return;
 
     const confirm = await Swal.fire({
@@ -2209,6 +2212,41 @@ export default function MRPTab({ token: propToken, onError, onSuccess }: MRPTabP
 
                 {/* Right Side: Uniform Action Buttons (All Open in Popups) */}
                 <div className="flex items-center gap-2 flex-wrap w-full md:w-auto justify-start md:justify-end">
+                  {/* 0. Export Excel Button (Before Customer & PO) */}
+                  <button
+                    type="button"
+                    disabled={isExportingSelectedPlanExcel}
+                    onClick={async () => {
+                      if (!selectedDemandPlan || isExportingSelectedPlanExcel) return;
+                      try {
+                        setIsExportingSelectedPlanExcel(true);
+                        const summary = await exportMrpPlanPreviewToExcel({
+                          mrpPlan: selectedDemandPlan,
+                          fgItems: selectedDemandPlan.fgItems || [],
+                          rmRequirements: selectedDemandPlan.rmRequirements || [],
+                          boRequirements: selectedDemandPlan.boRequirements || [],
+                        });
+                        if (summary && onSuccess) {
+                          onSuccess(`Exported MRP ${selectedDemandPlan.mrpNumber} (${summary.itemCount} line item(s), ${summary.poCount} PO(s)) to 3-sheet Excel.`);
+                        }
+                      } catch (err: any) {
+                        console.error("Failed to export MRP Demand Plan to Excel:", err);
+                        if (onError) onError(err?.message || "Failed to export MRP Demand Plan to Excel");
+                      } finally {
+                        setIsExportingSelectedPlanExcel(false);
+                      }
+                    }}
+                    className="px-2.5 py-1 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/60 dark:hover:bg-emerald-900/60 text-emerald-800 dark:text-emerald-300 font-semibold text-xs inline-flex items-center gap-1.5 transition-all cursor-pointer shadow-2xs disabled:opacity-50"
+                    title="Download 3-Sheet Excel (Planned Items Summary, PO-Wise Complete Details & BOM Material Requirements)"
+                  >
+                    {isExportingSelectedPlanExcel ? (
+                      <Loader2 size={12} className="animate-spin text-emerald-600 dark:text-emerald-400 shrink-0" />
+                    ) : (
+                      <FileSpreadsheet size={12} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
+                    )}
+                    <span>{isExportingSelectedPlanExcel ? "Exporting..." : "Export Excel"}</span>
+                  </button>
+
                   {/* 1. Customer & PO Button (Popup Modal) */}
                   <button
                     type="button"

@@ -4,6 +4,7 @@ import { recordStockTransaction } from "../../services/stockTransaction.service.
 import { incomingRFQSchema, quotationSchema, incomingPOSchema, salesOrderSchema, salesOrderDispatchHistorySchema, deliveryChallanSchema, invoiceSchema } from "../../models/sales/index.js";
 import { validateSalesItemsStock, deductSalesItemsStock } from "./salesStockHelper.js";
 import { computeProfessionalTotalWithRoundOff } from "../../utils/roundingHelper.js";
+import { collectPoTokensFromDoc, resolveLinkedPOsFromTokens, reconcileCustomerPOs } from "../../services/customerPoReconciler.service.js";
 
 import { storePrefixSchema } from "../../models/store/index.js";
 import { componentSchema, jobSchema, processSchema } from "../../models/ppc/index.js";
@@ -100,104 +101,14 @@ export const createInvoice = async (req, res) => {
       }
     }
 
-    // Collect all linked Customer PO references/IDs (supports single PO & multi-PO invoicing)
-    const rawPoRefs = [];
-    if (Array.isArray(req.body.customerPoReferences)) {
-      req.body.customerPoReferences.forEach((r) => {
-        if (r && String(r).trim()) rawPoRefs.push(String(r).trim());
-      });
-    }
-    if (customerPoReference && String(customerPoReference).trim()) {
-      String(customerPoReference)
-        .split(",")
-        .map((s) => s.trim())
-        .filter(Boolean)
-        .forEach((r) => rawPoRefs.push(r));
-    }
-    if (Array.isArray(req.body.incomingPOs)) {
-      req.body.incomingPOs.forEach((id) => {
-        if (id && String(id).trim()) rawPoRefs.push(String(id).trim());
-      });
-    }
-    if (Array.isArray(req.body.items)) {
-      req.body.items.forEach((it) => {
-        if (it?.poId && String(it.poId).trim()) rawPoRefs.push(String(it.poId).trim());
-        if (it?.poNumber && String(it.poNumber).trim()) rawPoRefs.push(String(it.poNumber).trim());
-      });
-    }
-    const uniquePoTokens = [...new Set(rawPoRefs)];
-    const validPoObjectIds = uniquePoTokens.filter((t) => mongoose.Types.ObjectId.isValid(t));
+    // Collect and resolve all linked Customer PO references/IDs (supports single PO & multi-PO invoicing)
+    const uniquePoTokens = collectPoTokensFromDoc(req.body);
+    const { poIds: resolvedPoIds, poNumbers: resolvedPoNumbers } = await resolveLinkedPOsFromTokens(
+      req,
+      uniquePoTokens,
+      companyId
+    );
     const poNumbersLookup = uniquePoTokens.filter((t) => !mongoose.Types.ObjectId.isValid(t));
-
-    const resolvedPoNumbers = [];
-    const resolvedPoIds = [];
-
-    if (uniquePoTokens.length > 0) {
-      const IncomingPO = req.getModel('IncomingPO', incomingPOSchema);
-      const poOrClauses = [];
-      if (validPoObjectIds.length > 0) poOrClauses.push({ _id: { $in: validPoObjectIds } });
-      if (poNumbersLookup.length > 0) poOrClauses.push({ poNumber: { $in: poNumbersLookup } });
-
-      const matchedPOs = poOrClauses.length > 0
-        ? await IncomingPO.find({ company: companyId, $or: poOrClauses })
-        : [];
-
-      const matchedPoCount = matchedPOs.length;
-      for (const po of matchedPOs) {
-        const poIdStr = po._id.toString();
-        const poNumStr = (po.poNumber || "").trim();
-        resolvedPoIds.push(po._id);
-        if (poNumStr) resolvedPoNumbers.push(poNumStr);
-
-        if (Array.isArray(req.body.items) && Array.isArray(po.items)) {
-          let mutated = false;
-          for (const invoiceItem of req.body.items) {
-            // If invoiceItem explicitly specifies a PO, only apply it to that matching PO
-            const itemPoId = invoiceItem.poId ? String(invoiceItem.poId) : "";
-            const itemPoNum = invoiceItem.poNumber ? String(invoiceItem.poNumber).trim().toLowerCase() : "";
-            if (itemPoId && itemPoId !== poIdStr) continue;
-            if (!itemPoId && itemPoNum && poNumStr && itemPoNum !== poNumStr.toLowerCase()) continue;
-            if (!itemPoId && !itemPoNum && matchedPoCount > 1 && !invoiceItem.poItemId) continue;
-
-            const poItem = po.items.find((i) =>
-              (invoiceItem.poItemId && i._id && i._id.toString() === invoiceItem.poItemId.toString()) ||
-              (i.productName && invoiceItem.materialName && i.productName.trim().toLowerCase() === invoiceItem.materialName.trim().toLowerCase()) ||
-              (invoiceItem.fgItem && i.fgItem && i.fgItem.toString() === invoiceItem.fgItem.toString()) ||
-              (invoiceItem.material && i.material && i.material.toString() === invoiceItem.material.toString())
-            );
-            if (poItem) {
-              poItem.billedQuantity = (poItem.billedQuantity || 0) + Number(invoiceItem.quantity || 0);
-              poItem.dispatchedQuantity = (poItem.dispatchedQuantity || 0) + Number(invoiceItem.quantity || 0);
-              mutated = true;
-            }
-          }
-
-          if (mutated) {
-            const previousStatus = po.status;
-            const totalOrdered = po.items.reduce((acc, item) => acc + (Number(item.quantity) || 0), 0);
-            const totalFulfilled = po.items.reduce((acc, item) => acc + Math.max(Number(item.dispatchedQuantity || 0), Number(item.billedQuantity || 0)), 0);
-
-            if (totalOrdered > 0) {
-              if (totalFulfilled >= totalOrdered) {
-                po.status = "Completed";
-              } else if (totalFulfilled > 0) {
-                po.status = "Partially Dispatched";
-              }
-            }
-
-            if (po.status !== previousStatus) {
-              po.statusHistory = po.statusHistory || [];
-              po.statusHistory.push({
-                status: po.status,
-                updatedBy: req.user?.id || req.user?._id,
-                updatedAt: new Date()
-              });
-            }
-            await po.save();
-          }
-        }
-      }
-    }
 
     const finalPoNumbersArray = resolvedPoNumbers.length > 0
       ? [...new Set(resolvedPoNumbers)]
@@ -308,6 +219,16 @@ export const createInvoice = async (req, res) => {
         performedBy: req.user?.id || req.user?._id,
         docDate: invoice.date || invoice.createdAt
       });
+    }
+
+    // Reconcile all linked Customer POs deterministically from saved DB documents
+    if (resolvedPoIds.length > 0 || uniquePoTokens.length > 0) {
+      await reconcileCustomerPOs(
+        req,
+        [...resolvedPoIds, ...uniquePoTokens],
+        companyId,
+        req.user?.id || req.user?._id
+      );
     }
 
     res.status(201).json({ message: "Invoice created successfully", invoice });

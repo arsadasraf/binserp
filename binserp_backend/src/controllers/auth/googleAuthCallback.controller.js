@@ -1,4 +1,4 @@
-import { generateTokens, setTokenCookies, parseDeviceInfo } from "../../utils/token.js";
+import { generateTokens, setTokenCookies, parseDeviceInfo, getAuthCookieOptions } from "../../utils/token.js";
 import { clearCachedCompany } from "../../middlewares/auth.middleware.js";
 
 export const googleAuthCallback = async (req, res) => {
@@ -20,15 +20,10 @@ export const googleAuthCallback = async (req, res) => {
         admin.refreshToken = refreshToken;
         await admin.save({ validateBeforeSave: false }).catch(err => console.error("Error saving refresh token in SaaS Admin Google Auth:", err));
 
-        // Set dedicated saasAdminToken cookie
-        res.cookie("saasAdminToken", accessToken, {
-            httpOnly: true,
-            secure: process.env.NODE_ENV === "production",
-            sameSite: "lax",
-            maxAge: 12 * 60 * 60 * 1000,
-        });
+        // Set dedicated HttpOnly saasAdminToken cookie
+        res.cookie("saasAdminToken", accessToken, getAuthCookieOptions(req, 12 * 60 * 60 * 1000));
 
-        setTokenCookies(res, accessToken, refreshToken, deviceInfo.accessMode);
+        setTokenCookies(res, accessToken, refreshToken, deviceInfo.accessMode, req);
 
         const adminData = {
             id: admin._id,
@@ -39,7 +34,7 @@ export const googleAuthCallback = async (req, res) => {
         };
 
         const encodedData = Buffer.from(JSON.stringify(adminData)).toString('base64');
-        return res.redirect(`${frontendUrl}/auth/success?token=${accessToken}&refreshToken=${encodeURIComponent(refreshToken)}&type=saasadmin&data=${encodedData}`);
+        return res.redirect(`${frontendUrl}/auth/success?type=saasadmin&data=${encodeURIComponent(encodedData)}`);
     }
 
     // 🏢 2. New Company Registration Branch
@@ -77,7 +72,7 @@ export const googleAuthCallback = async (req, res) => {
     // Clear in-memory company cache so verifyJWT sees the new tokenVersion immediately
     clearCachedCompany(company.companyId, String(company._id));
 
-    setTokenCookies(res, accessToken, refreshToken, deviceInfo.accessMode);
+    setTokenCookies(res, accessToken, refreshToken, deviceInfo.accessMode, req);
 
     const companyData = {
         id: company._id,
@@ -90,5 +85,5 @@ export const googleAuthCallback = async (req, res) => {
     };
 
     const encodedData = Buffer.from(JSON.stringify(companyData)).toString('base64');
-    res.redirect(`${frontendUrl}/auth/success?token=${accessToken}&refreshToken=${encodeURIComponent(refreshToken)}&type=company&data=${encodedData}`);
+    res.redirect(`${frontendUrl}/auth/success?type=company&data=${encodeURIComponent(encodedData)}`);
 };

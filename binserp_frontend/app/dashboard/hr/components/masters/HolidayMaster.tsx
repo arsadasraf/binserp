@@ -1,5 +1,6 @@
 "use client";
 
+import { getSessionAuthFlag } from "@/src/lib/session";
 import { useState, useEffect } from "react";
 import { Plus, Trash2, Search, Edit2, X, Calendar as CalendarIcon } from "lucide-react";
 import axios from "axios";
@@ -37,7 +38,7 @@ export default function HolidayMaster() {
     const fetchHolidays = async () => {
         try {
             setLoading(true);
-            const token = localStorage.getItem("token");
+            const token = getSessionAuthFlag();
             const response = await axios.get(
                 `${API_BASE_URL}/api/hr/holiday?year=${selectedYear}`,
                 {
@@ -77,7 +78,7 @@ export default function HolidayMaster() {
 
         setSubmitting(true);
         try {
-            const token = localStorage.getItem("token");
+            const token = getSessionAuthFlag();
             const headers = { Authorization: `Bearer ${token}` };
             const url = `${API_BASE_URL}/api/hr/holiday`;
 
@@ -103,7 +104,7 @@ export default function HolidayMaster() {
         if (!confirm("Are you sure you want to delete this holiday?")) return;
 
         try {
-            const token = localStorage.getItem("token");
+            const token = getSessionAuthFlag();
             await axios.delete(
                 `${API_BASE_URL}/api/hr/holiday/${id}`,
                 {

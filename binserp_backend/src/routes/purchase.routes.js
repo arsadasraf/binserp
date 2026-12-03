@@ -27,6 +27,7 @@ import {
   addPOFollowUp,
   getVendorPOBucket,
   getVendorActivePOs,
+  reconcileAllOutwardPOs,
   createVendorPriceList,
   getVendorPriceLists,
   updateVendorPriceList,
@@ -71,6 +72,9 @@ router.route("/vendor-bucket")
 
 router.route("/po/active-by-vendor/:vendorId")
   .get(getVendorActivePOs);
+
+router.route("/po/reconcile")
+  .post(reconcileAllOutwardPOs);
 
 // MRP Procurement & WIP Intelligence Routes
 router.route("/mrp/procurement-workbench")

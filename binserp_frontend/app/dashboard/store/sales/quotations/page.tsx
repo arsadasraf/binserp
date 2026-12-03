@@ -1,5 +1,6 @@
 "use client";
 
+import { getSessionAuthFlag } from "@/src/lib/session";
 import React, { useState, useEffect } from 'react';
 import { useSearchParams } from 'next/navigation';
 import OutwardQuotationTab from "@/src/features/store/components/tabs/OutwardQuotationTab";
@@ -14,7 +15,7 @@ export default function SalesQuotationsPage() {
 
   useEffect(() => {
     if (typeof window !== "undefined") {
-      setToken(localStorage.getItem("token"));
+      setToken(getSessionAuthFlag());
     }
   }, []);
 

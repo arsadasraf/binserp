@@ -1,23 +1,13 @@
 import { createApi, fetchBaseQuery, BaseQueryFn, FetchArgs, FetchBaseQueryError } from "@reduxjs/toolkit/query/react";
 import { API_BASE_URL } from "@/src/utils/config";
 import Swal from "sweetalert2";
+import { clearSession, updateRefreshedTokens } from "@/src/lib/session";
 
 const baseUrl = API_BASE_URL;
 
-import { clearSession, updateRefreshedTokens } from "@/src/lib/session";
-
 const baseQuery = fetchBaseQuery({
   baseUrl,
-  credentials: "include", // Send HttpOnly cookies automatically
-  prepareHeaders: (headers) => {
-    if (typeof window !== "undefined") {
-      const token = localStorage.getItem("token");
-      if (token) {
-        headers.set("Authorization", `Bearer ${token}`);
-      }
-    }
-    return headers;
-  },
+  credentials: "include", // Send HttpOnly cookies automatically — zero localStorage tokens
 });
 
 // Mutex to prevent multiple simultaneous refresh calls
@@ -81,25 +71,15 @@ const customBaseQuery: BaseQueryFn<string | FetchArgs, unknown, FetchBaseQueryEr
       isRefreshing = true;
 
       try {
-        // Attempt to refresh token (pass refreshToken from localStorage as fallback if cookie is blocked)
-        const storedRefreshToken = typeof window !== "undefined" ? localStorage.getItem("refreshToken") : null;
+        // Attempt silent HttpOnly-cookie refresh (browser sends HttpOnly refreshToken automatically)
         const refreshResult = await baseQuery({
           url: '/api/auth/refresh',
           method: 'POST',
-          body: storedRefreshToken ? { refreshToken: storedRefreshToken } : undefined,
         }, api, extraOptions);
 
         if (refreshResult.data) {
           const rData = refreshResult.data as any;
-          if (rData?.token && typeof window !== "undefined") {
-            updateRefreshedTokens(rData.token, rData.refreshToken, rData.accessMode);
-          }
-          const newToken = null;
-          if (newToken && typeof window !== "undefined") {
-            localStorage.setItem("token", newToken);
-            const isSecure = window.location.protocol === "https:";
-            document.cookie = `accessToken=${encodeURIComponent(newToken)}; max-age=${60 * 60 * 8}; path=/; SameSite=Lax; ${isSecure ? "Secure" : ""}`;
-          }
+          updateRefreshedTokens(undefined, undefined, rData?.accessMode);
           // Success! Process queued requests and retry the original one
           isRefreshing = false;
           processQueue(null, "success");

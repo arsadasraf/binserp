@@ -1,5 +1,6 @@
 "use client";
 
+import { getSessionAuthFlag } from "@/src/lib/session";
 import React, { useState, useEffect, useRef } from "react";
 import { 
     Plus, Search, Filter, RefreshCw, LayoutGrid, List, Flame, Sun, Snowflake, 
@@ -247,7 +248,7 @@ export default function LeadKanban() {
     // Fetch CRM Master Products & Services
     const fetchMasters = async () => {
         try {
-            const token = localStorage.getItem("token");
+            const token = getSessionAuthFlag();
             const [prodRes, srcRes, stgRes] = await Promise.all([
                 apiGet("/api/crm/masters/product", token).catch(() => ({ data: [] })),
                 apiGet("/api/crm/masters/source", token).catch(() => ({ data: [] })),
@@ -277,7 +278,7 @@ export default function LeadKanban() {
     const fetchLeads = async () => {
         setLoading(true);
         try {
-            const token = localStorage.getItem("token");
+            const token = getSessionAuthFlag();
             let url = `/api/crm/leads?search=${encodeURIComponent(search)}`;
             if (sourceFilter !== "All") url += `&source=${encodeURIComponent(sourceFilter)}`;
             if (warmthFilter !== "All") url += `&warmth=${encodeURIComponent(warmthFilter)}`;
@@ -439,7 +440,7 @@ export default function LeadKanban() {
 
         setSubmitting(true);
         try {
-            const token = localStorage.getItem("token");
+            const token = getSessionAuthFlag();
             const payload = {
                 ...formData,
                 tags: formData.tags ? formData.tags.split(",").map(t => t.trim()).filter(Boolean) : []
@@ -462,7 +463,7 @@ export default function LeadKanban() {
     // Stage Quick Move
     const handleStageChange = async (leadId: string, newStatus: string) => {
         try {
-            const token = localStorage.getItem("token");
+            const token = getSessionAuthFlag();
             await apiPut(`/api/crm/leads/${leadId}`, { status: newStatus }, token);
             fetchLeads();
         } catch (err) {
@@ -481,7 +482,7 @@ export default function LeadKanban() {
         if (!convertingLead) return;
         setSubmitting(true);
         try {
-            const token = localStorage.getItem("token");
+            const token = getSessionAuthFlag();
             await apiPost(`/api/crm/leads/${convertingLead._id}/convert`, {
                 createDeal: true,
                 dealTitle: convertDealTitle,
@@ -500,7 +501,7 @@ export default function LeadKanban() {
     const handleDeleteLead = async (leadId: string, name: string) => {
         if (!confirm(`Are you sure you want to delete lead '${name}'?`)) return;
         try {
-            const token = localStorage.getItem("token");
+            const token = getSessionAuthFlag();
             await apiDelete(`/api/crm/leads/${leadId}`, token);
             fetchLeads();
         } catch (err) {
@@ -513,7 +514,7 @@ export default function LeadKanban() {
         setSyncingPlatform("indiamart");
         setSyncResultMsg(null);
         try {
-            const token = localStorage.getItem("token");
+            const token = getSessionAuthFlag();
             const res = await apiPost("/api/crm/leads/sync-indiamart", {}, token);
             setSyncResultMsg({
                 type: "success",

@@ -1,5 +1,6 @@
 "use client";
 
+import { getSessionAuthFlag } from "@/src/lib/session";
 import { useState, useEffect, useMemo } from "react";
 import axios from "axios";
 import { API_BASE_URL } from "@/src/utils/config";
@@ -62,7 +63,7 @@ export default function EmployeeDashboard() {
 
   const fetchDashboardData = async (monthParam?: string) => {
     try {
-      const token = localStorage.getItem("token");
+      const token = getSessionAuthFlag();
       if (!token) {
         router.push("/login");
         return;
@@ -471,7 +472,7 @@ export default function EmployeeDashboard() {
                               onClick={async () => {
                                 if (!confirm("Mark this job as completed?")) return;
                                 try {
-                                  const token = localStorage.getItem("token");
+                                  const token = getSessionAuthFlag();
                                   await axios.put(
                                     `${API_BASE_URL}/api/hr/job/${job._id}/status`,
                                     { status: "Completed" },

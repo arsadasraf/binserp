@@ -1,5 +1,6 @@
 "use client";
 
+import { getSessionAuthFlag } from "@/src/lib/session";
 import React, { useState, useEffect, useMemo } from 'react';
 import { 
   X, Plus, Trash2, Truck, FileCheck2, Calculator, IndianRupee, 
@@ -52,7 +53,7 @@ export default function JobWorkBillModal({
   onSuccess,
   vendors = []
 }: JobWorkBillModalProps) {
-  const token = typeof window !== 'undefined' ? localStorage.getItem('token') || '' : '';
+  const token = typeof window !== 'undefined' ? getSessionAuthFlag() || '' : '';
 
   // Linkage Mode: 'challan' (From Returnable Challan) | 'po' (From Job Work PO) | 'direct' (Direct Service Bill)
   const [linkMode, setLinkMode] = useState<'challan' | 'po' | 'direct'>('challan');

@@ -1,5 +1,6 @@
 "use client";
 
+import { getSessionAuthFlag } from "@/src/lib/session";
 import React, { useState, useEffect } from "react";
 import { 
     Plus, Search, RefreshCw, ShoppingBag, LayoutGrid, List, 
@@ -72,7 +73,7 @@ export default function CRMProductShowcase() {
     const fetchProducts = async () => {
         setLoading(true);
         try {
-            const token = localStorage.getItem("token");
+            const token = getSessionAuthFlag();
             const res = await apiGet(`/api/crm/masters/product`, token);
             setProducts(res.data || []);
         } catch (err) {
@@ -153,7 +154,7 @@ export default function CRMProductShowcase() {
         e.preventDefault();
         setSubmitting(true);
         try {
-            const token = localStorage.getItem("token");
+            const token = getSessionAuthFlag();
             const halfTax = formData.taxRate / 2;
             const payload = {
                 type: "product",
@@ -205,7 +206,7 @@ export default function CRMProductShowcase() {
     const handleDelete = async (id: string, name: string) => {
         if (!confirm(`Delete product '${name}'?`)) return;
         try {
-            const token = localStorage.getItem("token");
+            const token = getSessionAuthFlag();
             await apiDelete(`/api/crm/masters/product/${id}`, token);
             fetchProducts();
         } catch (err) {

@@ -71,9 +71,78 @@ export default function InventoryTable({
     const [showMobileDashboard, setShowMobileDashboard] = useState<boolean>(false);
     const [showMobileFilter, setShowMobileFilter] = useState<boolean>(false);
     const [stockStatusFilter, setStockStatusFilter] = useState<'all' | 'low' | 'out' | 'healthy'>('all');
+    const [inventoryTypeFilter, setInventoryTypeFilter] = useState<'all' | 'rm' | 'bo' | 'consumable' | 'fg'>('all');
     const [filters, setFilters] = useState<Record<string, string[]>>({});
     const [searchQuery, setSearchQuery] = useState('');
+    const [debouncedSearch, setDebouncedSearch] = useState('');
     const [sortConfig, setSortConfig] = useState<{ key: string; direction: 'asc' | 'desc' } | null>(null);
+
+    const isAllMode = activeSubTab === 'all';
+
+    useEffect(() => {
+        const timer = setTimeout(() => setDebouncedSearch(searchQuery), 150);
+        return () => clearTimeout(timer);
+    }, [searchQuery]);
+
+    const getInventoryTypeCode = (item: any): 'rm' | 'bo' | 'consumable' | 'fg' => {
+        const raw = String(item?.inventoryType || item?.itemType || '').toLowerCase().trim();
+        if (raw === 'fg' || raw.includes('finished') || raw.includes('inhouse') || raw.includes('in-house') || item?.isFgItem) return 'fg';
+        if (raw === 'bo' || raw.includes('bought')) return 'bo';
+        if (raw === 'consumable' || raw.includes('consumable')) return 'consumable';
+        return 'rm';
+    };
+
+    const getInventoryTypeLabel = (item: any): string => {
+        if (item?.inventoryTypeLabel) return String(item.inventoryTypeLabel);
+        const code = getInventoryTypeCode(item);
+        if (code === 'fg') return 'Finished Good';
+        if (code === 'bo') return 'Bought Out';
+        if (code === 'consumable') return 'Consumable';
+        return 'Raw Material';
+    };
+
+    const renderInventoryTypeBadge = (item: any) => {
+        const code = getInventoryTypeCode(item);
+        if (code === 'fg') {
+            return (
+                <span className="inline-flex items-center px-2 py-0.5 text-[10.5px] font-bold rounded-md bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 whitespace-nowrap">
+                    Finished Good
+                </span>
+            );
+        }
+        if (code === 'bo') {
+            return (
+                <span className="inline-flex items-center px-2 py-0.5 text-[10.5px] font-bold rounded-md bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300 border border-amber-200 dark:border-amber-800 whitespace-nowrap">
+                    Bought Out
+                </span>
+            );
+        }
+        if (code === 'consumable') {
+            return (
+                <span className="inline-flex items-center px-2 py-0.5 text-[10.5px] font-bold rounded-md bg-violet-50 text-violet-700 dark:bg-violet-950/60 dark:text-violet-300 border border-violet-200 dark:border-violet-800 whitespace-nowrap">
+                    Consumable
+                </span>
+            );
+        }
+        return (
+            <span className="inline-flex items-center px-2 py-0.5 text-[10.5px] font-bold rounded-md bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 whitespace-nowrap">
+                Raw Material
+            </span>
+        );
+    };
+
+    const inventoryTypeCounts = useMemo(() => {
+        if (!isAllMode) return { all: 0, rm: 0, bo: 0, consumable: 0, fg: 0 };
+        let rm = 0, bo = 0, consumable = 0, fg = 0;
+        (data || []).forEach((item: any) => {
+            const code = getInventoryTypeCode(item);
+            if (code === 'fg') fg++;
+            else if (code === 'bo') bo++;
+            else if (code === 'consumable') consumable++;
+            else rm++;
+        });
+        return { all: (data || []).length, rm, bo, consumable, fg };
+    }, [data, isAllMode]);
 
     const [isRefreshing, setIsRefreshing] = useState(false);
 
@@ -125,7 +194,9 @@ export default function InventoryTable({
         setFilters({});
         setSortConfig(null);
         setSearchQuery('');
+        setDebouncedSearch('');
         setStockStatusFilter('all');
+        setInventoryTypeFilter('all');
     };
 
     // Dashboard Single Item Focus state
@@ -472,18 +543,24 @@ export default function InventoryTable({
 
     const applyFiltersAndSort = (items: any[], isInHouse: boolean = false) => {
         let result = items.filter(item => {
-            // Global Search Filter (Bidirectional Space-Free & Multi-Keyword across Name, Description, Category)
-            if (searchQuery && searchQuery.trim()) {
+            // Inventory Type Filter (All Inventory mode)
+            if (isAllMode && inventoryTypeFilter !== 'all') {
+                if (getInventoryTypeCode(item) !== inventoryTypeFilter) return false;
+            }
+
+            // Global Search Filter (Debounced Bidirectional Space-Free & Multi-Keyword across Name, Description, Category, Type)
+            if (debouncedSearch && debouncedSearch.trim()) {
                 const name = item.materialName || item.componentName || item.name || '';
                 const desc = item.descriptions || item.description || item.specification || '';
                 const cat = getCategoryValue(item) || '';
-                const combined = `${name} ${desc} ${cat}`;
+                const invTypeLbl = isAllMode ? getInventoryTypeLabel(item) : '';
+                const combined = `${name} ${desc} ${cat} ${invTypeLbl}`;
 
                 if (
-                    !isSpaceFreeMatch(name, searchQuery) &&
-                    !isSpaceFreeMatch(desc, searchQuery) &&
-                    !isSpaceFreeMatch(cat, searchQuery) &&
-                    !isSpaceFreeMatch(combined, searchQuery)
+                    !isSpaceFreeMatch(name, debouncedSearch) &&
+                    !isSpaceFreeMatch(desc, debouncedSearch) &&
+                    !isSpaceFreeMatch(cat, debouncedSearch) &&
+                    !isSpaceFreeMatch(combined, debouncedSearch)
                 ) {
                     return false;
                 }
@@ -505,9 +582,12 @@ export default function InventoryTable({
             // Column Filters
             return Object.entries(filters).every(([key, selectedValues]) => {
                 if (!selectedValues || selectedValues.length === 0) return true;
+                const rowIsFg = isInHouse || getInventoryTypeCode(item) === 'fg';
 
                 let itemValue = '';
-                if (key === 'category') {
+                if (key === 'inventoryType') {
+                    itemValue = getInventoryTypeLabel(item);
+                } else if (key === 'category') {
                     itemValue = getCategoryValue(item);
                 } else if (key === 'location') {
                     itemValue = getLocationValue(item);
@@ -528,7 +608,7 @@ export default function InventoryTable({
                 } else if (key === 'unit') {
                     itemValue = item.unit || '-';
                 } else if (key === 'unitPrice') {
-                    const price = getItemPriceDetails(item, isInHouse).unitPrice;
+                    const price = getItemPriceDetails(item, rowIsFg).unitPrice;
                     itemValue = price > 0 ? `₹${price.toLocaleString('en-IN')}` : 'Unpriced';
                 } else if (key === 'type') {
                     itemValue = item.type || '-';
@@ -548,8 +628,13 @@ export default function InventoryTable({
             result.sort((a, b) => {
                 let valA: any = '';
                 let valB: any = '';
+                const aIsFg = isInHouse || getInventoryTypeCode(a) === 'fg';
+                const bIsFg = isInHouse || getInventoryTypeCode(b) === 'fg';
 
-                if (key === 'category') {
+                if (key === 'inventoryType') {
+                    valA = getInventoryTypeLabel(a);
+                    valB = getInventoryTypeLabel(b);
+                } else if (key === 'category') {
                     valA = getCategoryValue(a);
                     valB = getCategoryValue(b);
                 } else if (key === 'location') {
@@ -576,12 +661,12 @@ export default function InventoryTable({
                     valB = Number(b.currentStock ?? b.quantity ?? 0) * factorB;
                     return direction === 'asc' ? valA - valB : valB - valA;
                 } else if (key === 'unitPrice') {
-                    valA = getItemPriceDetails(a, isInHouse).unitPrice;
-                    valB = getItemPriceDetails(b, isInHouse).unitPrice;
+                    valA = getItemPriceDetails(a, aIsFg).unitPrice;
+                    valB = getItemPriceDetails(b, bIsFg).unitPrice;
                     return direction === 'asc' ? valA - valB : valB - valA;
                 } else if (key === 'valuation') {
-                    valA = Number(a.currentStock ?? a.quantity ?? 0) * getItemPriceDetails(a, isInHouse).unitPrice;
-                    valB = Number(b.currentStock ?? b.quantity ?? 0) * getItemPriceDetails(b, isInHouse).unitPrice;
+                    valA = Number(a.currentStock ?? a.quantity ?? 0) * getItemPriceDetails(a, aIsFg).unitPrice;
+                    valB = Number(b.currentStock ?? b.quantity ?? 0) * getItemPriceDetails(b, bIsFg).unitPrice;
                     return direction === 'asc' ? valA - valB : valB - valA;
                 } else if (key === 'reorderLevel') {
                     valA = Number(a.reorderLevel ?? a.minimumStock ?? 0);
@@ -618,11 +703,11 @@ export default function InventoryTable({
         return result;
     };
 
-    const filteredData = useMemo(() => applyFiltersAndSort(data, false), [data, filters, searchQuery, sortConfig, stockStatusFilter]);
-    const filteredInHouseData = useMemo(() => applyFiltersAndSort(inHouseData, true), [inHouseData, filters, searchQuery, sortConfig, stockStatusFilter]);
+    const filteredData = useMemo(() => applyFiltersAndSort(data, false), [data, filters, debouncedSearch, sortConfig, stockStatusFilter, inventoryTypeFilter, isAllMode]);
+    const filteredInHouseData = useMemo(() => applyFiltersAndSort(inHouseData, true), [inHouseData, filters, debouncedSearch, sortConfig, stockStatusFilter, inventoryTypeFilter, isAllMode]);
 
     const [currentPage, setCurrentPage] = useState(1);
-    const [pageSize, setPageSize] = useState(25);
+    const [pageSize, setPageSize] = useState(isAllMode ? 50 : 25);
 
     // Active dataset based on subtab
     const activeData = activeSubTab === 'inhouse' ? filteredInHouseData : filteredData;
@@ -646,10 +731,10 @@ export default function InventoryTable({
     // Reset pagination when filters, search, or subtab change
     useEffect(() => {
         setCurrentPage(1);
-    }, [searchQuery, filters, sortConfig, activeSubTab, stockStatusFilter]);
+    }, [debouncedSearch, filters, sortConfig, activeSubTab, stockStatusFilter, inventoryTypeFilter]);
 
-    const isFilterOrSortActive = Object.keys(filters).length > 0 || sortConfig !== null || searchQuery !== '';
-    const activeFilterCount = Object.keys(filters).length;
+    const isFilterOrSortActive = Object.keys(filters).length > 0 || sortConfig !== null || debouncedSearch !== '' || (isAllMode && inventoryTypeFilter !== 'all');
+    const activeFilterCount = Object.keys(filters).length + (isAllMode && inventoryTypeFilter !== 'all' ? 1 : 0);
 
     const currentDataset = useMemo(() => {
         return activeSubTab !== 'inhouse' ? (data || []) : (inHouseData || []);
@@ -678,11 +763,15 @@ export default function InventoryTable({
         return currentDataset.find((i: any) => (i._id || i.id)?.toString() === focusedItemId) || null;
     }, [currentDataset, focusedItemId]);
 
-    const isAnyFilterActive = Object.keys(filters).length > 0 || searchQuery.trim() !== '' || stockStatusFilter !== 'all';
+    const isAnyFilterActive = Object.keys(filters).length > 0 || debouncedSearch.trim() !== '' || stockStatusFilter !== 'all' || (isAllMode && inventoryTypeFilter !== 'all');
 
+    // Strictly Lazy Executive KPIs (zero computation while Dashboard is closed)
     const inventoryKpis = useMemo(() => {
+        if (!showDashboard && !showMobileDashboard) return null;
         const isFg = activeSubTab === 'inhouse';
-        const tabTitle = activeSubTab === 'bo' 
+        const tabTitle = activeSubTab === 'all'
+            ? 'All Inventory'
+            : activeSubTab === 'bo' 
             ? 'Bought Out (BO)' 
             : activeSubTab === 'consumable' 
             ? 'Consumable Items' 
@@ -692,8 +781,9 @@ export default function InventoryTable({
 
         // 1. Single Item Focus Mode
         if (focusedItem) {
+            const focusedIsFg = isFg || getInventoryTypeCode(focusedItem) === 'fg';
             const stock = Number(focusedItem.currentStock ?? focusedItem.quantity ?? 0);
-            const priceInfo = getItemPriceDetails(focusedItem, isFg);
+            const priceInfo = getItemPriceDetails(focusedItem, focusedIsFg);
             const valuation = stock * priceInfo.unitPrice;
             const { wipStock, shopfloorWip, jobWorkWip } = getItemWipDetails(focusedItem);
             const wipValuation = wipStock * priceInfo.unitPrice;
@@ -772,7 +862,8 @@ export default function InventoryTable({
 
         activeData.forEach((item: any) => {
             const stock = Number(item.currentStock ?? item.quantity ?? 0);
-            const priceInfo = getItemPriceDetails(item, isFg);
+            const rowIsFg = isFg || getInventoryTypeCode(item) === 'fg';
+            const priceInfo = getItemPriceDetails(item, rowIsFg);
             const minStock = Number(item.reorderLevel ?? item.minimumStock ?? 0);
             const { wipStock, shopfloorWip, jobWorkWip } = getItemWipDetails(item);
 
@@ -849,28 +940,35 @@ export default function InventoryTable({
             isLowStock: lowStockCount > 0,
             formattedMinStock: ''
         };
-    }, [activeData, currentDataset, activeSubTab, vendorPriceMap, salesPriceMap, focusedItem, isAnyFilterActive, wipLookupMap]);
+    }, [showDashboard, showMobileDashboard, activeData, currentDataset, activeSubTab, vendorPriceMap, salesPriceMap, focusedItem, isAnyFilterActive, wipLookupMap]);
 
     const exportToExcel = () => {
         const currentData = activeSubTab !== 'inhouse' ? filteredData : filteredInHouseData;
         const isFg = activeSubTab === 'inhouse';
         const exportData = currentData.map((item, idx) => {
+            const rowIsFg = isFg || getInventoryTypeCode(item) === 'fg';
             const hasSec = Boolean(item.hasSecondaryUnit && item.secondaryUnit);
             const factor = Number(item.conversionFactor) || 1;
             const currentStock = Number(item.currentStock ?? item.quantity ?? 0);
             const reorderLevel = Number(item.reorderLevel ?? item.minimumStock ?? 0);
             const inward = Number(item.monthlyData?.totalInwardQuantity || item.monthlyData?.received || 0);
             const outward = Number(item.monthlyData?.totalOutwardQuantity || item.monthlyData?.issued || 0);
-            const priceInfo = getItemPriceDetails(item, isFg);
+            const priceInfo = getItemPriceDetails(item, rowIsFg);
             const valuation = currentStock * priceInfo.unitPrice;
             const { wipStock, shopfloorWip, jobWorkWip } = getItemWipDetails(item);
             const wipValuation = wipStock * priceInfo.unitPrice;
             const combinedValuation = valuation + wipValuation;
 
-            return {
+            const baseRow: Record<string, any> = {
                 'S.No': idx + 1,
                 'Item Name': item.materialName || item.componentName || item.name || '-',
                 'Description': item.descriptions || item.description || '-',
+            };
+            if (isAllMode) {
+                baseRow['Inventory Type'] = getInventoryTypeLabel(item);
+            }
+            return {
+                ...baseRow,
                 'Category': getCategoryValue(item),
                 'Location': getLocationValue(item),
                 'Primary Stock': Number(currentStock.toFixed(2)),
@@ -897,7 +995,7 @@ export default function InventoryTable({
 
         const ws = XLSX.utils.json_to_sheet(exportData);
         const wb = XLSX.utils.book_new();
-        const sheetName = activeSubTab === 'bo' ? 'BO Items' : (activeSubTab === 'consumable' ? 'Consumables' : (activeSubTab === 'inhouse' ? 'FG Items' : 'RM Items'));
+        const sheetName = activeSubTab === 'all' ? 'All Inventory' : (activeSubTab === 'bo' ? 'BO Items' : (activeSubTab === 'consumable' ? 'Consumables' : (activeSubTab === 'inhouse' ? 'FG Items' : 'RM Items')));
         XLSX.utils.book_append_sheet(wb, ws, sheetName);
 
         const fileName = `${sheetName.replace(/\s+/g, '_')}_Inventory_${new Date().toISOString().split('T')[0]}.xlsx`;
@@ -906,8 +1004,8 @@ export default function InventoryTable({
 
     return (
         <div className="w-full h-full bg-white dark:bg-slate-900 rounded-xl shadow-xs border border-slate-200/80 dark:border-slate-800 flex flex-col overflow-hidden">
-            {/* Executive KPI Dashboard Header & Cards (Desktop Only, shown only on demand) */}
-            {showDashboard && (
+            {/* Executive KPI Dashboard Header & Cards (Desktop Only, Lazy-computed on demand) */}
+            {showDashboard && inventoryKpis && (
                 <div className="hidden md:block p-3 sm:p-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/50 shrink-0">
                     <div className="space-y-3">
                         {/* Dynamic Dashboard Control Bar (Item Focus Selector & Mode Badges) */}
@@ -1251,6 +1349,22 @@ export default function InventoryTable({
                         </button>
                     )}
 
+                    {/* Inventory Type Filter Dropdown (All Inventory Mode) */}
+                    {isAllMode && (
+                        <select
+                            value={inventoryTypeFilter}
+                            onChange={(e) => setInventoryTypeFilter(e.target.value as 'all' | 'rm' | 'bo' | 'consumable' | 'fg')}
+                            className="px-2.5 py-1.5 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl text-xs font-bold text-gray-700 dark:text-gray-200 shadow-2xs outline-none focus:ring-2 focus:ring-indigo-500/20 cursor-pointer"
+                            title="Filter by Inventory Type"
+                        >
+                            <option value="all">All Types ({inventoryTypeCounts.all})</option>
+                            <option value="rm">Raw Material ({inventoryTypeCounts.rm})</option>
+                            <option value="bo">Bought Out ({inventoryTypeCounts.bo})</option>
+                            <option value="consumable">Consumable ({inventoryTypeCounts.consumable})</option>
+                            <option value="fg">Finished Good ({inventoryTypeCounts.fg})</option>
+                        </select>
+                    )}
+
                     {/* Dashboard Show/Hide Toggle */}
                     <button
                         type="button"
@@ -1266,7 +1380,7 @@ export default function InventoryTable({
                 {/* Right side: Search, Create GRN, Excel Actions */}
                 <div className="flex flex-wrap items-center gap-2.5 justify-end">
                     {/* Search Bar with Clear Button */}
-                    <div className="relative flex-1 sm:w-64 min-w-[200px]">
+                    <div className="relative flex-1 sm:w-80 lg:w-96 xl:w-[440px] min-w-[260px]">
                         <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" size={16} />
                         <input
                             type="text"
@@ -1408,7 +1522,7 @@ export default function InventoryTable({
                         type="button"
                         onClick={() => setShowMobileDashboard(true)}
                         className={`w-9 h-9 rounded-xl border flex items-center justify-center transition-all cursor-pointer shrink-0 active:scale-95 ${
-                            inventoryKpis.isFocused
+                            focusedItem
                                 ? "bg-indigo-600 text-white border-indigo-600 shadow-xs"
                                 : "bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-750"
                         }`}
@@ -1438,15 +1552,29 @@ export default function InventoryTable({
                 </div>
 
                 {/* Sub-row: Count & Active Filters Indicator */}
-                <div className="flex items-center justify-between text-[11px] text-slate-500 px-0.5">
+                <div className="flex items-center justify-between text-[11px] text-slate-500 px-0.5 gap-2">
                     <div className="flex items-center gap-1.5 truncate">
                         <span>Showing <strong className="text-slate-900 dark:text-slate-100">{totalCount}</strong> items</span>
-                        {inventoryKpis.isFocused && (
+                        {focusedItem && (
                             <span className="text-indigo-600 dark:text-indigo-400 font-bold flex items-center gap-0.5 truncate">
-                                &bull; Focused: {inventoryKpis.itemName}
+                                &bull; Focused: {focusedItem.materialName || focusedItem.componentName || focusedItem.name}
                             </span>
                         )}
                     </div>
+
+                    {isAllMode && (
+                        <select
+                            value={inventoryTypeFilter}
+                            onChange={(e) => setInventoryTypeFilter(e.target.value as 'all' | 'rm' | 'bo' | 'consumable' | 'fg')}
+                            className="px-2 py-0.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-[11px] font-bold text-slate-700 dark:text-slate-200 outline-none shrink-0"
+                        >
+                            <option value="all">All ({inventoryTypeCounts.all})</option>
+                            <option value="rm">RM ({inventoryTypeCounts.rm})</option>
+                            <option value="bo">BO ({inventoryTypeCounts.bo})</option>
+                            <option value="consumable">Cons ({inventoryTypeCounts.consumable})</option>
+                            <option value="fg">FG ({inventoryTypeCounts.fg})</option>
+                        </select>
+                    )}
 
                     {(isFilterOrSortActive || stockStatusFilter !== 'all') && (
                         <button
@@ -1517,6 +1645,20 @@ export default function InventoryTable({
                                             onSortChange={handleSortChange}
                                         />
                                     </th>
+                                    {isAllMode && (
+                                        <th className="px-4 py-2 text-left">
+                                            <ColumnFilter
+                                                column="inventoryType"
+                                                title="Type"
+                                                data={data}
+                                                currentFilters={filters['inventoryType'] || []}
+                                                onFilterChange={(vals) => handleFilterChange('inventoryType', vals)}
+                                                getValue={getInventoryTypeLabel}
+                                                sortConfig={sortConfig}
+                                                onSortChange={handleSortChange}
+                                            />
+                                        </th>
+                                    )}
                                     <th className="px-4 py-2 text-left">
                                         <ColumnFilter
                                             column="category"
@@ -1573,7 +1715,7 @@ export default function InventoryTable({
                                             currentFilters={filters['unitPrice'] || []}
                                             onFilterChange={(vals) => handleFilterChange('unitPrice', vals)}
                                             getValue={(item) => {
-                                                const p = getItemPriceDetails(item, false).unitPrice;
+                                                const p = getItemPriceDetails(item, getInventoryTypeCode(item) === 'fg').unitPrice;
                                                 return p > 0 ? `₹${p.toLocaleString('en-IN')}` : 'Unpriced';
                                             }}
                                             sortConfig={sortConfig}
@@ -1621,7 +1763,7 @@ export default function InventoryTable({
                             <tbody className="divide-y divide-gray-200 dark:divide-slate-800 text-xs">
                                 {paginatedData.length === 0 ? (
                                     <tr>
-                                        <td colSpan={9} className="px-6 py-12 text-center text-gray-500 dark:text-gray-400">
+                                        <td colSpan={isAllMode ? 10 : 9} className="px-6 py-12 text-center text-gray-500 dark:text-gray-400">
                                             No inventory items match the current filters.
                                         </td>
                                     </tr>
@@ -1632,7 +1774,8 @@ export default function InventoryTable({
                                         const secStock = hasSec ? (item.currentStock || 0) * (item.conversionFactor || 1) : 0;
                                         const inward = item.monthlyData?.totalInwardQuantity || item.monthlyData?.received || 0;
                                         const outward = item.monthlyData?.totalOutwardQuantity || item.monthlyData?.issued || 0;
-                                        const priceInfo = getItemPriceDetails(item, false);
+                                        const rowIsFg = getInventoryTypeCode(item) === 'fg';
+                                        const priceInfo = getItemPriceDetails(item, rowIsFg);
                                         const currentStockNum = Number(item.currentStock || 0);
                                         const valuation = currentStockNum * priceInfo.unitPrice;
                                         const isFocusedRow = focusedItemId === (item._id || item.id)?.toString();
@@ -1652,6 +1795,13 @@ export default function InventoryTable({
                                                         description={item.descriptions || item.description || ''}
                                                     />
                                                 </td>
+
+                                                {/* Inventory Type Badge (All Inventory mode) */}
+                                                {isAllMode && (
+                                                    <td className="px-4 py-2.5 sm:py-3">
+                                                        {renderInventoryTypeBadge(item)}
+                                                    </td>
+                                                )}
 
                                                 {/* 2. Category */}
                                                 <td className="px-4 py-2.5 sm:py-3 text-gray-600 dark:text-gray-300">
@@ -1795,7 +1945,8 @@ export default function InventoryTable({
                                 const hasSec = item.hasSecondaryUnit && item.secondaryUnit && (item.conversionFactor || 0) > 0;
                                 const inward = item.monthlyData?.totalInwardQuantity || item.monthlyData?.received || 0;
                                 const outward = item.monthlyData?.totalOutwardQuantity || item.monthlyData?.issued || 0;
-                                const priceInfo = getItemPriceDetails(item, false);
+                                const rowIsFg = getInventoryTypeCode(item) === 'fg';
+                                const priceInfo = getItemPriceDetails(item, rowIsFg);
                                 const currentStockNum = Number(item.currentStock || 0);
                                 const valuation = currentStockNum * priceInfo.unitPrice;
                                 const isFocusedRow = focusedItemId === (item._id || item.id)?.toString();
@@ -1811,7 +1962,10 @@ export default function InventoryTable({
                                         }`}
                                     >
                                         <div className="flex justify-between items-start gap-2">
-                                            <div className="flex-1">
+                                            <div className="flex-1 space-y-1">
+                                                {isAllMode && (
+                                                    <div>{renderInventoryTypeBadge(item)}</div>
+                                                )}
                                                 <ItemNameAndDescription
                                                     name={item.materialName || item.name || '-'}
                                                     description={item.descriptions || item.description || ''}
@@ -1967,6 +2121,20 @@ export default function InventoryTable({
                                             onSortChange={handleSortChange}
                                         />
                                     </th>
+                                    {isAllMode && (
+                                        <th className="px-4 py-2 text-left">
+                                            <ColumnFilter
+                                                column="inventoryType"
+                                                title="Type"
+                                                data={data}
+                                                currentFilters={filters['inventoryType'] || []}
+                                                onFilterChange={(vals) => handleFilterChange('inventoryType', vals)}
+                                                getValue={getInventoryTypeLabel}
+                                                sortConfig={sortConfig}
+                                                onSortChange={handleSortChange}
+                                            />
+                                        </th>
+                                    )}
                                     <th className="px-4 py-2 text-left">
                                         <ColumnFilter
                                             column="category"
@@ -2480,8 +2648,8 @@ export default function InventoryTable({
             />
 
 
-            {/* Mobile KPI Dashboard Bottom Sheet Drawer */}
-            {showMobileDashboard && (
+            {/* Mobile KPI Dashboard Bottom Sheet Drawer (Lazy-computed on demand) */}
+            {showMobileDashboard && inventoryKpis && (
                 <div 
                     className="fixed inset-0 z-[250] flex flex-col justify-end bg-black/60 backdrop-blur-xs animate-in fade-in duration-150 md:hidden"
                     onClick={() => setShowMobileDashboard(false)}

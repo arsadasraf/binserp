@@ -1,5 +1,6 @@
 "use client";
 
+import { getSessionAuthFlag } from "@/src/lib/session";
 import { useState, useEffect } from "react";
 import { Plus, Trash2, Search, Edit2, X } from "lucide-react";
 import axios from "axios";
@@ -29,7 +30,7 @@ export default function DesignationMaster() {
 
     const fetchDesignations = async () => {
         try {
-            const token = localStorage.getItem("token");
+            const token = getSessionAuthFlag();
             const response = await axios.get(
                 `${API_BASE_URL}/api/hr/designation`,
                 {
@@ -64,7 +65,7 @@ export default function DesignationMaster() {
 
         setSubmitting(true);
         try {
-            const token = localStorage.getItem("token");
+            const token = getSessionAuthFlag();
             const headers = { Authorization: `Bearer ${token}` };
             const url = `${API_BASE_URL}/api/hr/designation`;
 
@@ -90,7 +91,7 @@ export default function DesignationMaster() {
         if (!confirm("Are you sure you want to delete this designation?")) return;
 
         try {
-            const token = localStorage.getItem("token");
+            const token = getSessionAuthFlag();
             await axios.delete(
                 `${API_BASE_URL}/api/hr/designation/${id}`,
                 {

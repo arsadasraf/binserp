@@ -1,3 +1,4 @@
+import { getSessionAuthFlag } from "@/src/lib/session";
 import { useState, useEffect, useMemo, useRef } from "react";
 import { createPortal } from "react-dom";
 import { RmBoItem } from "@/src/features/store/types/store.types";
@@ -247,7 +248,7 @@ export default function MaterialRequestModal({
             }
 
             // Fetch active MRP plans
-            const token = typeof window !== 'undefined' ? localStorage.getItem('token') || '' : '';
+            const token = typeof window !== 'undefined' ? getSessionAuthFlag() || '' : '';
             if (token) {
                 apiGet('/api/purchase/mrp/plans', token)
                     .then(res => setMrpPlans(res.mrpPlans || []))

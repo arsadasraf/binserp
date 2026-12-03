@@ -1,5 +1,6 @@
 "use client";
 
+import { getSessionAuthFlag } from "@/src/lib/session";
 import React, { useState, useEffect, useMemo } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -73,7 +74,7 @@ export default function SyncMasterUomModal({
     setLoadingAudit(true);
     setAuditError(null);
     try {
-      const token = typeof window !== "undefined" ? localStorage.getItem("token") : null;
+      const token = typeof window !== "undefined" ? getSessionAuthFlag() : null;
       const res = await fetch(`${API_BASE_URL}/api/store/audit-master-uoms`, {
         headers: {
           ...(token ? { Authorization: `Bearer ${token}` } : {}),
@@ -127,7 +128,7 @@ export default function SyncMasterUomModal({
 
     setSyncing(true);
     try {
-      const token = typeof window !== "undefined" ? localStorage.getItem("token") : null;
+      const token = typeof window !== "undefined" ? getSessionAuthFlag() : null;
       const res = await fetch(`${API_BASE_URL}/api/store/sync-master-uoms`, {
         method: "POST",
         headers: {

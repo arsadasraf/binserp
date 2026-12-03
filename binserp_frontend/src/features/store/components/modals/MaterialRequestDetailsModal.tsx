@@ -1,3 +1,4 @@
+import { getSessionAuthFlag } from "@/src/lib/session";
 import React, { useState, useEffect, useMemo } from 'react';
 import { X, Calendar, User, FileText, ShoppingCart, Layers, Package, Boxes, ShieldCheck, Edit3, Printer, Lock, CheckCircle2 } from 'lucide-react';
 import { formatDateTime } from '../tables/MaterialIssueHistoryTable';
@@ -64,7 +65,7 @@ export default function MaterialRequestDetailsModal({ isOpen, onClose, request, 
             if (onApprove) {
                 await onApprove(reqId);
             } else {
-                const token = typeof window !== 'undefined' ? localStorage.getItem('token') : '';
+                const token = typeof window !== 'undefined' ? getSessionAuthFlag() : '';
                 const res = await fetch(`${API_BASE_URL}/api/store/material-request/${reqId}`, {
                     method: 'PUT',
                     headers: {

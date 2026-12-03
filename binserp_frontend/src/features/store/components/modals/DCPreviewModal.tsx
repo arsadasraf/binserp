@@ -120,7 +120,13 @@ export default function DCPreviewModal({
     const custGst = dc.customerGST || custObj?.gstin || custObj?.gstNumber || custObj?.gst || "-";
     const custPhone = custObj?.phone || custObj?.contactNumber || custObj?.mobile || "-";
     const custEmail = custObj?.email || "-";
-    const custPoRef = dc.customerPoReference || dc.poNumber || "-";
+    const custPoList: string[] = Array.isArray(dc.customerPoReferences) && dc.customerPoReferences.length > 0
+        ? dc.customerPoReferences.map((s: any) => String(s).trim()).filter(Boolean)
+        : (dc.customerPoReference
+            ? String(dc.customerPoReference).split(",").map((s: string) => s.trim()).filter(Boolean)
+            : []);
+    const custPoRef = custPoList.length > 0 ? custPoList.join(", ") : (dc.poNumber || "-");
+    const hasMultiplePOs = custPoList.length > 1;
 
     // Calculations
     const items = dc.items || [];
@@ -415,6 +421,11 @@ export default function DCPreviewModal({
                                                                         {itemDesc}
                                                                     </div>
                                                                 )}
+                                                                {hasMultiplePOs && item.poNumber && (
+                                                                    <span className="inline-block mt-1 px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 font-mono font-bold text-[10px] border border-indigo-200/80 dark:border-indigo-800">
+                                                                        PO: {item.poNumber}
+                                                                    </span>
+                                                                )}
                                                             </td>
                                                             <td className="px-4 py-3.5 font-mono text-slate-500">{item.hsnCode || "-"}</td>
                                                             <td className="px-4 py-3.5 text-right font-bold text-slate-900 dark:text-white">
@@ -666,6 +677,9 @@ export default function DCPreviewModal({
                                                     <td className="border border-slate-400 p-1.5">
                                                         <div className="font-bold text-slate-900">{itemName}</div>
                                                         {itemDesc && <div className="text-[9.5px] text-slate-600 italic mt-0.5">{itemDesc}</div>}
+                                                        {hasMultiplePOs && item.poNumber && (
+                                                            <div className="text-[9px] font-mono font-bold text-[#3730a3] mt-0.5">[PO: {item.poNumber}]</div>
+                                                        )}
                                                     </td>
                                                     <td className="border border-slate-400 p-1.5 text-center font-mono">{item.hsnCode || "-"}</td>
                                                     <td className="border border-slate-400 p-1.5 text-center font-bold text-[#3730a3]">{qty} {(item.unit || "PCS").toUpperCase()}</td>

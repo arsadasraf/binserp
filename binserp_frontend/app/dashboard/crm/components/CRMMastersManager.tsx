@@ -1,5 +1,6 @@
 "use client";
 
+import { getSessionAuthFlag } from "@/src/lib/session";
 import React, { useState, useEffect } from "react";
 import { 
     Plus, Trash2, Edit2, CheckCircle2, RefreshCw, Layers, Tag, Target, 
@@ -120,7 +121,7 @@ export default function CRMMastersManager() {
         setLoading(true);
         setMsg(null);
         try {
-            const token = localStorage.getItem("token");
+            const token = getSessionAuthFlag();
             const res = await apiGet(`/api/crm/masters/${type}`, token);
             setItems(res.data || []);
         } catch (err: any) {
@@ -237,7 +238,7 @@ export default function CRMMastersManager() {
         setSubmitting(true);
         setMsg(null);
         try {
-            const token = localStorage.getItem("token");
+            const token = getSessionAuthFlag();
             const payload = {
                 ...formData,
                 type: activeMasterType,
@@ -264,7 +265,7 @@ export default function CRMMastersManager() {
         if (!confirm(`Are you sure you want to delete '${name}' from CRM masters?`)) return;
 
         try {
-            const token = localStorage.getItem("token");
+            const token = getSessionAuthFlag();
             await apiDelete(`/api/crm/masters/${activeMasterType}/${id}`, token);
             setMsg({ type: "success", text: `Deleted '${name}' from master` });
             fetchMasters(activeMasterType);

@@ -1,3 +1,4 @@
+import { getSessionAuthFlag } from "@/src/lib/session";
 import jsPDF from "jspdf";
 import QRCode from "qrcode";
 import axios from "axios";
@@ -35,7 +36,7 @@ const loadImageDataUrl = async (src?: string | null): Promise<string | null> => 
 
   // 1. First attempt: Call Express backend image-to-base64 endpoint
   try {
-    const token = typeof window !== "undefined" ? localStorage.getItem("token") : null;
+    const token = typeof window !== "undefined" ? getSessionAuthFlag() : null;
     const headers: Record<string, string> = { "Content-Type": "application/json" };
     if (token) headers["Authorization"] = `Bearer ${token}`;
 

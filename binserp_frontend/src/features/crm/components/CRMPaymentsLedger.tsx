@@ -1,5 +1,6 @@
 "use client";
 
+import { getSessionAuthFlag } from "@/src/lib/session";
 import React, { useState, useEffect } from "react";
 import { 
     Plus, Search, RefreshCw, CreditCard, IndianRupee, 
@@ -95,7 +96,7 @@ export default function CRMPaymentsLedger() {
     const fetchPayments = async () => {
         setLoading(true);
         try {
-            const token = localStorage.getItem("token");
+            const token = getSessionAuthFlag();
             let url = `/api/crm/payments?search=${encodeURIComponent(search)}`;
             if (modeFilter !== "All") url += `&paymentMode=${encodeURIComponent(modeFilter)}`;
 
@@ -113,7 +114,7 @@ export default function CRMPaymentsLedger() {
     const fetchAging = async () => {
         setLoadingAging(true);
         try {
-            const token = localStorage.getItem("token");
+            const token = getSessionAuthFlag();
             const res = await apiGet("/api/crm/payments/aging", token);
             const data = res.data || {};
             setReceivables(data.receivables || []);
@@ -193,7 +194,7 @@ export default function CRMPaymentsLedger() {
         e.preventDefault();
         setSubmitting(true);
         try {
-            const token = localStorage.getItem("token");
+            const token = getSessionAuthFlag();
             if (editingPayment) {
                 await apiPut(`/api/crm/payments/${editingPayment._id}`, formData, token);
             } else {
@@ -212,7 +213,7 @@ export default function CRMPaymentsLedger() {
     const handleDelete = async (id: string, receiptNo: string) => {
         if (!confirm(`Delete payment record ${receiptNo}?`)) return;
         try {
-            const token = localStorage.getItem("token");
+            const token = getSessionAuthFlag();
             await apiDelete(`/api/crm/payments/${id}`, token);
             fetchPayments();
         } catch (err) {

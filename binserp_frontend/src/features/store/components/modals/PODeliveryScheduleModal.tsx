@@ -1,5 +1,6 @@
 "use client";
 
+import { getSessionAuthFlag } from "@/src/lib/session";
 import React, { useState, useEffect, useMemo } from 'react';
 import { 
   X, Calendar, Plus, Trash2, CheckCircle2, AlertTriangle, 
@@ -48,7 +49,7 @@ export default function PODeliveryScheduleModal({
   onSuccess,
   onApplyLocalSchedule
 }: PODeliveryScheduleModalProps) {
-  const token = propToken || (typeof window !== 'undefined' ? localStorage.getItem('token') || '' : '');
+  const token = propToken || (typeof window !== 'undefined' ? getSessionAuthFlag() || '' : '');
   const [loading, setLoading] = useState<boolean>(false);
   const [itemsSchedule, setItemsSchedule] = useState<ItemScheduleState[]>([]);
 

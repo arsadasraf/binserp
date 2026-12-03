@@ -1,5 +1,6 @@
 "use client";
 
+import { getSessionAuthFlag } from "@/src/lib/session";
 import { useState, useEffect } from "react";
 import axios from "axios";
 import { API_BASE_URL } from "@/src/utils/config";
@@ -26,7 +27,7 @@ export default function ManufacturingOrdersOverviewPage() {
 
   const fetchData = async () => {
     try {
-      const token = localStorage.getItem("token");
+      const token = getSessionAuthFlag();
       const headers = { Authorization: `Bearer ${token}` };
 
       const res = await axios.get(`${API_BASE_URL}/api/ppc/ppc-order`, { headers }).catch(() =>

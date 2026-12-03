@@ -1,7 +1,10 @@
 import React, { useState, useMemo, useEffect } from 'react';
-import { Edit2, Trash2, Download, Truck, FileText, Search, User, Calendar, X, Eye, Plus, Clock, Lock, ChevronDown, ChevronUp, RotateCcw, Package, CheckCircle2, TrendingUp, Filter, LayoutGrid, ShieldCheck } from 'lucide-react';
+import Link from 'next/link';
+import { Edit2, Trash2, Download, Truck, FileText, Search, User, Calendar, X, Eye, Plus, Clock, Lock, ChevronDown, ChevronUp, RotateCcw, Package, CheckCircle2, TrendingUp, Filter, LayoutGrid, ShieldCheck, IndianRupee, Tag, Settings } from 'lucide-react';
 import { CompanyInfo } from "@/src/features/store/types/store.types";
 import { download4CopyPDF, downloadFrontendExcel, downloadDCExcelDocument } from '@/src/utils/frontendDocumentHelper';
+import { getCurrencySymbol, normalizeCurrencyCode } from '@/src/utils/currencyHelper';
+import { useExchangeRates } from '@/src/hooks/useExchangeRates';
 import DCPreviewModal from '../modals/DCPreviewModal';
 import EWayBillHelperModal from '../modals/EWayBillHelperModal';
 import SearchableMultiSelect from '../SearchableMultiSelect';
@@ -42,25 +45,76 @@ const getCurrentMonth = () => {
     return `${year}-${month}`;
 };
 
+const formatLocalYMD = (d: Date) =>
+    `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+
+const getLast2MonthsRange = () => {
+    const now = new Date();
+    const start = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+    const end = new Date(now.getFullYear(), now.getMonth() + 1, 0);
+    return { from: formatLocalYMD(start), to: formatLocalYMD(end) };
+};
+
+const getThisMonthRange = () => {
+    const now = new Date();
+    const start = new Date(now.getFullYear(), now.getMonth(), 1);
+    const end = new Date(now.getFullYear(), now.getMonth() + 1, 0);
+    return { from: formatLocalYMD(start), to: formatLocalYMD(end) };
+};
+
+const getLastMonthRange = () => {
+    const now = new Date();
+    const start = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+    const end = new Date(now.getFullYear(), now.getMonth(), 0);
+    return { from: formatLocalYMD(start), to: formatLocalYMD(end) };
+};
+
+type DateFilterPreset = 'last2months' | 'thisMonth' | 'lastMonth' | 'all' | 'specificMonth' | 'specificDay' | 'custom';
+
 export default function DCTable({ data = [], companyInfo, onEdit, onDelete, onCreateDC }: DCTableProps) {
+    const { exchangeRates, convertToINR } = useExchangeRates();
     const currentMonthStr = useMemo(() => getCurrentMonth(), []);
     const [searchTerm, setSearchTerm] = useState("");
+    const [debouncedSearch, setDebouncedSearch] = useState("");
+    const [selectedDcType, setSelectedDcType] = useState<'all' | 'sales' | 'jobwork' | 'service'>('all');
     const [selectedCustomerFilters, setSelectedCustomerFilters] = useState<string[]>([]);
+    const [dateFilterPreset, setDateFilterPreset] = useState<DateFilterPreset>('last2months');
     const [selectedMonth, setSelectedMonth] = useState(getCurrentMonth);
     const [selectedDay, setSelectedDay] = useState("");
+    const [customStartDate, setCustomStartDate] = useState("");
+    const [customEndDate, setCustomEndDate] = useState("");
+    const [page, setPage] = useState(1);
+    const [pageSize, setPageSize] = useState<number>(50);
     const [selectedDCPreview, setSelectedDCPreview] = useState<any | null>(null);
     const [selectedDCEWay, setSelectedDCEWay] = useState<any | null>(null);
     const [showDashboard, setShowDashboard] = useState<boolean>(false);
     const [showFilters, setShowFilters] = useState<boolean>(false);
 
-    // Live 1-second ticking timer for edit/delete countdown
-    const [currentTime, setCurrentTime] = useState(Date.now());
     useEffect(() => {
-        const interval = setInterval(() => setCurrentTime(Date.now()), 1000);
-        return () => clearInterval(interval);
-    }, []);
+        const t = setTimeout(() => setDebouncedSearch(searchTerm), 150);
+        return () => clearTimeout(t);
+    }, [searchTerm]);
 
     const { getPolicyHours } = useTimeLockPolicy();
+    const dcPolicyHours = getPolicyHours('deliveryChallan');
+
+    // Only run the 1-second timer when a finite policy window is active and at least one DC is within it
+    const [currentTime, setCurrentTime] = useState(Date.now());
+    const hasActiveCountdown = useMemo(() => {
+        if (dcPolicyHours <= 0 || dcPolicyHours === -1) return false;
+        const now = Date.now();
+        const limitMs = dcPolicyHours * 3600 * 1000;
+        return (data || []).some((it: any) => {
+            const ts = new Date(it?.createdAt || it?.date || 0).getTime();
+            return !isNaN(ts) && (now - ts) < limitMs;
+        });
+    }, [data, dcPolicyHours]);
+
+    useEffect(() => {
+        if (!hasActiveCountdown) return;
+        const interval = setInterval(() => setCurrentTime(Date.now()), 1000);
+        return () => clearInterval(interval);
+    }, [hasActiveCountdown]);
 
     const getRemainingEditSeconds = (dateStr?: string | Date) => {
         if (!dateStr) return 0;
@@ -105,9 +159,65 @@ export default function DCTable({ data = [], companyInfo, onEdit, onDelete, onCr
         return list;
     }, [data]);
 
+    const resolveDcType = (item: any): 'sales' | 'jobwork' | 'service' => {
+        const raw = String(item?.dcType || '').toLowerCase();
+        if (raw === 'jobwork') return 'jobwork';
+        if (raw === 'service') return 'service';
+        return 'sales';
+    };
+
+    const renderDcTypeBadge = (item: any) => {
+        const t = resolveDcType(item);
+        if (t === 'jobwork') {
+            return (
+                <span className="inline-flex items-center px-2 py-0.5 text-[10.5px] font-bold rounded-md bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300 border border-amber-200 dark:border-amber-800 whitespace-nowrap">
+                    Job Work DC
+                </span>
+            );
+        }
+        if (t === 'service') {
+            return (
+                <span className="inline-flex items-center px-2 py-0.5 text-[10.5px] font-bold rounded-md bg-violet-50 text-violet-700 dark:bg-violet-950/60 dark:text-violet-300 border border-violet-200 dark:border-violet-800 whitespace-nowrap">
+                    Service DC
+                </span>
+            );
+        }
+        return (
+            <span className="inline-flex items-center px-2 py-0.5 text-[10.5px] font-bold rounded-md bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 whitespace-nowrap">
+                Sales DC
+            </span>
+        );
+    };
+
+    const dcTypeCounts = useMemo(() => {
+        let sales = 0, jobwork = 0, service = 0;
+        (data || []).forEach((it: any) => {
+            const t = resolveDcType(it);
+            if (t === 'jobwork') jobwork++;
+            else if (t === 'service') service++;
+            else sales++;
+        });
+        return { all: (data || []).length, sales, jobwork, service };
+    }, [data]);
+
     const filteredData = useMemo(() => {
+        const activeRange =
+            dateFilterPreset === 'last2months'
+                ? getLast2MonthsRange()
+                : dateFilterPreset === 'thisMonth'
+                ? getThisMonthRange()
+                : dateFilterPreset === 'lastMonth'
+                ? getLastMonthRange()
+                : dateFilterPreset === 'custom'
+                ? { from: customStartDate, to: customEndDate }
+                : null;
+
         return (data || []).filter((item: any) => {
             if (!item) return false;
+
+            if (selectedDcType !== 'all' && resolveDcType(item) !== selectedDcType) {
+                return false;
+            }
 
             if (selectedCustomerFilters.length > 0 && !selectedCustomerFilters.includes('all') && !selectedCustomerFilters.includes('All')) {
                 const custId = (typeof item.customer === 'object' ? item.customer?._id : item.customer)?.toString();
@@ -118,27 +228,25 @@ export default function DCTable({ data = [], companyInfo, onEdit, onDelete, onCr
                 }
             }
 
-            const rawDate = item.createdAt || item.date;
-            if (rawDate) {
-                const d = new Date(rawDate);
-                if (!isNaN(d.getTime())) {
-                    if (selectedMonth) {
-                        const itemMonth = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
-                        if (itemMonth !== selectedMonth) {
-                            return false;
-                        }
-                    }
-
-                    if (selectedDay) {
-                        const itemDay = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-                        if (itemDay !== selectedDay) {
-                            return false;
+            if (dateFilterPreset !== 'all') {
+                const rawDate = item.date || item.createdAt;
+                if (rawDate) {
+                    const d = new Date(rawDate);
+                    if (!isNaN(d.getTime())) {
+                        const itemYmd = formatLocalYMD(d);
+                        if (dateFilterPreset === 'specificMonth' && selectedMonth) {
+                            if (itemYmd.slice(0, 7) !== selectedMonth) return false;
+                        } else if (dateFilterPreset === 'specificDay' && selectedDay) {
+                            if (itemYmd !== selectedDay) return false;
+                        } else if (activeRange) {
+                            if (activeRange.from && itemYmd < activeRange.from) return false;
+                            if (activeRange.to && itemYmd > activeRange.to) return false;
                         }
                     }
                 }
             }
 
-            if (searchTerm.trim()) {
+            if (debouncedSearch.trim()) {
                 const topLevelMatch = matchesAnyField(
                     item,
                     [
@@ -147,11 +255,12 @@ export default function DCTable({ data = [], companyInfo, onEdit, onDelete, onCr
                         (d: any) => d.customer?.name,
                         (d: any) => d.customer?.companyName,
                         'customerPoReference',
+                        (d: any) => Array.isArray(d.customerPoReferences) ? d.customerPoReferences.join(' ') : '',
                         'vehicleNumber',
                     ],
-                    searchTerm
+                    debouncedSearch
                 );
-                const matchItems = Array.isArray(item.items) && item.items.some((it: any) =>
+                const matchItems = !topLevelMatch && Array.isArray(item.items) && item.items.some((it: any) =>
                     matchesAnyField(
                         it,
                         [
@@ -160,6 +269,7 @@ export default function DCTable({ data = [], companyInfo, onEdit, onDelete, onCr
                             'name',
                             'description',
                             'descriptions',
+                            'poNumber',
                             (x: any) => x.fgItem?.name,
                             (x: any) => x.fgItem?.description,
                             (x: any) => x.rawMaterial?.name,
@@ -170,7 +280,7 @@ export default function DCTable({ data = [], companyInfo, onEdit, onDelete, onCr
                             (x: any) => x.consumableItem?.descriptions,
                             'hsnCode',
                         ],
-                        searchTerm
+                        debouncedSearch
                     )
                 );
                 if (!topLevelMatch && !matchItems) {
@@ -179,34 +289,60 @@ export default function DCTable({ data = [], companyInfo, onEdit, onDelete, onCr
             }
             return true;
         });
-    }, [data, selectedCustomerFilters, selectedMonth, selectedDay, searchTerm]);
+    }, [data, selectedDcType, selectedCustomerFilters, dateFilterPreset, selectedMonth, selectedDay, customStartDate, customEndDate, debouncedSearch]);
+
+    useEffect(() => {
+        setPage(1);
+    }, [selectedDcType, selectedCustomerFilters, dateFilterPreset, selectedMonth, selectedDay, customStartDate, customEndDate, debouncedSearch, pageSize]);
+
+    const totalPages = useMemo(() => {
+        if (pageSize <= 0) return 1;
+        return Math.max(1, Math.ceil(filteredData.length / pageSize));
+    }, [filteredData.length, pageSize]);
+
+    const paginatedData = useMemo(() => {
+        if (pageSize <= 0) return filteredData;
+        const startIdx = (page - 1) * pageSize;
+        return filteredData.slice(startIdx, startIdx + pageSize);
+    }, [filteredData, page, pageSize]);
 
     const activeFilterCount = useMemo(() => {
         let count = 0;
+        if (selectedDcType !== 'all') count++;
         if (selectedCustomerFilters.length > 0 && !selectedCustomerFilters.includes('all') && !selectedCustomerFilters.includes('All')) count++;
-        if (selectedMonth !== currentMonthStr) count++;
-        if (selectedDay !== '') count++;
-        if (searchTerm.trim() !== '') count++;
+        if (dateFilterPreset !== 'last2months') count++;
+        if (debouncedSearch.trim() !== '') count++;
         return count;
-    }, [selectedCustomerFilters, selectedMonth, currentMonthStr, selectedDay, searchTerm]);
+    }, [selectedDcType, selectedCustomerFilters, dateFilterPreset, debouncedSearch]);
 
     const hasActiveFilters = activeFilterCount > 0;
 
     const resetFilters = () => {
+        setSelectedDcType('all');
         setSelectedCustomerFilters([]);
+        setDateFilterPreset('last2months');
         setSelectedMonth(currentMonthStr);
         setSelectedDay('');
+        setCustomStartDate('');
+        setCustomEndDate('');
         setSearchTerm('');
+        setDebouncedSearch('');
+        setPage(1);
     };
 
-    // Dynamic Delivery Challan KPIs calculated on filtered dataset
+    // Strictly Lazy Executive Delivery Challan KPIs (zero computation while Dashboard is closed)
     const dcKPIs = useMemo(() => {
+        if (!showDashboard) return null;
         const totalDCCount = (filteredData || []).length;
         let totalQty = 0;
+        let totalValueInr = 0;
         let currentMonthDCCount = 0;
         let currentMonthQty = 0;
+        let currentMonthValueInr = 0;
         let within24hCount = 0;
         const customerSet = new Set<string>();
+        const currencyTotals: Record<string, number> = {};
+        const currencyInrTotals: Record<string, number> = {};
 
         const now = Date.now();
         (filteredData || []).forEach((dc: any) => {
@@ -218,11 +354,18 @@ export default function DCTable({ data = [], companyInfo, onEdit, onDelete, onCr
             }
             totalQty += dcQty;
 
+            const amt = Number(dc.totalAmount ?? dc.subtotal ?? 0);
+            const curr = normalizeCurrencyCode(dc.currency || 'INR');
+            const inrVal = convertToINR(amt, curr).inrAmount;
+            totalValueInr += inrVal;
+            currencyTotals[curr] = (currencyTotals[curr] || 0) + amt;
+            currencyInrTotals[curr] = (currencyInrTotals[curr] || 0) + inrVal;
+
             const custId = typeof dc.customer === 'object' ? dc.customer?._id : dc.customer;
             const custName = dc.customerName || dc.customer?.name || dc.customer?.companyName || '';
             if (custId || custName) customerSet.add(custId || custName);
 
-            const rawDate = dc.createdAt || dc.date;
+            const rawDate = dc.date || dc.createdAt;
             if (rawDate) {
                 const d = new Date(rawDate);
                 if (!isNaN(d.getTime())) {
@@ -230,12 +373,14 @@ export default function DCTable({ data = [], companyInfo, onEdit, onDelete, onCr
                     if (itemMonth === currentMonthStr) {
                         currentMonthDCCount += 1;
                         currentMonthQty += dcQty;
+                        currentMonthValueInr += inrVal;
                     }
+                    const createdTs = new Date(dc.createdAt || dc.date).getTime();
                     const policyHours = getPolicyHours('deliveryChallan');
                     if (policyHours === -1) {
                         within24hCount += 1;
-                    } else if (policyHours > 0) {
-                        const elapsedSecs = Math.floor((now - d.getTime()) / 1000);
+                    } else if (policyHours > 0 && !isNaN(createdTs)) {
+                        const elapsedSecs = Math.floor((now - createdTs) / 1000);
                         if (elapsedSecs < policyHours * 3600) {
                             within24hCount += 1;
                         }
@@ -244,27 +389,36 @@ export default function DCTable({ data = [], companyInfo, onEdit, onDelete, onCr
             }
         });
 
+        const fmtInr = (val: number) => `₹${val.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
         return {
             totalDCCount,
             totalQty,
+            totalValueInr,
+            formattedTotalValueInr: fmtInr(totalValueInr),
             currentMonthDCCount,
             currentMonthQty,
+            currentMonthValueInr,
+            formattedCurrentMonthValueInr: fmtInr(currentMonthValueInr),
             within24hCount,
-            customerCount: customerSet.size
+            customerCount: customerSet.size,
+            currencyTotals,
+            currencyInrTotals,
+            hasForeign: Object.keys(currencyTotals).some(c => c !== 'INR' && currencyTotals[c] > 0)
         };
-    }, [filteredData, currentMonthStr]);
+    }, [showDashboard, filteredData, currentMonthStr, convertToINR]);
 
     return (
         <div className="w-full space-y-4 animate-in fade-in duration-300">
-            {/* Executive KPI Overview (Shown only on demand) */}
-            {showDashboard && (
+            {/* Executive KPI Overview (Lazy-computed only when opened) */}
+            {showDashboard && dcKPIs && (
                 <div className="space-y-3">
                     {/* Top Dashboard Header with Title and Accessible Hide / Collapse Button */}
                     <div className="flex items-center justify-between pb-1 px-1">
                         <div className="flex items-center gap-2">
                             <span className="text-xs font-black uppercase tracking-wider text-slate-700 dark:text-slate-300">Executive Delivery Challan Dashboard</span>
                             {hasActiveFilters && (
-                                <span className="px-2 py-0.5 text-[10px] font-bold rounded-full bg-blue-100 text-blue-700 dark:bg-blue-900/60 dark:text-blue-300">
+                                <span className="px-2 py-0.5 text-[10px] font-bold rounded-full bg-emerald-100 text-emerald-700 dark:bg-emerald-900/60 dark:text-emerald-300">
                                     Filtered ({filteredData.length} of {data.length})
                                 </span>
                             )}
@@ -281,92 +435,135 @@ export default function DCTable({ data = [], companyInfo, onEdit, onDelete, onCr
                     </div>
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
-                        {/* Card 1: Total Dispatches */}
-                        <div className="bg-gradient-to-br from-blue-50/90 via-white to-slate-50 dark:from-blue-950/30 dark:via-slate-900 dark:to-slate-900 p-4 rounded-2xl border border-blue-100 dark:border-blue-900/40 shadow-xs relative overflow-hidden">
-                            <div className="flex items-center justify-between text-blue-600 dark:text-blue-400 mb-2">
-                                <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">Total Delivery Challans</span>
-                                <div className="w-8 h-8 rounded-xl bg-blue-100 dark:bg-blue-900/50 flex items-center justify-center">
-                                    <Truck size={16} />
+                        {/* Card 1: Total Dispatched Value (INR) */}
+                        <div className="bg-gradient-to-br from-emerald-50/90 via-white to-slate-50 dark:from-emerald-950/30 dark:via-slate-900 dark:to-slate-900 p-4 rounded-2xl border border-emerald-100 dark:border-emerald-900/40 shadow-xs relative overflow-hidden">
+                            <div className="flex items-center justify-between text-emerald-600 dark:text-emerald-400 mb-1.5">
+                                <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">Total Dispatched Value</span>
+                                <div className="w-8 h-8 rounded-xl bg-emerald-100 dark:bg-emerald-900/50 flex items-center justify-center shrink-0">
+                                    <IndianRupee size={16} />
                                 </div>
                             </div>
                             <div className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white font-mono tracking-tight truncate">
-                                {dcKPIs.totalDCCount} Challans
+                                {dcKPIs.formattedTotalValueInr}
                             </div>
-                            <div className="mt-1 flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
-                                <span>Total Shipped Items</span>
-                                <span className="font-bold text-blue-600 dark:text-blue-400">{dcKPIs.totalQty.toLocaleString('en-IN')} Units</span>
+                            <div className="mt-2 pt-2 border-t border-emerald-100/80 dark:border-emerald-900/40 flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
+                                <span>Qty: <strong className="text-slate-800 dark:text-slate-200 font-mono">{dcKPIs.totalQty.toLocaleString('en-IN')}</strong></span>
+                                <span className="font-bold text-emerald-600 dark:text-emerald-400">{dcKPIs.totalDCCount} Challans</span>
                             </div>
                         </div>
 
                         {/* Card 2: Current Month Dispatches */}
                         <div className="bg-gradient-to-br from-purple-50/90 via-white to-slate-50 dark:from-purple-950/30 dark:via-slate-900 dark:to-slate-900 p-4 rounded-2xl border border-purple-100 dark:border-purple-900/40 shadow-xs relative overflow-hidden">
-                            <div className="flex items-center justify-between text-purple-600 dark:text-purple-400 mb-2">
-                                <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">This Month's Shipments</span>
-                                <div className="w-8 h-8 rounded-xl bg-purple-100 dark:bg-purple-900/50 flex items-center justify-center">
+                            <div className="flex items-center justify-between text-purple-600 dark:text-purple-400 mb-1.5">
+                                <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">This Month Dispatched</span>
+                                <div className="w-8 h-8 rounded-xl bg-purple-100 dark:bg-purple-900/50 flex items-center justify-center shrink-0">
                                     <Calendar size={16} />
                                 </div>
                             </div>
                             <div className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white font-mono tracking-tight truncate">
-                                {dcKPIs.currentMonthDCCount} Challans
+                                {dcKPIs.formattedCurrentMonthValueInr}
                             </div>
-                            <div className="mt-1 flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
-                                <span>Month Volume</span>
-                                <span className="font-bold text-purple-600 dark:text-purple-400">{dcKPIs.currentMonthQty.toLocaleString('en-IN')} Units</span>
+                            <div className="mt-2 pt-2 border-t border-purple-100/80 dark:border-purple-900/40 flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
+                                <span>Qty: <strong className="text-slate-800 dark:text-slate-200 font-mono">{dcKPIs.currentMonthQty.toLocaleString('en-IN')}</strong></span>
+                                <span className="font-bold text-purple-600 dark:text-purple-400">{dcKPIs.currentMonthDCCount} Challans</span>
                             </div>
                         </div>
 
                         {/* Card 3: Active Action Window */}
                         <div className="bg-gradient-to-br from-amber-50/90 via-white to-slate-50 dark:from-amber-950/30 dark:via-slate-900 dark:to-slate-900 p-4 rounded-2xl border border-amber-100 dark:border-amber-900/40 shadow-xs relative overflow-hidden">
-                            <div className="flex items-center justify-between text-amber-600 dark:text-amber-400 mb-2">
+                            <div className="flex items-center justify-between text-amber-600 dark:text-amber-400 mb-1.5">
                                 <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">24-Hour Active Window</span>
-                                <div className="w-8 h-8 rounded-xl bg-amber-100 dark:bg-amber-900/50 flex items-center justify-center">
+                                <div className="w-8 h-8 rounded-xl bg-amber-100 dark:bg-amber-900/50 flex items-center justify-center shrink-0">
                                     <Clock size={16} />
                                 </div>
                             </div>
                             <div className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white font-mono tracking-tight truncate">
                                 {dcKPIs.within24hCount} Challans
                             </div>
-                            <div className="mt-1 flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
+                            <div className="mt-2 pt-2 border-t border-amber-100/80 dark:border-amber-900/40 flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
                                 <span>Editable / Reversible</span>
                                 <span className="font-bold text-amber-600 dark:text-amber-400">&lt; 24h Old</span>
                             </div>
                         </div>
 
-                        {/* Card 4: Customers Served */}
-                        <div className="bg-gradient-to-br from-emerald-50/90 via-white to-slate-50 dark:from-emerald-950/30 dark:via-slate-900 dark:to-slate-900 p-4 rounded-2xl border border-emerald-100 dark:border-emerald-900/40 shadow-xs relative overflow-hidden">
-                            <div className="flex items-center justify-between text-emerald-600 dark:text-emerald-400 mb-2">
-                                <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">Customers Served</span>
-                                <div className="w-8 h-8 rounded-xl bg-emerald-100 dark:bg-emerald-900/50 flex items-center justify-center">
+                        {/* Card 4: Active Clients */}
+                        <div className="bg-gradient-to-br from-blue-50/90 via-white to-slate-50 dark:from-blue-950/30 dark:via-slate-900 dark:to-slate-900 p-4 rounded-2xl border border-blue-100 dark:border-blue-900/40 shadow-xs relative overflow-hidden">
+                            <div className="flex items-center justify-between text-blue-600 dark:text-blue-400 mb-1.5">
+                                <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">Active Clients</span>
+                                <div className="w-8 h-8 rounded-xl bg-blue-100 dark:bg-blue-900/50 flex items-center justify-center shrink-0">
                                     <User size={16} />
                                 </div>
                             </div>
                             <div className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white font-mono tracking-tight truncate">
-                                {dcKPIs.customerCount} Clients
+                                {dcKPIs.customerCount} Accounts
                             </div>
-                            <div className="mt-1 flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
+                            <div className="mt-2 pt-2 border-t border-blue-100/80 dark:border-blue-900/40 flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
                                 <span>Dispatch Destinations</span>
-                                <span className="font-bold text-emerald-600 dark:text-emerald-400">Active Accounts</span>
+                                <span className="font-bold text-blue-600 dark:text-blue-400">Verified</span>
                             </div>
                         </div>
                     </div>
+
+                    {/* Benchmark Exchange Rates & Store Prefix Setting Link */}
+                    <div className="bg-slate-50 dark:bg-slate-900/60 px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-800 text-xs flex flex-wrap items-center justify-between gap-2 text-slate-500 dark:text-slate-400">
+                        <div className="flex items-center gap-2 flex-wrap">
+                            <span className="font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1">
+                                <Tag size={12} className="text-indigo-500" />
+                                <span>Store Prefix Conversion Active:</span>
+                            </span>
+                            <span className="font-mono text-[11px]">
+                                USD: ₹{exchangeRates.USD?.toFixed(2) || '84.50'} | EUR: ₹{exchangeRates.EUR?.toFixed(2) || '92.00'} | GBP: ₹{exchangeRates.GBP?.toFixed(2) || '108.00'}
+                            </span>
+                        </div>
+                        <Link
+                            href="/dashboard/store/masters/prefix-settings"
+                            className="inline-flex items-center gap-1 text-[10px] font-bold text-indigo-600 hover:text-indigo-700 dark:text-indigo-400 hover:underline shrink-0"
+                        >
+                            <Settings size={11} />
+                            <span>Manage Exchange Rates</span>
+                        </Link>
+                    </div>
+
+                    {/* Foreign Currency Breakdown Chips */}
+                    {dcKPIs.hasForeign && (
+                        <div className="flex flex-wrap items-center gap-1.5 text-xs bg-white dark:bg-slate-900 p-2.5 rounded-xl border border-slate-200 dark:border-slate-800">
+                            <span className="text-[11px] font-extrabold text-slate-500 dark:text-slate-400 uppercase tracking-wider mr-1">Foreign Breakdown:</span>
+                            {Object.keys(dcKPIs.currencyTotals).map(curr => {
+                                const amt = dcKPIs.currencyTotals[curr];
+                                if (amt <= 0) return null;
+                                const sym = getCurrencySymbol(curr);
+                                const isForeign = curr !== 'INR';
+                                return (
+                                    <div key={curr} className="px-2 py-0.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-[11px] font-medium flex items-center gap-1">
+                                        <span className="font-bold text-slate-700 dark:text-slate-200">{sym}{amt.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} {curr}</span>
+                                        {isForeign && (
+                                            <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-semibold font-mono">
+                                                (≈ ₹{(dcKPIs.currencyInrTotals[curr] || 0).toLocaleString('en-IN', { maximumFractionDigits: 0 })})
+                                            </span>
+                                        )}
+                                    </div>
+                                );
+                            })}
+                        </div>
+                    )}
                 </div>
             )}
 
-            {/* Top Control & Filter Bar */}
-            <div className="bg-white dark:bg-slate-900 p-2.5 sm:p-3 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-2.5">
+            {/* Top Control & Filter Bar — Compact Single-Line Desktop Layout */}
+            <div className="bg-white dark:bg-slate-900 p-2.5 sm:p-3 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-2">
                 {/* Main Control Row - Fits in a SINGLE line on Desktop (`lg:flex`) */}
-                <div className="flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-2 sm:gap-2.5">
+                <div className="flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-2">
                     {/* Left & Center: Search + Desktop Inline Filters */}
                     <div className="flex items-center gap-2 flex-1 min-w-0">
-                        {/* Search Input: Compact on desktop so filters fit in the same line */}
-                        <div className="relative flex-1 lg:flex-initial lg:w-48 xl:w-56 shrink-0">
+                        {/* Search Input */}
+                        <div className="relative flex-1 lg:flex-initial lg:w-44 xl:w-52 shrink-0">
                             <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={14} />
                             <input
                                 type="text"
-                                placeholder="Search DC No, Customer, PO Ref..."
+                                placeholder="Search DC, Customer, PO..."
                                 value={searchTerm}
                                 onChange={(e) => setSearchTerm(e.target.value)}
-                                className="w-full pl-8 pr-7 py-1.5 bg-slate-50/50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 rounded-xl text-xs dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500/20"
+                                className="w-full pl-8 pr-7 py-1.5 bg-slate-50/50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 rounded-xl text-xs dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
                             />
                             {searchTerm && (
                                 <button
@@ -381,7 +578,20 @@ export default function DCTable({ data = [], companyInfo, onEdit, onDelete, onCr
                         </div>
 
                         {/* Inline Filters on Desktop (`lg:flex`) */}
-                        <div className="hidden lg:flex items-center gap-2 flex-wrap min-w-0">
+                        <div className="hidden lg:flex items-center gap-2 min-w-0 flex-wrap">
+                            {/* DC Type Dropdown (Default: All) */}
+                            <select
+                                value={selectedDcType}
+                                onChange={(e) => setSelectedDcType(e.target.value as 'all' | 'sales' | 'jobwork' | 'service')}
+                                className="px-2.5 py-1.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-bold text-slate-700 dark:text-slate-200 outline-none focus:ring-2 focus:ring-indigo-500/20 cursor-pointer shrink-0"
+                                title="Filter by DC Type"
+                            >
+                                <option value="all">All DCs ({dcTypeCounts.all})</option>
+                                <option value="sales">Sales DC ({dcTypeCounts.sales})</option>
+                                <option value="jobwork">Job Work DC ({dcTypeCounts.jobwork})</option>
+                                <option value="service">Service DC ({dcTypeCounts.service})</option>
+                            </select>
+
                             {/* Customer Filter */}
                             <SearchableMultiSelect
                                 options={customerOptions}
@@ -389,52 +599,65 @@ export default function DCTable({ data = [], companyInfo, onEdit, onDelete, onCr
                                 onChange={setSelectedCustomerFilters}
                                 placeholder="All Customers"
                                 searchPlaceholder="Search customer..."
-                                className="w-40 xl:w-52"
+                                className="w-36 xl:w-44"
                             />
 
-                            {/* Month Filter */}
-                            <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-800 px-2 py-1 rounded-xl border border-slate-200 dark:border-slate-700 text-xs">
-                                <Calendar size={13} className="text-purple-500 shrink-0" />
-                                <span className="text-slate-500 font-bold hidden xl:inline">Month:</span>
+                            {/* Unified Date Filter Dropdown (Default: Last 2 Months) */}
+                            <div className="flex items-center gap-1.5 bg-slate-50 dark:bg-slate-800 px-2 py-1 rounded-xl border border-slate-200 dark:border-slate-700 text-xs shrink-0">
+                                <Calendar size={13} className="text-indigo-500 shrink-0" />
+                                <select
+                                    value={dateFilterPreset}
+                                    onChange={(e) => setDateFilterPreset(e.target.value as DateFilterPreset)}
+                                    className="bg-transparent text-xs font-bold text-slate-700 dark:text-slate-200 outline-none cursor-pointer pr-1"
+                                    title="Filter by Date Period"
+                                >
+                                    <option value="last2months" className="dark:bg-slate-900">Last 2 Months</option>
+                                    <option value="thisMonth" className="dark:bg-slate-900">This Month</option>
+                                    <option value="lastMonth" className="dark:bg-slate-900">Last Month</option>
+                                    <option value="all" className="dark:bg-slate-900">All Time</option>
+                                    <option value="specificMonth" className="dark:bg-slate-900">Specific Month...</option>
+                                    <option value="specificDay" className="dark:bg-slate-900">Specific Day...</option>
+                                    <option value="custom" className="dark:bg-slate-900">Custom Range...</option>
+                                </select>
+                            </div>
+
+                            {dateFilterPreset === 'specificMonth' && (
                                 <input
                                     type="month"
                                     value={selectedMonth}
                                     onChange={(e) => setSelectedMonth(e.target.value)}
-                                    className="bg-white dark:bg-slate-900 px-1.5 py-0.5 rounded border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 outline-none focus:ring-1 focus:ring-blue-500 cursor-pointer text-center"
+                                    className="bg-white dark:bg-slate-900 px-2 py-1 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 outline-none focus:ring-1 focus:ring-indigo-500 cursor-pointer"
                                 />
-                                {selectedMonth && (
-                                    <button
-                                        type="button"
-                                        onClick={() => setSelectedMonth("")}
-                                        className="p-0.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
-                                        title="Clear Month"
-                                    >
-                                        <X size={12} />
-                                    </button>
-                                )}
-                            </div>
+                            )}
 
-                            {/* Day Filter */}
-                            <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-800 px-2 py-1 rounded-xl border border-slate-200 dark:border-slate-700 text-xs">
-                                <Calendar size={13} className="text-emerald-500 shrink-0" />
-                                <span className="text-slate-500 font-bold hidden xl:inline">Day:</span>
+                            {dateFilterPreset === 'specificDay' && (
                                 <input
                                     type="date"
                                     value={selectedDay}
                                     onChange={(e) => setSelectedDay(e.target.value)}
-                                    className="bg-white dark:bg-slate-900 px-1.5 py-0.5 rounded border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 outline-none focus:ring-1 focus:ring-blue-500 cursor-pointer"
+                                    className="bg-white dark:bg-slate-900 px-2 py-1 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 outline-none focus:ring-1 focus:ring-indigo-500 cursor-pointer"
                                 />
-                                {selectedDay && (
-                                    <button
-                                        type="button"
-                                        onClick={() => setSelectedDay("")}
-                                        className="p-0.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
-                                        title="Clear Day"
-                                    >
-                                        <X size={12} />
-                                    </button>
-                                )}
-                            </div>
+                            )}
+
+                            {dateFilterPreset === 'custom' && (
+                                <div className="flex items-center gap-1">
+                                    <input
+                                        type="date"
+                                        value={customStartDate}
+                                        onChange={(e) => setCustomStartDate(e.target.value)}
+                                        className="bg-white dark:bg-slate-900 px-2 py-1 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 outline-none focus:ring-1 focus:ring-indigo-500 cursor-pointer"
+                                        title="From Date"
+                                    />
+                                    <span className="text-[11px] font-bold text-slate-400">to</span>
+                                    <input
+                                        type="date"
+                                        value={customEndDate}
+                                        onChange={(e) => setCustomEndDate(e.target.value)}
+                                        className="bg-white dark:bg-slate-900 px-2 py-1 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 outline-none focus:ring-1 focus:ring-indigo-500 cursor-pointer"
+                                        title="To Date"
+                                    />
+                                </div>
+                            )}
 
                             {/* Reset Filters */}
                             {hasActiveFilters && (
@@ -517,6 +740,21 @@ export default function DCTable({ data = [], companyInfo, onEdit, onDelete, onCr
                         </div>
 
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            {/* DC Type Dropdown */}
+                            <div className="flex flex-col gap-1">
+                                <label className="text-[11px] font-bold text-slate-500">DC Type</label>
+                                <select
+                                    value={selectedDcType}
+                                    onChange={(e) => setSelectedDcType(e.target.value as 'all' | 'sales' | 'jobwork' | 'service')}
+                                    className="w-full px-2.5 py-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-bold text-slate-700 dark:text-slate-200 outline-none"
+                                >
+                                    <option value="all">All DCs ({dcTypeCounts.all})</option>
+                                    <option value="sales">Sales DC ({dcTypeCounts.sales})</option>
+                                    <option value="jobwork">Job Work DC ({dcTypeCounts.jobwork})</option>
+                                    <option value="service">Service DC ({dcTypeCounts.service})</option>
+                                </select>
+                            </div>
+
                             {/* Customer Filter */}
                             <div className="flex flex-col gap-1">
                                 <label className="text-[11px] font-bold text-slate-500">Customer</label>
@@ -530,48 +768,55 @@ export default function DCTable({ data = [], companyInfo, onEdit, onDelete, onCr
                                 />
                             </div>
 
-                            {/* Month Filter */}
-                            <div className="flex flex-col gap-1">
-                                <label className="text-[11px] font-bold text-slate-500">Month</label>
-                                <div className="flex items-center gap-1.5 bg-slate-100 dark:bg-slate-800 px-2 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700">
-                                    <Calendar size={13} className="text-purple-500 shrink-0" />
-                                    <input
-                                        type="month"
-                                        value={selectedMonth}
-                                        onChange={(e) => setSelectedMonth(e.target.value)}
-                                        className="flex-1 bg-white dark:bg-slate-900 px-2 py-0.5 rounded border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 outline-none text-center"
-                                    />
-                                    {selectedMonth && (
-                                        <button
-                                            type="button"
-                                            onClick={() => setSelectedMonth("")}
-                                            className="p-0.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
-                                        >
-                                            <X size={12} />
-                                        </button>
-                                    )}
-                                </div>
-                            </div>
-
-                            {/* Day Filter */}
+                            {/* Unified Date Period Filter */}
                             <div className="flex flex-col gap-1 sm:col-span-2">
-                                <label className="text-[11px] font-bold text-slate-500">Day (Exact Date)</label>
-                                <div className="flex items-center gap-1.5 bg-slate-100 dark:bg-slate-800 px-2 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700">
-                                    <Calendar size={13} className="text-emerald-500 shrink-0" />
-                                    <input
-                                        type="date"
-                                        value={selectedDay}
-                                        onChange={(e) => setSelectedDay(e.target.value)}
-                                        className="flex-1 bg-white dark:bg-slate-900 px-2 py-0.5 rounded border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 outline-none"
-                                    />
-                                    {selectedDay && (
-                                        <button
-                                            type="button"
-                                            onClick={() => setSelectedDay("")}
-                                            className="p-0.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
-                                        >
-                                            <X size={12} />
-                                        </button>
+                                <label className="text-[11px] font-bold text-slate-500">Date Period</label>
+                                <div className="flex flex-wrap items-center gap-2">
+                                    <select
+                                        value={dateFilterPreset}
+                                        onChange={(e) => setDateFilterPreset(e.target.value as DateFilterPreset)}
+                                        className="flex-1 min-w-[140px] px-2.5 py-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-bold text-slate-700 dark:text-slate-200 outline-none"
+                                    >
+                                        <option value="last2months">Last 2 Months</option>
+                                        <option value="thisMonth">This Month</option>
+                                        <option value="lastMonth">Last Month</option>
+                                        <option value="all">All Time</option>
+                                        <option value="specificMonth">Specific Month...</option>
+                                        <option value="specificDay">Specific Day...</option>
+                                        <option value="custom">Custom Range...</option>
+                                    </select>
+                                    {dateFilterPreset === 'specificMonth' && (
+                                        <input
+                                            type="month"
+                                            value={selectedMonth}
+                                            onChange={(e) => setSelectedMonth(e.target.value)}
+                                            className="px-2 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-700 dark:text-slate-200"
+                                        />
+                                    )}
+                                    {dateFilterPreset === 'specificDay' && (
+                                        <input
+                                            type="date"
+                                            value={selectedDay}
+                                            onChange={(e) => setSelectedDay(e.target.value)}
+                                            className="px-2 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-700 dark:text-slate-200"
+                                        />
+                                    )}
+                                    {dateFilterPreset === 'custom' && (
+                                        <div className="flex items-center gap-1.5 w-full">
+                                            <input
+                                                type="date"
+                                                value={customStartDate}
+                                                onChange={(e) => setCustomStartDate(e.target.value)}
+                                                className="flex-1 px-2 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-700 dark:text-slate-200"
+                                            />
+                                            <span className="text-[11px] font-bold text-slate-400">to</span>
+                                            <input
+                                                type="date"
+                                                value={customEndDate}
+                                                onChange={(e) => setCustomEndDate(e.target.value)}
+                                                className="flex-1 px-2 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-700 dark:text-slate-200"
+                                            />
+                                        </div>
                                     )}
                                 </div>
                             </div>
@@ -622,6 +867,7 @@ export default function DCTable({ data = [], companyInfo, onEdit, onDelete, onCr
                             <thead className="sticky top-0 z-10 bg-blue-50/90 dark:bg-slate-800 border-b border-blue-100 dark:border-slate-700 shadow-2xs">
                                 <tr>
                                     <th className="px-6 py-3.5 text-left font-semibold text-blue-900 dark:text-blue-200 text-xs tracking-wider uppercase">DC Number</th>
+                                    <th className="px-4 py-3.5 text-center font-semibold text-blue-900 dark:text-blue-200 text-xs tracking-wider uppercase">DC Type</th>
                                     <th className="px-6 py-3.5 text-left font-semibold text-blue-900 dark:text-blue-200 text-xs tracking-wider uppercase">PO Reference</th>
                                     <th className="px-6 py-3.5 text-left font-semibold text-blue-900 dark:text-blue-200 text-xs tracking-wider uppercase">Customer Name</th>
                                     <th className="px-6 py-3.5 text-left font-semibold text-blue-900 dark:text-blue-200 text-xs tracking-wider uppercase">Items</th>
@@ -631,12 +877,35 @@ export default function DCTable({ data = [], companyInfo, onEdit, onDelete, onCr
                                 </tr>
                             </thead>
                             <tbody className="divide-y divide-gray-200 dark:divide-slate-800 bg-white dark:bg-slate-900">
-                                {filteredData.map((item) => (
+                                {paginatedData.map((item) => (
                                     <tr key={item._id} className="hover:bg-blue-50/50 dark:hover:bg-slate-800/40 transition-colors">
                                         <td className="px-6 py-4 font-mono text-sm font-semibold text-blue-600 dark:text-blue-400 hover:underline cursor-pointer" onClick={() => setSelectedDCPreview(item)} title="Click to view full preview & PDF copy options">
                                             {item.dcNumber}
                                         </td>
-                                        <td className="px-6 py-4 text-sm text-slate-500 font-mono">{item.customerPoReference || "-"}</td>
+                                        <td className="px-4 py-4 text-center">
+                                            {renderDcTypeBadge(item)}
+                                        </td>
+                                        <td className="px-6 py-4 text-sm text-slate-500 font-mono">
+                                            {(() => {
+                                                const poList: string[] = Array.isArray(item.customerPoReferences) && item.customerPoReferences.length > 0
+                                                    ? item.customerPoReferences
+                                                    : (item.customerPoReference
+                                                        ? String(item.customerPoReference).split(",").map((s: string) => s.trim()).filter(Boolean)
+                                                        : []);
+                                                if (poList.length > 1) {
+                                                    return (
+                                                        <div className="flex flex-wrap gap-1 max-w-[200px]">
+                                                            {poList.map((poNum, pIdx) => (
+                                                                <span key={`${poNum}_${pIdx}`} className="inline-block px-1.5 py-0.5 text-[10.5px] font-bold rounded bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300 border border-indigo-200/80 dark:border-indigo-800 font-mono">
+                                                                    {poNum}
+                                                                </span>
+                                                            ))}
+                                                        </div>
+                                                    );
+                                                }
+                                                return poList[0] || "-";
+                                            })()}
+                                        </td>
                                         <td className="px-6 py-4 text-sm font-medium text-slate-800 dark:text-slate-200">{item.customerName || "-"}</td>
                                         <td className="px-6 py-4 text-sm text-slate-600 dark:text-slate-300">
                                             <div className="max-w-[240px]">
@@ -751,18 +1020,21 @@ export default function DCTable({ data = [], companyInfo, onEdit, onDelete, onCr
 
                     {/* Mobile Card View - Scrollable */}
                     <div className="md:hidden flex flex-col gap-3 p-2 pb-28 sm:pb-20 max-h-[calc(100vh-270px)] overflow-y-auto">
-                        {filteredData.map((item) => (
+                        {paginatedData.map((item) => (
                             <div key={item._id} className="bg-white dark:bg-slate-900 p-4 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-800 flex flex-col gap-3">
                                 <div className="flex justify-between items-start border-b border-slate-100 dark:border-slate-800 pb-2">
                                     <div>
                                         <span onClick={() => setSelectedDCPreview(item)} className="text-xs font-mono text-blue-600 dark:text-blue-400 font-bold block mb-0.5 cursor-pointer hover:underline">DC #{item.dcNumber}</span>
                                         <h4 className="font-bold text-slate-900 dark:text-white">{item.customerName || "Customer"}</h4>
                                     </div>
-                                    {item.customerPoReference && (
-                                        <span className="px-2 py-0.5 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 rounded text-[10px] font-mono font-semibold">
-                                            PO: {item.customerPoReference}
-                                        </span>
-                                    )}
+                                    <div className="flex flex-col items-end gap-1">
+                                        {renderDcTypeBadge(item)}
+                                        {item.customerPoReference && (
+                                            <span className="px-2 py-0.5 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 rounded text-[10px] font-mono font-semibold">
+                                                PO: {item.customerPoReference}
+                                            </span>
+                                        )}
+                                    </div>
                                 </div>
 
                                 <div className="text-xs space-y-1.5 text-slate-600 dark:text-slate-300">
@@ -835,6 +1107,55 @@ export default function DCTable({ data = [], companyInfo, onEdit, onDelete, onCr
                             </div>
                         ))}
                     </div>
+
+                    {/* Compact Pagination Footer */}
+                    {filteredData.length > 0 && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 bg-white dark:bg-slate-900 px-3.5 py-2 rounded-2xl border border-slate-200 dark:border-slate-800 text-xs text-slate-600 dark:text-slate-300">
+                            <div className="flex items-center gap-2">
+                                <span className="font-semibold">
+                                    Showing{' '}
+                                    <span className="font-bold text-slate-900 dark:text-white">
+                                        {pageSize > 0 ? (page - 1) * pageSize + 1 : 1}–{pageSize > 0 ? Math.min(page * pageSize, filteredData.length) : filteredData.length}
+                                    </span>{' '}
+                                    of <span className="font-bold text-slate-900 dark:text-white">{filteredData.length}</span>
+                                </span>
+                                <select
+                                    value={pageSize}
+                                    onChange={(e) => setPageSize(Number(e.target.value))}
+                                    className="px-2 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-xs font-bold text-slate-700 dark:text-slate-200 outline-none cursor-pointer"
+                                    title="Rows per page"
+                                >
+                                    <option value={50}>50 / page</option>
+                                    <option value={100}>100 / page</option>
+                                    <option value={200}>200 / page</option>
+                                    <option value={0}>All</option>
+                                </select>
+                            </div>
+                            {pageSize > 0 && totalPages > 1 && (
+                                <div className="flex items-center gap-1.5">
+                                    <button
+                                        type="button"
+                                        disabled={page <= 1}
+                                        onClick={() => setPage(p => Math.max(1, p - 1))}
+                                        className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 font-bold hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+                                    >
+                                        Prev
+                                    </button>
+                                    <span className="px-2 font-mono font-bold text-slate-700 dark:text-slate-200">
+                                        {page} / {totalPages}
+                                    </span>
+                                    <button
+                                        type="button"
+                                        disabled={page >= totalPages}
+                                        onClick={() => setPage(p => Math.min(totalPages, p + 1))}
+                                        className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 font-bold hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+                                    >
+                                        Next
+                                    </button>
+                                </div>
+                            )}
+                        </div>
+                    )}
                 </>
             )}
 

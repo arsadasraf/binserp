@@ -3,13 +3,14 @@
 import React from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { Package, Factory, History, Layers, ShieldAlert } from 'lucide-react';
+import { Package, Factory, History, Layers, ShieldAlert, Boxes } from 'lucide-react';
 import { motion } from 'framer-motion';
 
 export default function InventoryLayout({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
 
   const tabs = [
+    { name: 'All Inventory', href: '/dashboard/store/inventory/all-stock', icon: Boxes },
     { name: 'RM Inventory', href: '/dashboard/store/inventory/rm-stock', icon: Package },
     { name: 'BO Inventory', href: '/dashboard/store/inventory/bo-stock', icon: Package },
     { name: 'Consumable Inventory', href: '/dashboard/store/inventory/consumable-stock', icon: Package },

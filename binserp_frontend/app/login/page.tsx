@@ -75,7 +75,7 @@ export default function LoginPage() {
         credentials: { companyId, userId, password, ...locationData, clientInfo: detectClientDeviceInfo() },
       }).unwrap();
 
-      if (response.token) {
+      if (response && (response.token || response.user || response.company)) {
         setSuccess(loginType === "company" ? "Company login successful!" : "User login successful!");
         const realUserType = (response.user && response.user.type === 'employee') ? 'employee' : loginType;
 
@@ -126,7 +126,7 @@ export default function LoginPage() {
                 return;
               }
               if (allowedModules.has("STORE")) {
-                router.push("/dashboard/store/inventory/rm-stock");
+                router.push("/dashboard/store/inventory/all-stock");
                 return;
               }
               if (allowedModules.has("PPC")) {
@@ -163,7 +163,7 @@ export default function LoginPage() {
             if (department.includes("HR")) {
               router.push("/dashboard/hr?tab=home");
             } else if (department.includes("STORE") || department.includes("PURCHASE") || department.includes("INVENTORY")) {
-              router.push("/dashboard/store/inventory/rm-stock");
+              router.push("/dashboard/store/inventory/all-stock");
             } else if (department.includes("PPC") || department.includes("PRODUCTION")) {
               router.push("/dashboard/ppc/overview");
             } else if (department.includes("ACCOUNTS") || department.includes("FINANCE")) {
@@ -189,7 +189,7 @@ export default function LoginPage() {
         setTimeout(redirect, 800);
       }
     } catch (err: any) {
-      console.error("Login error raw:", JSON.stringify(err, null, 2), err);
+      console.warn("Login error:", err?.data?.message || err?.message || err);
       let errorMessage = "Login failed. Please check your credentials.";
       
       if (err?.data?.message) {

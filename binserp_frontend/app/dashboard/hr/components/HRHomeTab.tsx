@@ -1,3 +1,4 @@
+import { getSessionAuthFlag } from "@/src/lib/session";
 import React, { useEffect, useState } from 'react';
 import axios from 'axios';
 import { Users, UserCheck, UserX, BarChart3, PieChart } from 'lucide-react';
@@ -102,7 +103,7 @@ export default function HRHomeTab() {
     const fetchStats = async () => {
         try {
             setLoading(true);
-            const token = localStorage.getItem('token');
+            const token = getSessionAuthFlag();
             const res = await axios.get(`${backendUrl}/api/hr/stats`, {
                 headers: { Authorization: `Bearer ${token}` },
                 params: { date: selectedDate }
@@ -125,7 +126,7 @@ export default function HRHomeTab() {
         setModalData([]);
 
         try {
-            const token = localStorage.getItem('token');
+            const token = getSessionAuthFlag();
 
             // 1. Fetch All Employees
             const empRes = await axios.get(`${backendUrl}/api/hr/employee`, {

@@ -1,3 +1,4 @@
+import { getSessionAuthFlag } from "@/src/lib/session";
 import React, { useEffect, useState } from 'react';
 import { X, Download, Package, Calendar, MapPin, Hash, Factory, Edit2 } from 'lucide-react';
 import { apiGet, apiPost } from '@/src/lib/api'; // Adjust path if needed
@@ -22,7 +23,7 @@ export default function ItemDetailsModal({ isOpen, onClose, item, type }: ItemDe
     const [displayOpeningStock, setDisplayOpeningStock] = useState<number | null>(null);
     const [isUpdating, setIsUpdating] = useState(false);
 
-    const token = typeof window !== 'undefined' ? localStorage.getItem('token') : null;
+    const token = typeof window !== 'undefined' ? getSessionAuthFlag() : null;
 
     useEffect(() => {
         setDisplayOpeningStock(item?.monthlyData?.openingStock ?? null);
@@ -36,7 +37,7 @@ export default function ItemDetailsModal({ isOpen, onClose, item, type }: ItemDe
     const handleOpeningStockSave = async () => {
         setIsUpdating(true);
         try {
-            const token = localStorage.getItem('token');
+            const token = getSessionAuthFlag();
             const currentDate = new Date();
             const currentMonthStr = `${currentDate.getFullYear()}-${String(currentDate.getMonth() + 1).padStart(2, '0')}`;
             

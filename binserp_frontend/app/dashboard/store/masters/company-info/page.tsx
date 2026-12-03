@@ -1,5 +1,6 @@
 "use client";
 
+import { getSessionAuthFlag } from "@/src/lib/session";
 import React, { useState, useEffect } from 'react';
 import LoadingSpinner from '@/src/components/LoadingSpinner';
 import { API_BASE_URL } from '@/src/utils/config';
@@ -91,7 +92,7 @@ export default function CompanyInfoPage() {
   const fetchCompanyInfo = async () => {
     try {
       setLoading(true);
-      const token = localStorage.getItem('token');
+      const token = getSessionAuthFlag();
       const res = await fetch(`${API_BASE_URL}/api/store/company-info`, {
         headers: {
           'Authorization': `Bearer ${token}`
@@ -155,7 +156,7 @@ export default function CompanyInfoPage() {
     try {
       setSaving(true);
       setMessage(null);
-      const token = localStorage.getItem('token');
+      const token = getSessionAuthFlag();
 
       const submitData = new FormData();
       submitData.append('companyName', formData.companyName);

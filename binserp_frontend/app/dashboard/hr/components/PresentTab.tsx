@@ -1,5 +1,6 @@
 "use client";
 
+import { getSessionAuthFlag } from "@/src/lib/session";
 import { useState, useEffect } from "react";
 import axios from "axios";
 import { UserCheck, Clock, Calendar, Search, FileDown, FileSpreadsheet, RotateCcw, Loader2 } from "lucide-react";
@@ -76,7 +77,7 @@ export default function PresentTab() {
     useEffect(() => {
         const fetchCompanyDetails = async () => {
             try {
-                const token = typeof window !== "undefined" ? localStorage.getItem("token") : null;
+                const token = typeof window !== "undefined" ? getSessionAuthFlag() : null;
                 if (!token) return;
                 const [compRes, prefixRes] = await Promise.all([
                     axios.get(`${API_BASE_URL}/api/company/me`, { headers: { Authorization: `Bearer ${token}` } }).catch(() => null),
@@ -102,7 +103,7 @@ export default function PresentTab() {
     useEffect(() => {
         const fetchFiltersData = async () => {
             try {
-                const token = typeof window !== "undefined" ? localStorage.getItem("token") : null;
+                const token = typeof window !== "undefined" ? getSessionAuthFlag() : null;
                 if (!token) return;
 
                 const [empRes, deptRes, desigRes, typeRes] = await Promise.all([
@@ -201,7 +202,7 @@ export default function PresentTab() {
     const fetchAttendance = async () => {
         try {
             setLoading(true);
-            const token = typeof window !== "undefined" ? localStorage.getItem("token") : null;
+            const token = typeof window !== "undefined" ? getSessionAuthFlag() : null;
             if (!token) return;
 
             const [year, month] = selectedMonth.split('-').map(Number);

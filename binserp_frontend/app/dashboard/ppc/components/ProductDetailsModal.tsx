@@ -1,5 +1,6 @@
 "use client";
 
+import { getSessionAuthFlag } from "@/src/lib/session";
 import React, { useState, useEffect } from 'react';
 import { X, Download, Package, Layers, Settings, Calendar, Clock, Cog } from 'lucide-react';
 import jsPDF from 'jspdf';
@@ -32,7 +33,7 @@ export default function ProductDetailsModal({ isOpen, onClose, item: initialItem
     const fetchFullDetails = async (id: string) => {
         try {
             setLoading(true);
-            const token = localStorage.getItem('token');
+            const token = getSessionAuthFlag();
             const res = await fetch(`${API_BASE_URL}/api/ppc/component/${id}`, {
                 headers: {
                     Authorization: `Bearer ${token}`

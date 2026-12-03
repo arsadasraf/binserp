@@ -1,5 +1,6 @@
 "use client";
 
+import { getSessionAuthFlag } from "@/src/lib/session";
 import { useState, useEffect } from "react";
 import axios from "axios";
 import { API_BASE_URL } from "@/src/utils/config";
@@ -11,7 +12,7 @@ export default function ExpensesTab() {
 
     const fetchExpenses = async () => {
         try {
-            const token = localStorage.getItem("token");
+            const token = getSessionAuthFlag();
             const res = await axios.get(`${API_BASE_URL}/api/accounts/transactions?type=Expense`, {
                 headers: { Authorization: `Bearer ${token}` }
             });

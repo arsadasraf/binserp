@@ -1,3 +1,4 @@
+import { getSessionAuthFlag } from "@/src/lib/session";
 import React, { useState } from "react";
 import { X, Download, ShoppingCart, Calendar, User, Package, FileText, Truck, Building2, Tag, ArrowRight, GitBranch, Sparkles, CheckCircle2, ShieldCheck, RefreshCw } from "lucide-react";
 import jsPDF from "jspdf";
@@ -39,7 +40,7 @@ export const SalesOrderDetailsModal: React.FC<SalesOrderDetailsModalProps> = ({
   const handleReserveStock = async () => {
     setReserving(true);
     try {
-      const token = localStorage.getItem("token") || "";
+      const token = getSessionAuthFlag() || "";
       const res = await fetch(`${API_BASE_URL}/api/sales/order/${order._id}/move-to-mrp`, {
         method: "POST",
         headers: {
@@ -90,7 +91,7 @@ export const SalesOrderDetailsModal: React.FC<SalesOrderDetailsModalProps> = ({
     const allocateQty = Number(qtyStr);
     setAllocatingItemFgId(fgItemId);
     try {
-      const token = localStorage.getItem("token") || "";
+      const token = getSessionAuthFlag() || "";
       const res = await fetch(`${API_BASE_URL}/api/store/fg/allocate`, {
         method: "POST",
         headers: {

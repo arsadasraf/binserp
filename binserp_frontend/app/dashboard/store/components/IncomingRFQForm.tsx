@@ -1,5 +1,6 @@
 "use client";
 
+import { getSessionAuthFlag } from "@/src/lib/session";
 import React, { useState, useEffect } from "react";
 import { Plus, Trash2, X, FileText, Download, Building2, Calendar, Package, Paperclip, Upload, Eye, CheckCircle2, AlertCircle } from "lucide-react";
 import Swal from "sweetalert2";
@@ -117,7 +118,7 @@ export const IncomingRFQForm: React.FC<IncomingRFQFormProps> = ({
   useEffect(() => {
     const fetchPrefix = async () => {
       try {
-        const token = localStorage.getItem("token");
+        const token = getSessionAuthFlag();
         const res = await fetch(`${API_BASE_URL}/api/store/prefix`, {
           headers: {
             'Authorization': `Bearer ${token}`

@@ -1,18 +1,20 @@
 "use client";
 
+import { getSessionAuthFlag } from "@/src/lib/session";
 import React, { useState, useEffect, useMemo } from 'react';
 import {
   Calendar, Layers, Search, Filter, CheckCircle2, Clock, 
   ArrowRight, ArrowLeft, RefreshCw, ChevronDown, ChevronUp,
   Building2, FileText, CheckSquare, Square, Package, Eye,
   ExternalLink, Sparkles, TrendingUp, AlertCircle, ShoppingCart,
-  FileCheck, Printer, Paperclip, ChevronRight, Check, LayoutGrid
+  FileCheck, Printer, Paperclip, ChevronRight, Check, LayoutGrid, FileSpreadsheet, Loader2
 } from 'lucide-react';
 import { apiGet } from '@/src/lib/api';
 import { isSpaceFreeMatch } from '@/src/utils/spaceFreeSearchHelper';
 import { useExchangeRates } from '@/src/hooks/useExchangeRates';
 import { getCurrencySymbol } from '@/src/utils/currencyHelper';
 import { getPoOaNumber } from '@/src/utils/oaHelper';
+import { exportMrpMatrixSelectionToExcel, exportMrpSelectedPosToExcel } from '@/src/utils/mrpMatrixExcelHelper';
 import SearchableMultiSelect, { MultiSelectOption } from '../SearchableMultiSelect';
 import PODeliveryScheduleModal from '../modals/PODeliveryScheduleModal';
 
@@ -88,7 +90,7 @@ export default function MRPDemandTab({
   onError,
   onSuccess
 }: MRPDemandTabProps) {
-  const token = propToken || (typeof window !== 'undefined' ? localStorage.getItem('token') || '' : '');
+  const token = propToken || (typeof window !== 'undefined' ? getSessionAuthFlag() || '' : '');
   const { convertToINR } = useExchangeRates(token);
 
   const [loading, setLoading] = useState(true);
@@ -117,10 +119,12 @@ export default function MRPDemandTab({
 
   // Multi-PO Selection for Consolidated MRP Planning (in 'pos' sub-tab)
   const [selectedPoIds, setSelectedPoIds] = useState<string[]>([]);
+  const [isExportingSelectedPosExcel, setIsExportingSelectedPosExcel] = useState<boolean>(false);
 
   // Multi-Item & Multi-Month Selection for Matrix MRP Planning (in 'monthMatrix' sub-tab)
   // Format of key: `${fgId}::${monthKey}`
   const [selectedMatrixCells, setSelectedMatrixCells] = useState<Set<string>>(new Set());
+  const [isExportingMatrixExcel, setIsExportingMatrixExcel] = useState<boolean>(false);
 
   // Expandable Row States
   const [expandedPoIds, setExpandedPoIds] = useState<Set<string>>(new Set());
@@ -859,6 +863,61 @@ export default function MRPDemandTab({
 
   const clearMatrixSelection = () => {
     setSelectedMatrixCells(new Set());
+  };
+
+  // Read-only Multi-Sheet Excel Export for Selected Customer POs (in 'pos' sub-tab)
+  const handleExportSelectedPosExcel = async () => {
+    if (selectedPoIds.length === 0 || isExportingSelectedPosExcel) return;
+    const selectedList = customerPOs.filter((p) => selectedPoIds.includes(p._id));
+    if (selectedList.length === 0) return;
+    try {
+      setIsExportingSelectedPosExcel(true);
+      const summary = await exportMrpSelectedPosToExcel({
+        selectedPOs: selectedList,
+        filterCustomers,
+        customerOptions,
+        searchTerm,
+        statusFilter,
+        selectedMonthFilter,
+        convertToINR,
+      });
+      if (summary) {
+        onSuccess?.(
+          `Exported ${summary.poCount} selected Customer PO(s) (${summary.itemCount} distinct line item(s)) to 2-sheet Excel.`
+        );
+      }
+    } catch (err: any) {
+      console.error('Failed to export selected Customer POs to Excel:', err);
+      onError?.(err?.message || 'Failed to export selected Customer POs to Excel');
+    } finally {
+      setIsExportingSelectedPosExcel(false);
+    }
+  };
+
+  // Read-only Multi-Sheet Excel Export for Selected Matrix Line Items & Months
+  const handleExportSelectedMatrixExcel = async () => {
+    if (selectedMatrixCells.size === 0 || isExportingMatrixExcel) return;
+    try {
+      setIsExportingMatrixExcel(true);
+      const summary = await exportMrpMatrixSelectionToExcel({
+        monthMatrixData,
+        selectedMatrixCells,
+        filterCustomers,
+        customerOptions,
+        searchTerm,
+        convertToINR,
+      });
+      if (summary) {
+        onSuccess?.(
+          `Exported ${summary.itemCount} selected line item(s) across ${summary.monthCount} month(s) (${summary.poCount} PO(s)) to 2-sheet Excel.`
+        );
+      }
+    } catch (err: any) {
+      console.error('Failed to export selected MRP matrix to Excel:', err);
+      onError?.(err?.message || 'Failed to export selected matrix items to Excel');
+    } finally {
+      setIsExportingMatrixExcel(false);
+    }
   };
 
   // Aggregated Summary of Selected Matrix Cells for Planning
@@ -2101,7 +2160,22 @@ export default function MRPDemandTab({
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
+            <button
+              type="button"
+              onClick={handleExportSelectedPosExcel}
+              disabled={isExportingSelectedPosExcel}
+              className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-extrabold text-xs rounded-xl shadow-md flex items-center gap-1.5 transition-all transform hover:scale-[1.02] cursor-pointer"
+              title="Export selected Customer POs to 2-sheet Excel (Selected Items Summary + PO-Wise Complete Details)"
+            >
+              {isExportingSelectedPosExcel ? (
+                <Loader2 size={14} className="animate-spin" />
+              ) : (
+                <FileSpreadsheet size={14} />
+              )}
+              <span>{isExportingSelectedPosExcel ? 'Exporting...' : 'Export Excel'}</span>
+            </button>
+
             <button
               type="button"
               onClick={() => onPlanConsolidatedPos(selectedPoIds)}
@@ -2142,7 +2216,22 @@ export default function MRPDemandTab({
             </div>
           </div>
 
-          <div className="flex items-center gap-2 self-end sm:self-center">
+          <div className="flex items-center gap-2 self-end sm:self-center flex-wrap">
+            <button
+              type="button"
+              onClick={handleExportSelectedMatrixExcel}
+              disabled={isExportingMatrixExcel}
+              className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-extrabold text-xs rounded-xl shadow-md flex items-center gap-1.5 transition-all transform hover:scale-[1.02] cursor-pointer"
+              title="Export selected line items & months to 2-sheet Excel (Matrix Summary + PO-Wise Complete Details)"
+            >
+              {isExportingMatrixExcel ? (
+                <Loader2 size={14} className="animate-spin" />
+              ) : (
+                <FileSpreadsheet size={14} />
+              )}
+              <span>{isExportingMatrixExcel ? 'Exporting...' : 'Export Excel'}</span>
+            </button>
+
             <button
               type="button"
               onClick={handlePlanMatrixDemand}

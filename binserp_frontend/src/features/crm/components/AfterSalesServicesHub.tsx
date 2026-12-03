@@ -1,5 +1,6 @@
 "use client";
 
+import { getSessionAuthFlag } from "@/src/lib/session";
 import React, { useState, useEffect } from "react";
 import { 
     Plus, Search, RefreshCw, Wrench, ShieldCheck, AlertCircle, 
@@ -226,7 +227,7 @@ export default function AfterSalesServicesHub() {
     const fetchData = async () => {
         setLoading(true);
         try {
-            const token = localStorage.getItem("token");
+            const token = getSessionAuthFlag();
             let equipUrl = `/api/crm/installed-base?search=${encodeURIComponent(search)}`;
             if (warrantyFilter !== "All") equipUrl += `&warrantyStatus=${encodeURIComponent(warrantyFilter)}`;
             if (expiryFilter !== "All") equipUrl += `&expiryFilter=${encodeURIComponent(expiryFilter)}`;
@@ -275,7 +276,7 @@ export default function AfterSalesServicesHub() {
         if (!renewalItem) return;
         setSubmitting(true);
         try {
-            const token = localStorage.getItem("token");
+            const token = getSessionAuthFlag();
             await apiPut(`/api/crm/installed-base/${renewalItem._id}`, {
                 warrantyStatus: "AMC Active",
                 amcStartDate: renewalStartDate,
@@ -298,7 +299,7 @@ export default function AfterSalesServicesHub() {
         e.preventDefault();
         setSubmitting(true);
         try {
-            const token = localStorage.getItem("token");
+            const token = getSessionAuthFlag();
             if (editingEquip) {
                 await apiPut(`/api/crm/installed-base/${editingEquip._id}`, equipForm, token);
             } else {
@@ -319,7 +320,7 @@ export default function AfterSalesServicesHub() {
         e.preventDefault();
         setSubmitting(true);
         try {
-            const token = localStorage.getItem("token");
+            const token = getSessionAuthFlag();
             const payload = {
                 ...ticketForm,
                 sparePartsRequired: ticketForm.sparePartsRequired.filter(p => p.partName.trim())
@@ -344,7 +345,7 @@ export default function AfterSalesServicesHub() {
         e.preventDefault();
         setSubmitting(true);
         try {
-            const token = localStorage.getItem("token");
+            const token = getSessionAuthFlag();
             const payload = {
                 customerName: installForm.customerName,
                 productName: installForm.productName,

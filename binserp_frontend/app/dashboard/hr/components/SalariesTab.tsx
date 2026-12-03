@@ -1,5 +1,6 @@
 "use client";
 
+import { getSessionAuthFlag } from "@/src/lib/session";
 import React, { useState, useEffect, useMemo } from 'react';
 import { 
     Search, FileSpreadsheet, FileText, Calendar, IndianRupee, 
@@ -191,7 +192,7 @@ export default function SalariesTab() {
     useEffect(() => {
         const fetchInitialData = async () => {
             try {
-                const token = localStorage.getItem('token');
+                const token = getSessionAuthFlag();
                 const [empRes, storeCompRes, compRes, prefixRes] = await Promise.all([
                     axios.get(`${API_BASE_URL}/api/hr/employee`, { headers: { Authorization: `Bearer ${token}` } }),
                     axios.get(`${API_BASE_URL}/api/store/company-info`, { headers: { Authorization: `Bearer ${token}` } }).catch(() => null),
@@ -230,7 +231,7 @@ export default function SalariesTab() {
     const fetchMonthData = async () => {
         setLoading(true);
         try {
-            const token = localStorage.getItem('token');
+            const token = getSessionAuthFlag();
             const monthIndex = months.indexOf(month);
             const daysInMonth = new Date(year, monthIndex + 1, 0).getDate();
 
@@ -788,7 +789,7 @@ export default function SalariesTab() {
     const handleConfirmBulkGenerate = async () => {
         setIsGeneratingBulk(true);
         try {
-            const token = localStorage.getItem('token');
+            const token = getSessionAuthFlag();
             const selectedRows = calculatedRows.filter(r => selectedEmployeeIds.includes(r.employee._id));
 
             const payloads = selectedRows.map(row => ({
@@ -1447,7 +1448,7 @@ export default function SalariesTab() {
     const handleDeleteSavedSalary = async (id: string) => {
         if (!confirm("Are you sure you want to delete this salary record?")) return;
         try {
-            const token = localStorage.getItem('token');
+            const token = getSessionAuthFlag();
             await axios.delete(`${API_BASE_URL}/api/hr/salary/${id}`, {
                 headers: { Authorization: `Bearer ${token}` }
             });
@@ -1472,7 +1473,7 @@ export default function SalariesTab() {
         }
 
         try {
-            const token = localStorage.getItem('token');
+            const token = getSessionAuthFlag();
             const payload = {
                 employeeId: row.employee._id,
                 month,

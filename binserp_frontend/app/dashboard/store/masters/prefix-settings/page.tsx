@@ -1,5 +1,6 @@
 "use client";
 
+import { getSessionAuthFlag } from "@/src/lib/session";
 import React, { useState, useEffect } from 'react';
 import LoadingSpinner from '@/src/components/LoadingSpinner';
 import { API_BASE_URL } from '@/src/utils/config';
@@ -202,7 +203,7 @@ export default function PrefixSettingsPage() {
   const fetchPrefixSettings = async (retryCount = 0) => {
     try {
       setLoading(true);
-      const token = typeof window !== 'undefined' ? localStorage.getItem('token') : null;
+      const token = typeof window !== 'undefined' ? getSessionAuthFlag() : null;
       if (!token) {
         setLoading(false);
         return;
@@ -330,7 +331,7 @@ export default function PrefixSettingsPage() {
     try {
       setSaving(true);
       setMessage(null);
-      const token = localStorage.getItem('token');
+      const token = getSessionAuthFlag();
       const res = await fetch(`${API_BASE_URL}/api/store/prefix`, {
         method: 'PUT',
         headers: {

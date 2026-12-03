@@ -1,6 +1,28 @@
 "use client";
 
-import { API_BASE_URL } from "@/src/utils/config";
+import { getApiBaseUrl } from "@/src/utils/config";
+
+export const COOKIE_AUTH_FLAG = "__COOKIE_AUTH__";
+
+/**
+ * Checks whether the current browser session has non-sensitive UI session state
+ * (userType or userInfo). Actual authentication is strictly enforced by the
+ * server-set HttpOnly cookies (`accessToken` / `refreshToken`) sent automatically
+ * via `credentials: "include"`. Zero JWT tokens are ever stored in localStorage.
+ */
+export const hasActiveSession = (): boolean => {
+  if (typeof window === "undefined") return false;
+  return Boolean(localStorage.getItem("userType") || localStorage.getItem("userInfo"));
+};
+
+/**
+ * Returns a non-sensitive truthy marker when an active cookie session exists,
+ * or null when logged out. Used by React hooks/pages that previously checked
+ * `localStorage.getItem("token")` as a boolean auth guard.
+ */
+export const getSessionAuthFlag = (): string | null => {
+  return hasActiveSession() ? COOKIE_AUTH_FLAG : null;
+};
 
 const BROWSER_COOKIE_MAX_AGE = 60 * 60 * 24; // 24 hours for Web Browser
 const APP_COOKIE_MAX_AGE = 60 * 60 * 24 * 30; // 30 days sliding for Installed App
@@ -63,7 +85,7 @@ export const detectClientDeviceInfo = (): ClientDeviceHint => {
 };
 
 type PersistArgs = {
-  token: string;
+  token?: string;
   refreshToken?: string;
   accessMode?: "App" | "Browser";
   userType: "company" | "user" | "employee" | "saasadmin";
@@ -74,19 +96,20 @@ const setCookie = (name: string, value: string, maxAge = BROWSER_COOKIE_MAX_AGE)
   document.cookie = `${name}=${encodeURIComponent(value)}; max-age=${maxAge}; ${getCookieFlags()}`;
 };
 
-export const persistSession = ({ token, refreshToken, accessMode, userType, user }: PersistArgs) => {
+export const persistSession = ({ accessMode, userType, user }: PersistArgs) => {
   if (typeof window === "undefined") return;
 
   const detected = detectClientDeviceInfo();
   const resolvedMode = accessMode || user?.deviceInfo?.accessMode || (detected.isStandaloneApp ? "App" : "Browser");
   const cookieMaxAge = resolvedMode === "App" ? APP_COOKIE_MAX_AGE : BROWSER_COOKIE_MAX_AGE;
 
+  // Strictly purge any legacy tokens from localStorage (tokens live ONLY in server-set HttpOnly cookies)
+  localStorage.removeItem("token");
+  localStorage.removeItem("refreshToken");
+
+  // Store only non-sensitive UI metadata for instant UI rendering
   localStorage.setItem("userType", userType);
-  localStorage.setItem("token", token);
   localStorage.setItem("accessMode", resolvedMode);
-  if (refreshToken) {
-    localStorage.setItem("refreshToken", refreshToken);
-  }
 
   if (user) {
     localStorage.setItem("userInfo", JSON.stringify(user));
@@ -129,25 +152,21 @@ export const persistSession = ({ token, refreshToken, accessMode, userType, user
   }
 
   setCookie("userType", userType, cookieMaxAge);
-  setCookie("accessToken", token, cookieMaxAge);
+  // Note: accessToken & refreshToken are strictly HttpOnly cookies set by the backend — never written via document.cookie.
 };
 
-export const updateRefreshedTokens = (newToken: string, newRefreshToken?: string, accessMode?: string) => {
-  if (typeof window === "undefined" || !newToken) return;
-  const resolvedMode = accessMode || localStorage.getItem("accessMode") || "Browser";
-  const cookieMaxAge = resolvedMode === "App" ? APP_COOKIE_MAX_AGE : BROWSER_COOKIE_MAX_AGE;
-
-  localStorage.setItem("token", newToken);
-  if (newRefreshToken) {
-    localStorage.setItem("refreshToken", newRefreshToken);
+export const updateRefreshedTokens = (_newToken?: string, _newRefreshToken?: string, accessMode?: string) => {
+  if (typeof window === "undefined") return;
+  // Purge any legacy localStorage tokens; refreshed JWTs are already set in HttpOnly cookies by /api/auth/refresh
+  localStorage.removeItem("token");
+  localStorage.removeItem("refreshToken");
+  if (accessMode) {
+    localStorage.setItem("accessMode", accessMode);
   }
-  setCookie("accessToken", newToken, cookieMaxAge);
 };
 
 export const clearSession = async () => {
   if (typeof window === "undefined") return;
-
-  const currentToken = localStorage.getItem("token") || localStorage.getItem("refreshToken") || "";
 
   // Clear LocalStorage & SessionStorage
   localStorage.removeItem("token");
@@ -159,36 +178,31 @@ export const clearSession = async () => {
     sessionStorage.clear();
   } catch (e) {}
 
-  // Delete all known client-accessible cookies across multiple path/domain variations
+  // Delete all client-accessible non-HttpOnly UI cookies
   const keys = [
-    "token",
     "userType",
     "department",
     "allowedModules",
     "displayName",
-    "accessToken",
-    "refreshToken",
-    "saasAdminToken",
   ];
 
   const isSecure = window.location.protocol === "https:";
   keys.forEach((name) => {
     document.cookie = `${name}=; max-age=0; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/; ${isSecure ? "Secure;" : ""}`;
-    document.cookie = `${name}=; max-age=0; expires=Thu, 01 Jan 1970 00:00:00 GMT; ${isSecure ? "Secure;" : ""}`;
   });
 
   try {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 2500);
+    const baseUrl = getApiBaseUrl();
 
-    await fetch(`${API_BASE_URL}/api/auth/logout`, {
+    await fetch(`${baseUrl}/api/auth/logout`, {
       method: "POST",
       credentials: "include",
-      headers: currentToken ? { Authorization: `Bearer ${currentToken}` } : undefined,
       signal: controller.signal,
     });
     clearTimeout(timeoutId);
   } catch (err) {
-    console.error("Backend logout failed:", err);
+    console.warn("Backend logout warning:", err);
   }
 };

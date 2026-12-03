@@ -1,3 +1,4 @@
+import { getSessionAuthFlag } from "@/src/lib/session";
 import React, { useState, useRef, useEffect } from 'react';
 import { X, Download, FileText, Camera, IndianRupee, ArrowLeft, ChevronLeft, ChevronRight, Clock, Lock, ShieldCheck } from 'lucide-react';
 import { generateFrontendGrnPDF } from '@/src/utils/frontendPdfHelper';
@@ -32,7 +33,7 @@ export default function GRNDetailModal({ grn, isOpen, onClose }: GRNDetailModalP
             if (cached) setCompanyInfo(JSON.parse(cached));
         } catch (e) {}
 
-        const token = typeof window !== 'undefined' ? localStorage.getItem("token") : null;
+        const token = typeof window !== 'undefined' ? getSessionAuthFlag() : null;
         if (token) {
             fetch(`${API_BASE_URL}/api/store/company-info`, {
                 headers: { 'Authorization': `Bearer ${token}` }

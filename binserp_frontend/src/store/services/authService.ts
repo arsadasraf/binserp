@@ -24,7 +24,7 @@ export const authService = binsApi.injectEndpoints({
       invalidatesTags: ["Auth"],
     }),
   }),
-  overrideExisting: false,
+  overrideExisting: true,
 });
 
 export const { useLoginMutation } = authService;

@@ -1,5 +1,6 @@
 "use client";
 
+import { getSessionAuthFlag } from "@/src/lib/session";
 import { useState, useEffect, useMemo } from "react";
 import axios from "axios";
 import { API_BASE_URL } from "@/src/utils/config";
@@ -63,7 +64,7 @@ export default function FGQC() {
 
   const fetchCompanyInfo = async () => {
     try {
-      const token = localStorage.getItem("token");
+      const token = getSessionAuthFlag();
       const res = await axios.get(`${API_BASE_URL}/api/store/company-info`, {
         headers: { Authorization: `Bearer ${token}` }
       });
@@ -88,7 +89,7 @@ export default function FGQC() {
 
   const fetchPendingLots = async () => {
     try {
-      const token = localStorage.getItem("token");
+      const token = getSessionAuthFlag();
       const res = await axios.get(`${API_BASE_URL}/api/quality/fg/pending`, {
         headers: { Authorization: `Bearer ${token}` }
       });
@@ -102,7 +103,7 @@ export default function FGQC() {
 
   const fetchRecords = async () => {
     try {
-      const token = localStorage.getItem("token");
+      const token = getSessionAuthFlag();
       const res = await axios.get(`${API_BASE_URL}/api/quality/fg`, {
         headers: { Authorization: `Bearer ${token}` }
       });
@@ -256,7 +257,7 @@ export default function FGQC() {
     if (!selectedLot) return;
 
     try {
-      const token = localStorage.getItem("token");
+      const token = getSessionAuthFlag();
       const lotQty = Number(selectedLot.quantity || 0);
       const rejQty = Math.max(0, Math.min(lotQty, Number(formData.rejectedQuantity || 0)));
       const rewQty = Math.max(0, Math.min(lotQty - rejQty, Number(formData.reworkQuantity || 0)));

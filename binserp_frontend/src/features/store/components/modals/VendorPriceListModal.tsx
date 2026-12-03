@@ -1,4 +1,5 @@
 "use client";
+import { getSessionAuthFlag } from "@/src/lib/session";
 import { useState, useEffect, useMemo, useRef } from "react";
 import { X, Save, AlertCircle, Layers, Tag, User, Clock } from "lucide-react";
 import SearchableSelect from "../SearchableSelect";
@@ -55,7 +56,7 @@ export default function VendorPriceListModal({
   // Fetch feeds if not passed
   useEffect(() => {
     if (isOpen) {
-      const token = typeof window !== 'undefined' ? localStorage.getItem('token') : null;
+      const token = typeof window !== 'undefined' ? getSessionAuthFlag() : null;
       if (!token) return;
 
       if (propRawMaterials && propRawMaterials.length > 0) {

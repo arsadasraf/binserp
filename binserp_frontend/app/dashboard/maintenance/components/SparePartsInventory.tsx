@@ -1,5 +1,6 @@
 "use client";
 
+import { getSessionAuthFlag } from "@/src/lib/session";
 import { useState, useEffect } from "react";
 import axios from "axios";
 import { API_BASE_URL } from "@/src/utils/config";
@@ -37,7 +38,7 @@ export default function SparePartsInventory() {
 
     const fetchParts = async () => {
         try {
-            const token = localStorage.getItem("token");
+            const token = getSessionAuthFlag();
             const response = await axios.get(`${API_BASE_URL}/api/maintenance/spare-parts`, {
                 headers: { Authorization: `Bearer ${token}` }
             });
@@ -53,7 +54,7 @@ export default function SparePartsInventory() {
 
     const handleCreate = async () => {
         try {
-            const token = localStorage.getItem("token");
+            const token = getSessionAuthFlag();
             await axios.post(`${API_BASE_URL}/api/maintenance/spare-parts`, formData, {
                 headers: { Authorization: `Bearer ${token}` }
             });
@@ -67,7 +68,7 @@ export default function SparePartsInventory() {
 
     const updateStock = async (id: string, type: 'add' | 'consume', qty: number) => {
         try {
-            const token = localStorage.getItem("token");
+            const token = getSessionAuthFlag();
             await axios.put(`${API_BASE_URL}/api/maintenance/spare-parts/${id}/stock`, {
                 type,
                 quantity: qty

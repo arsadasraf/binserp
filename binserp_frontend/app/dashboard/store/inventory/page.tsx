@@ -1,5 +1,5 @@
 import { redirect } from 'next/navigation';
 
 export default function InventoryPage() {
-  redirect('/dashboard/store/inventory/rm-stock');
+  redirect('/dashboard/store/inventory/all-stock');
 }

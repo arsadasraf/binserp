@@ -1,3 +1,4 @@
+import { getSessionAuthFlag } from "@/src/lib/session";
 /**
  * Client-Side Frontend PDF & Document Generator
  * Renders Returnable Delivery Challan in 3 Copies (Consignee, Transporter, Consignor)
@@ -50,7 +51,7 @@ export const resolveCompanyInfo = (companyInfo?: any): any => {
 export const fetchCompanyInfoFromApi = async (): Promise<any> => {
     try {
         if (typeof window === 'undefined') return null;
-        const token = localStorage.getItem('token');
+        const token = getSessionAuthFlag();
         if (!token) return null;
         const res = await fetch(`${API_BASE_URL}/api/store/company-info`, {
             headers: { 'Authorization': `Bearer ${token}` }
@@ -1568,8 +1569,9 @@ export const generateFrontendVendorQuotationPDF = (data: { quotation: any; vendo
     printWindow.document.close();
 };
 
-export const generateFrontendPoPDF = (data: { po: any; vendor?: any; companyInfo?: any }) => {
+export const generateFrontendPoPDF = (data: { po: any; vendor?: any; companyInfo?: any; isApprovalDraft?: boolean }) => {
     let { po, vendor, companyInfo } = data;
+    const isApprovalDraft = Boolean(data?.isApprovalDraft);
 
     if (!po) {
         alert("No Purchase Order data provided for PDF generation");
@@ -1730,9 +1732,27 @@ export const generateFrontendPoPDF = (data: { po: any; vendor?: any; companyInfo
         cleanedRemarks = cleanedRemarks.replace(/^[|,\s-]+|[|,\s-]+$/g, '');
     }
 
+    const approvedByName = po.approvedByName || (typeof po.approvedBy === 'object' ? po.approvedBy?.name : '') || '';
+
     const htmlContent = `
-        <div class="page" style="padding: 25px; max-width: 900px; margin: 0 auto; background: #fff; border: 1px solid #ddd; font-family: Arial, sans-serif; font-size: 11px; color: #111;">
-            
+        <div class="page" style="position: relative; padding: 25px; max-width: 900px; margin: 0 auto; background: #fff; border: 1px solid #ddd; font-family: Arial, sans-serif; font-size: 11px; color: #111; overflow: hidden;">
+            ${isApprovalDraft ? `
+                <!-- Diagonal Print-Safe Watermark -->
+                <div class="approval-watermark" style="position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%) rotate(-32deg); pointer-events: none; z-index: 999; text-align: center; opacity: 0.16; user-select: none; white-space: nowrap;">
+                    <div style="font-size: 56px; font-weight: 900; color: #b91c1c; letter-spacing: 5px; border: 6px solid #b91c1c; padding: 10px 28px; border-radius: 12px; text-transform: uppercase;">
+                        ONLY FOR APPROVAL
+                    </div>
+                    <div style="font-size: 16px; font-weight: 800; color: #991b1b; letter-spacing: 3px; margin-top: 8px; text-transform: uppercase;">
+                        INTERNAL REVIEW COPY — NOT FOR VENDOR ISSUE
+                    </div>
+                </div>
+
+                <!-- Top Approval-Only Alert Strip -->
+                <div style="background: #fef2f2; border: 2px solid #dc2626; color: #991b1b; padding: 8px 12px; border-radius: 6px; text-align: center; font-weight: 900; font-size: 11px; letter-spacing: 0.6px; margin-bottom: 14px; text-transform: uppercase;">
+                    ONLY FOR INTERNAL APPROVAL — NOT AN OFFICIAL PURCHASE ORDER (DO NOT ISSUE TO VENDOR)
+                </div>
+            ` : ''}
+
             <!-- Header (Company Details & Logo) -->
             <div style="display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #581c87; padding-bottom: 12px; margin-bottom: 14px;">
                 <div style="flex: 1; max-width: ${compLogo ? '68%' : '100%'};">
@@ -1757,8 +1777,8 @@ export const generateFrontendPoPDF = (data: { po: any; vendor?: any; companyInfo
 
             <!-- Title -->
             <div style="text-align: center; margin-bottom: 14px;">
-                <span style="font-size: 14px; font-weight: 900; color: #1e1b4b; letter-spacing: 1px; text-transform: uppercase; border-bottom: 2px solid #6b21a8; padding-bottom: 2px;">
-                    ${isJobWork ? 'JOB WORK PURCHASE ORDER' : 'PURCHASE ORDER'}
+                <span style="font-size: 14px; font-weight: 900; color: ${isApprovalDraft ? '#991b1b' : '#1e1b4b'}; letter-spacing: 1px; text-transform: uppercase; border-bottom: 2px solid ${isApprovalDraft ? '#dc2626' : '#6b21a8'}; padding-bottom: 2px;">
+                    ${isJobWork ? 'JOB WORK PURCHASE ORDER' : 'PURCHASE ORDER'}${isApprovalDraft ? ' (ONLY FOR APPROVAL)' : ''}
                 </span>
             </div>
 
@@ -1932,14 +1952,25 @@ export const generateFrontendPoPDF = (data: { po: any; vendor?: any; companyInfo
                 <tr>
                     <td style="width: 50%; vertical-align: bottom;">
                         <div style="font-size: 9px; color: #64748b;">
-                            Prepared By: <b>Purchase Department</b>
+                            Prepared By: <b>${po.createdByName || po.createdBy?.name || 'Purchase Department'}</b>
                         </div>
+                        ${!isApprovalDraft && approvedByName ? `
+                            <div style="font-size: 9px; color: #047857; margin-top: 4px;">
+                                Approved By: <b>${approvedByName}</b>
+                            </div>
+                        ` : ''}
                     </td>
                     <td style="width: 50%; text-align: right; vertical-align: bottom;">
                         <div style="font-weight: bold; margin-bottom: 30px;">For ${compName}</div>
-                        <div style="border-top: 1px solid #333; width: 180px; display: inline-block; padding-top: 4px; text-align: center;">
-                            Authorized Purchase Signatory
-                        </div>
+                        ${isApprovalDraft ? `
+                            <div style="border-top: 1px dashed #dc2626; color: #b91c1c; font-weight: bold; width: 230px; display: inline-block; padding-top: 4px; text-align: center;">
+                                Pending Final Approval (Draft Only)
+                            </div>
+                        ` : `
+                            <div style="border-top: 1px solid #333; width: 180px; display: inline-block; padding-top: 4px; text-align: center;">
+                                Authorized Purchase Signatory
+                            </div>
+                        `}
                     </td>
                 </tr>
             </table>
@@ -1957,12 +1988,12 @@ export const generateFrontendPoPDF = (data: { po: any; vendor?: any; companyInfo
         <!DOCTYPE html>
         <html>
         <head>
-            <title>PO_${po.poNumber || 'Document'}</title>
+            <title>PO_${po.poNumber || 'Document'}${isApprovalDraft ? '_ONLY_FOR_APPROVAL' : ''}</title>
             <style>
                 @page { size: A4 portrait; margin: 10mm; }
-                body { margin: 0; padding: 0; background: #f8fafc; font-family: Arial, sans-serif; }
+                body { margin: 0; padding: 0; background: #f8fafc; font-family: Arial, sans-serif; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
                 @media print {
-                    body { background: #fff; }
+                    body { background: #fff; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
                     .page { border: none !important; margin: 0 !important; box-shadow: none !important; }
                     .no-print { display: none !important; }
                 }
@@ -1971,9 +2002,9 @@ export const generateFrontendPoPDF = (data: { po: any; vendor?: any; companyInfo
             </style>
         </head>
         <body>
-            <div class="no-print" style="position: fixed; top: 10px; right: 10px; z-index: 9999; background: #0f172a; color: #fff; padding: 10px 18px; border-radius: 8px; box-shadow: 0 10px 25px rgba(0,0,0,0.3); font-size: 13px; font-weight: bold; display: flex; gap: 10px; align-items: center;">
-                <span>PO PDF: ${po.poNumber || ''}</span>
-                <button onclick="window.print()" style="background: #6b21a8; color: #fff; border: none; padding: 6px 14px; border-radius: 6px; cursor: pointer; font-weight: bold;">Print / Save as PDF</button>
+            <div class="no-print" style="position: fixed; top: 10px; right: 10px; z-index: 9999; background: ${isApprovalDraft ? '#991b1b' : '#0f172a'}; color: #fff; padding: 10px 18px; border-radius: 8px; box-shadow: 0 10px 25px rgba(0,0,0,0.3); font-size: 13px; font-weight: bold; display: flex; gap: 10px; align-items: center;">
+                <span>${isApprovalDraft ? 'APPROVAL COPY' : 'ORIGINAL PO PDF'}: ${po.poNumber || ''}</span>
+                <button onclick="window.print()" style="background: ${isApprovalDraft ? '#d97706' : '#6b21a8'}; color: #fff; border: none; padding: 6px 14px; border-radius: 6px; cursor: pointer; font-weight: bold;">${isApprovalDraft ? 'Print / Save Approval Copy PDF' : 'Print / Save Original PDF'}</button>
                 <button onclick="window.close()" style="background: #475569; color: #fff; border: none; padding: 6px 10px; border-radius: 6px; cursor: pointer;">Close</button>
             </div>
             <div style="padding-top: 45px;">

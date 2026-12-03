@@ -1,3 +1,4 @@
+import { getSessionAuthFlag } from "@/src/lib/session";
 /**
  * InventoryTable Component
  * 
@@ -62,7 +63,7 @@ export default function InventoryTable({
         e.stopPropagation();
         setIsUpdating(true);
         try {
-            const token = localStorage.getItem('token');
+            const token = getSessionAuthFlag();
             const currentDate = new Date();
             const currentMonthStr = `${currentDate.getFullYear()}-${String(currentDate.getMonth() + 1).padStart(2, '0')}`;
 

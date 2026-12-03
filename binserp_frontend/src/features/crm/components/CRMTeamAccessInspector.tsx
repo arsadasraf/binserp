@@ -1,5 +1,6 @@
 "use client";
 
+import { getSessionAuthFlag } from "@/src/lib/session";
 import React, { useState, useEffect } from "react";
 import { 
     ShieldCheck, Users, RefreshCw, Mail, Phone, 
@@ -28,7 +29,7 @@ export default function CRMTeamAccessInspector() {
     const fetchTeam = async () => {
         setLoading(true);
         try {
-            const token = localStorage.getItem("token");
+            const token = getSessionAuthFlag();
             const res = await apiGet("/api/crm/team-access", token);
             setTeam(res.data || []);
         } catch (err) {

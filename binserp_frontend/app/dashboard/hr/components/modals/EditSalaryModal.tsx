@@ -1,3 +1,4 @@
+import { getSessionAuthFlag } from "@/src/lib/session";
 import React, { useState, useEffect, useMemo } from 'react';
 import { X, Save, IndianRupee, Calculator, RefreshCw } from 'lucide-react';
 import axios from 'axios';
@@ -325,7 +326,7 @@ export default function EditSalaryModal({ isOpen, onClose, salary, employees, on
     const handleSave = async () => {
         setSaving(true);
         try {
-            const token = localStorage.getItem('token');
+            const token = getSessionAuthFlag();
             const payload = {
                 // keep necessary fields
                 presentDays: totals.presentDays,

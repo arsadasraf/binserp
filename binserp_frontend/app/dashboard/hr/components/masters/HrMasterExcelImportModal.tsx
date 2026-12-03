@@ -1,3 +1,4 @@
+import { getSessionAuthFlag } from "@/src/lib/session";
 /**
  * HrMasterExcelImportModal Component
  * 
@@ -70,7 +71,7 @@ export default function HrMasterExcelImportModal({ isOpen, masterTab, onClose, o
 
         setSubmitting(true);
         try {
-            const token = localStorage.getItem('token');
+            const token = getSessionAuthFlag();
             const res = await fetch(`${API_BASE_URL}/api/hr/masters/bulk-import`, {
                 method: 'POST',
                 headers: {

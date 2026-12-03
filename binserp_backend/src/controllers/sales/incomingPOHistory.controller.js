@@ -1,6 +1,8 @@
+import mongoose from "mongoose";
 import { incomingPOSchema, deliveryChallanSchema, invoiceSchema } from "../../models/sales/index.js";
 import { customerSchema } from "../../models/store/index.js";
 import { asyncHandler } from "../../utils/asyncHandler.js";
+import { buildPoLinkedDocQuery, reconcileCustomerPOs } from "../../services/customerPoReconciler.service.js";
 
 const getCompanyId = (req) => {
   return req.company?._id || (req.userType === "company" ? req.user.id : req.user.company?._id);
@@ -12,50 +14,62 @@ export const getIncomingPODispatchHistory = asyncHandler(async (req, res) => {
   const DeliveryChallan = req.getModel("DeliveryChallan", deliveryChallanSchema);
   const Invoice = req.getModel("Invoice", invoiceSchema);
   const companyId = getCompanyId(req);
+  const userId = req.user?.id || req.user?._id;
   const { id } = req.params;
 
   let poDoc = null;
-  try {
+  if (mongoose.Types.ObjectId.isValid(id)) {
     poDoc = await IncomingPO.findOne({
       company: companyId,
-      $or: [
-        { _id: id },
-        { poNumber: id }
-      ]
+      $or: [{ _id: id }, { poNumber: id }],
     });
-  } catch (err) {
+  } else {
     poDoc = await IncomingPO.findOne({ company: companyId, poNumber: id });
   }
 
-  const queryConditions = [];
+  let refreshedPo = poDoc;
   if (poDoc) {
-    queryConditions.push({ incomingPO: poDoc._id });
-    queryConditions.push({ customerPoReference: poDoc.poNumber });
-    queryConditions.push({ customerPoReference: poDoc._id.toString() });
+    const updated = await reconcileCustomerPOs(req, [poDoc._id], companyId, userId);
+    if (updated && updated.length > 0) {
+      refreshedPo = updated[0];
+    }
   }
-  queryConditions.push({ customerPoReference: id });
 
-  // Find DCs linked to this Customer PO
-  const dcs = await DeliveryChallan.find({
-    company: companyId,
-    $or: queryConditions
-  })
-    .populate('customer', 'name email phone')
-    .sort({ createdAt: -1 });
+  const dcQuery = refreshedPo
+    ? buildPoLinkedDocQuery(refreshedPo, companyId, { includeCancelled: true, includeLegacyDcField: true })
+    : { company: companyId, customerPoReference: id };
 
-  // Find Invoices linked to this Customer PO
-  const invoices = await Invoice.find({
-    company: companyId,
-    $or: queryConditions
-  })
-    .populate('customer', 'name email phone')
-    .sort({ createdAt: -1 });
+  const invQuery = refreshedPo
+    ? buildPoLinkedDocQuery(refreshedPo, companyId, { includeCancelled: true })
+    : { company: companyId, customerPoReference: id };
+
+  const [dcs, invoices] = await Promise.all([
+    DeliveryChallan.find(dcQuery)
+      .populate("customer", "name email phone")
+      .sort({ createdAt: -1 }),
+    Invoice.find(invQuery)
+      .populate("customer", "name email phone")
+      .sort({ createdAt: -1 }),
+  ]);
 
   res.status(200).json({
     success: true,
     data: {
       deliveryChallans: dcs,
-      invoices: invoices
-    }
+      invoices: invoices,
+      po: refreshedPo
+        ? {
+            _id: refreshedPo._id,
+            status: refreshedPo.status,
+            items: (refreshedPo.items || []).map((it) => ({
+              _id: it._id,
+              productName: it.productName,
+              quantity: it.quantity,
+              billedQuantity: it.billedQuantity || 0,
+              dispatchedQuantity: it.dispatchedQuantity || 0,
+            })),
+          }
+        : null,
+    },
   });
 });

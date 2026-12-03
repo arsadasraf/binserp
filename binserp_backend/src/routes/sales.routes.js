@@ -35,6 +35,7 @@ import {
   generateSalesOrderFromPO,
   acknowledgeIncomingPO,
   backfillOANumbers,
+  reconcileAllIncomingPOs,
   getIncomingPODispatchHistory,
   updatePODeliverySchedule,
   createOrUpdatePriceList,
@@ -70,6 +71,7 @@ router.delete("/quotation/:id", deleteQuotation);
 router.post("/incoming-po", upload.fields([{ name: 'pdf', maxCount: 1 }, { name: 'photos', maxCount: 3 }, { name: 'document', maxCount: 1 }]), createIncomingPO);
 router.get("/incoming-po", getAllIncomingPOs);
 router.post("/incoming-po/backfill-oa", backfillOANumbers);
+router.post("/incoming-po/reconcile", reconcileAllIncomingPOs);
 router.put("/incoming-po/:id", upload.fields([{ name: 'pdf', maxCount: 1 }, { name: 'photos', maxCount: 3 }, { name: 'document', maxCount: 1 }]), updateIncomingPO);
 router.delete("/incoming-po/:id", deleteIncomingPO);
 router.get("/incoming-po/:id/dispatch-history", getIncomingPODispatchHistory);

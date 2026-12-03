@@ -1,3 +1,4 @@
+import { getSessionAuthFlag } from "@/src/lib/session";
 import React, { useState } from 'react';
 import { X, CheckCircle2, Clock, AlertCircle, IndianRupee, CreditCard, Calendar, MessageSquare, Send, History } from 'lucide-react';
 import { PurchaseBill } from '@/src/features/purchase/types/purchaseBill.types';
@@ -53,7 +54,7 @@ export default function RecordPaymentModal({ bill, isOpen, onClose, onSuccess }:
 
   if (!isOpen || !bill) return null;
 
-  const token = typeof window !== 'undefined' ? localStorage.getItem('token') || '' : '';
+  const token = typeof window !== 'undefined' ? getSessionAuthFlag() || '' : '';
 
   const handleCreditDaysChange = (days: number) => {
     setCreditDays(days);

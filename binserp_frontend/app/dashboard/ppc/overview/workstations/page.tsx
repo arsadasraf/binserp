@@ -1,5 +1,6 @@
 "use client";
 
+import { getSessionAuthFlag } from "@/src/lib/session";
 import { useState, useEffect } from "react";
 import axios from "axios";
 import { API_BASE_URL } from "@/src/utils/config";
@@ -27,7 +28,7 @@ export default function WorkstationsOverviewPage() {
 
   const fetchData = async () => {
     try {
-      const token = localStorage.getItem("token");
+      const token = getSessionAuthFlag();
       const headers = { Authorization: `Bearer ${token}` };
 
       const [machinesRes, jobsRes] = await Promise.all([

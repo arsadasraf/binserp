@@ -1,5 +1,6 @@
 "use client";
 
+import { getSessionAuthFlag } from "@/src/lib/session";
 import React, { useState, useEffect, useMemo } from 'react';
 import { 
   X, Plus, Trash2, Package, User, Calendar, Hash, FileText, 
@@ -94,7 +95,7 @@ export default function JobWorkPOModal({
   isEditing = false,
   initialChallan
 }: JobWorkPOModalProps) {
-  const token = typeof window !== 'undefined' ? localStorage.getItem('token') || '' : '';
+  const token = typeof window !== 'undefined' ? getSessionAuthFlag() || '' : '';
 
   // Form States
   const [poNumber, setPoNumber] = useState<string>('');

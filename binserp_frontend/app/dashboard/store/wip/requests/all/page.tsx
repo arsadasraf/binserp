@@ -1,5 +1,6 @@
 "use client";
 
+import { getSessionAuthFlag } from "@/src/lib/session";
 import React, { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { useStoreData } from '@/src/features/store/components/hooks/useStoreData';
@@ -12,7 +13,7 @@ export default function AllRequestsPage() {
 
   useEffect(() => {
     if (typeof window !== "undefined") {
-      const storedToken = localStorage.getItem("token");
+      const storedToken = getSessionAuthFlag();
       if (!storedToken) {
         router.push("/login");
       } else {

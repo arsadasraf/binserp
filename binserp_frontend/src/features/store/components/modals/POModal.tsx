@@ -1,5 +1,6 @@
 "use client";
 
+import { getSessionAuthFlag } from "@/src/lib/session";
 import React, { useState, useEffect, useMemo } from 'react';
 import { 
     X, Plus, Trash2, Package, User, Calendar, Hash, FileText, 
@@ -15,7 +16,7 @@ import { computeDualUomLinePricing, syncQuantities, switchRateUnit, computePOTax
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000';
 
-export type POItemCategoryType = 'rm' | 'bo' | 'consumable' | 'service';
+export type POItemCategoryType = 'rm' | 'bo' | 'consumable' | 'fg' | 'service';
 
 const SERVICE_UOM_OPTIONS = [
     'Nos', 'PCS', 'SET', 'JOB', 'LOT', 'UNIT', 'SERVICE',
@@ -29,6 +30,7 @@ const SERVICE_UOM_OPTIONS = [
 export interface POLineItemEntry {
     itemType: POItemCategoryType;
     material?: string;
+    fgItem?: string;
     component?: string;
     materialName: string;
     description: string;
@@ -169,10 +171,11 @@ export default function POModal({
     const [mrpPlanId, setMrpPlanId] = useState<string>('');
     const [mrpPlanList, setMrpPlanList] = useState<any[]>([]);
 
-    // 3 distinct inventory feeds
+    // 4 distinct inventory feeds (RM, BO, Consumable, FG)
     const [rawMaterialsList, setRawMaterialsList] = useState<any[]>([]);
     const [boughtOutsList, setBoughtOutsList] = useState<any[]>([]);
     const [consumablesList, setConsumablesList] = useState<any[]>([]);
+    const [fgItemsList, setFgItemsList] = useState<any[]>([]);
 
     // Logistics & Packaging state
     const [transportType, setTransportType] = useState('Road Freight');
@@ -236,22 +239,24 @@ export default function POModal({
     // Fetch store prefix and inventory feeds
     useEffect(() => {
         if (isOpen) {
-            const token = typeof window !== 'undefined' ? localStorage.getItem('token') : null;
+            const token = typeof window !== 'undefined' ? getSessionAuthFlag() : null;
             if (!token) return;
 
             Promise.all([
                 apiGet('/api/store/raw-material', token).catch(() => []),
                 apiGet('/api/store/bought-out', token).catch(() => []),
                 apiGet('/api/store/consumable-item', token).catch(() => []),
+                apiGet('/api/store/fg-item', token).catch(() => []),
                 apiGet('/api/purchase/price-list', token).catch(() => ({ data: [] })),
                 apiGet('/api/store/prefix', token).catch(() => null),
                 apiGet('/api/store/category', token).catch(() => []),
                 apiGet('/api/store/location', token).catch(() => []),
                 apiGet('/api/purchase/mrp/plans', token).catch(() => ({ mrpPlans: [] })),
-            ]).then(([rmRes, boRes, conRes, plRes, prefixRes, catRes, locRes, mrpRes]) => {
+            ]).then(([rmRes, boRes, conRes, fgRes, plRes, prefixRes, catRes, locRes, mrpRes]) => {
                 setRawMaterialsList(Array.isArray(rmRes) ? rmRes : (rmRes?.rawMaterials || []));
                 setBoughtOutsList(Array.isArray(boRes) ? boRes : (boRes?.boughtOuts || []));
                 setConsumablesList(Array.isArray(conRes) ? conRes : (conRes?.consumables || conRes?.consumableItems || []));
+                setFgItemsList(Array.isArray(fgRes) ? fgRes : (fgRes?.fgItems || fgRes?.data || []));
                 const pl = Array.isArray(plRes?.data) ? plRes.data : (Array.isArray(plRes) ? plRes : []);
                 setFetchedPriceLists(pl);
                 setCategoriesList(Array.isArray(catRes) ? catRes : (catRes?.categories || []));
@@ -364,9 +369,20 @@ export default function POModal({
                             rate: rate,
                         });
 
+                        const rawRowType = String(item.itemType || '').toLowerCase().trim();
+                        const rowItemType: POItemCategoryType =
+                            rawRowType === 'fg' || rawRowType === 'finished_good' ? 'fg' :
+                            rawRowType === 'bo' || rawRowType === 'bought_out' ? 'bo' :
+                            rawRowType === 'consumable' ? 'consumable' :
+                            rawRowType === 'service' ? 'service' :
+                            rawRowType === 'rm' || rawRowType === 'raw_material' ? 'rm' :
+                            detectedCategory;
+                        const fgVal = typeof item.fgItem === 'object' ? item.fgItem?._id : (item.fgItem || (rowItemType === 'fg' ? matVal : ''));
+
                         return {
-                            itemType: detectedCategory,
-                            material: matVal,
+                            itemType: rowItemType,
+                            material: matVal || fgVal,
+                            fgItem: fgVal || undefined,
                             component: item.component || '',
                             materialName: savedName || 'Material Item',
                             description: savedDesc,
@@ -447,19 +463,23 @@ export default function POModal({
         }
     }, [isOpen, initialData, isEditing]);
 
-    // Handle PO Category Change at Top
+    // Handle PO Category Change at Top (preserves already-selected mixed-type rows unless switching to Service)
     const handlePoCategoryChange = (newCategory: POItemCategoryType) => {
         setPoCategory(newCategory);
-        setMaterialEntries(prev => prev.map(entry => ({
-            ...entry,
-            itemType: newCategory,
-            material: newCategory === 'service' ? '' : entry.material,
-            hasSecondaryUnit: newCategory === 'service' ? false : entry.hasSecondaryUnit,
-            secondaryUnit: newCategory === 'service' ? '' : entry.secondaryUnit,
-            unit: newCategory === 'service'
-                ? (!entry.unit || entry.unit === 'KG' || entry.unit === 'PCS' || entry.unit === 'NOS' ? 'Nos' : entry.unit)
-                : (entry.unit || (newCategory === 'rm' ? 'KG' : 'PCS')),
-        })));
+        setMaterialEntries(prev => prev.map(entry => {
+            const isBlankRow = !entry.material && !entry.materialName?.trim();
+            return {
+                ...entry,
+                itemType: newCategory === 'service' ? 'service' : (isBlankRow ? newCategory : entry.itemType),
+                material: newCategory === 'service' ? '' : entry.material,
+                fgItem: newCategory === 'service' ? undefined : entry.fgItem,
+                hasSecondaryUnit: newCategory === 'service' ? false : entry.hasSecondaryUnit,
+                secondaryUnit: newCategory === 'service' ? '' : entry.secondaryUnit,
+                unit: newCategory === 'service'
+                    ? (!entry.unit || entry.unit === 'KG' || entry.unit === 'PCS' || entry.unit === 'NOS' ? 'Nos' : entry.unit)
+                    : (entry.unit || (newCategory === 'rm' ? 'KG' : 'PCS')),
+            };
+        }));
     };
 
     // Combined vendor list including on-the-fly created vendors
@@ -588,62 +608,113 @@ export default function POModal({
         });
     };
 
-    // Material Dropdown Options: Show Material Name with Description (No code)
+    // Unified All-Item Lookup Map (RM + BO + Consumable + FG) & Badged Searchable Options
+    const effectiveFgList = useMemo(() => {
+        const merged = [...fgItemsList, ...(inHouseItems || [])];
+        const seen = new Set<string>();
+        return merged.filter((item: any) => {
+            const id = (item?._id || item?.id)?.toString();
+            if (!id || seen.has(id)) return false;
+            seen.add(id);
+            return true;
+        });
+    }, [fgItemsList, inHouseItems]);
+
+    const allItemsById = useMemo(() => {
+        const map = new Map<string, { item: any; resolvedType: POItemCategoryType }>();
+        rawMaterialsList.forEach((m: any) => {
+            const id = (m?._id || m?.id)?.toString();
+            if (id) map.set(id, { item: m, resolvedType: 'rm' });
+        });
+        boughtOutsList.forEach((m: any) => {
+            const id = (m?._id || m?.id)?.toString();
+            if (id && !map.has(id)) map.set(id, { item: m, resolvedType: 'bo' });
+        });
+        consumablesList.forEach((m: any) => {
+            const id = (m?._id || m?.id)?.toString();
+            if (id && !map.has(id)) map.set(id, { item: m, resolvedType: 'consumable' });
+        });
+        effectiveFgList.forEach((m: any) => {
+            const id = (m?._id || m?.id)?.toString();
+            if (id && !map.has(id)) map.set(id, { item: m, resolvedType: 'fg' });
+        });
+        return map;
+    }, [rawMaterialsList, boughtOutsList, consumablesList, effectiveFgList]);
+
     const rmOptions = useMemo(() => {
         return rawMaterialsList.map(item => ({
-            value: item._id,
-            label: `${item.name || 'Raw Material'}${item.description || item.descriptions ? ` — ${item.description || item.descriptions}` : ''}`
+            value: String(item._id),
+            label: `${item.name || 'Raw Material'}${item.description || item.descriptions ? ` — ${item.description || item.descriptions}` : ''}`,
+            description: item.description || item.descriptions || '',
+            badge: 'RM',
         }));
     }, [rawMaterialsList]);
 
     const boOptions = useMemo(() => {
         return boughtOutsList.map(item => ({
-            value: item._id,
-            label: `${item.name || 'Bought Out'}${item.description || item.descriptions ? ` — ${item.description || item.descriptions}` : ''}`
+            value: String(item._id),
+            label: `${item.name || 'Bought Out'}${item.description || item.descriptions ? ` — ${item.description || item.descriptions}` : ''}`,
+            description: item.description || item.descriptions || '',
+            badge: 'BO',
         }));
     }, [boughtOutsList]);
 
     const consumableOptions = useMemo(() => {
         return consumablesList.map(item => ({
-            value: item._id,
-            label: `${item.name || 'Consumable'}${item.description || item.descriptions ? ` — ${item.description || item.descriptions}` : ''}`
+            value: String(item._id),
+            label: `${item.name || 'Consumable'}${item.description || item.descriptions ? ` — ${item.description || item.descriptions}` : ''}`,
+            description: item.description || item.descriptions || '',
+            badge: 'Consumable',
         }));
     }, [consumablesList]);
 
-    const inHouseOptions = useMemo(() => {
-        return (inHouseItems || []).map((item: any) => ({
-            value: (item._id || item.id)?.toString(),
-            label: `${item.name || item.componentName || 'Component'}${item.description || item.descriptions ? ` — ${item.description || item.descriptions}` : ''}`
+    const fgOptions = useMemo(() => {
+        return effectiveFgList.map((item: any) => ({
+            value: String(item._id || item.id),
+            label: `${item.name || item.componentName || 'Finished Good'}${item.description || item.descriptions ? ` — ${item.description || item.descriptions}` : ''}`,
+            description: item.description || item.descriptions || '',
+            badge: 'FG',
         })).filter((o: any) => o.value);
-    }, [inHouseItems]);
+    }, [effectiveFgList]);
 
+    // Unified options across ALL 4 types (RM, BO, Consumable, FG) with the active PO category listed first
     const currentOptionsToUse = useMemo(() => {
-        if (poCategory === 'bo') return boOptions;
-        if (poCategory === 'consumable') return consumableOptions;
-        if (inHouseOptions.length > 0) return [...rmOptions, ...inHouseOptions];
-        return rmOptions;
-    }, [poCategory, rmOptions, boOptions, consumableOptions, inHouseOptions]);
+        if (poCategory === 'bo') return [...boOptions, ...rmOptions, ...consumableOptions, ...fgOptions];
+        if (poCategory === 'consumable') return [...consumableOptions, ...rmOptions, ...boOptions, ...fgOptions];
+        if (poCategory === 'fg') return [...fgOptions, ...rmOptions, ...boOptions, ...consumableOptions];
+        return [...rmOptions, ...boOptions, ...consumableOptions, ...fgOptions];
+    }, [poCategory, rmOptions, boOptions, consumableOptions, fgOptions]);
+
+    const renderItemTypeBadge = (itemType?: POItemCategoryType) => {
+        if (itemType === 'bo') {
+            return <span className="inline-flex items-center px-1.5 py-0.2 rounded text-[9.5px] font-extrabold bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300 border border-amber-200 dark:border-amber-800 shrink-0">BO</span>;
+        }
+        if (itemType === 'consumable') {
+            return <span className="inline-flex items-center px-1.5 py-0.2 rounded text-[9.5px] font-extrabold bg-violet-50 text-violet-700 dark:bg-violet-950/60 dark:text-violet-300 border border-violet-200 dark:border-violet-800 shrink-0">Consumable</span>;
+        }
+        if (itemType === 'fg') {
+            return <span className="inline-flex items-center px-1.5 py-0.2 rounded text-[9.5px] font-extrabold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 shrink-0">FG</span>;
+        }
+        if (itemType === 'service') {
+            return <span className="inline-flex items-center px-1.5 py-0.2 rounded text-[9.5px] font-extrabold bg-fuchsia-50 text-fuchsia-700 dark:bg-fuchsia-950/60 dark:text-fuchsia-300 border border-fuchsia-200 dark:border-fuchsia-800 shrink-0">Service</span>;
+        }
+        return <span className="inline-flex items-center px-1.5 py-0.2 rounded text-[9.5px] font-extrabold bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 shrink-0">RM</span>;
+    };
 
     const handleMaterialSelect = (index: number, selectedId: string) => {
         const currentEntry = materialEntries[index];
 
-        let foundItem: any = null;
-        if (poCategory === 'rm') {
-            foundItem = rawMaterialsList.find(m => (m._id || m.id)?.toString() === selectedId) ||
-                        (inHouseItems || []).find((m: any) => (m._id || m.id)?.toString() === selectedId);
-        } else if (poCategory === 'bo') {
-            foundItem = boughtOutsList.find(m => (m._id || m.id)?.toString() === selectedId);
-        } else if (poCategory === 'consumable') {
-            foundItem = consumablesList.find(m => (m._id || m.id)?.toString() === selectedId);
-        }
+        const lookup = allItemsById.get(String(selectedId));
+        const foundItem: any = lookup?.item || null;
+        const resolvedItemType: POItemCategoryType = lookup?.resolvedType || currentEntry.itemType || poCategory;
 
         const activePriceLists = (priceLists && priceLists.length > 0) ? priceLists : fetchedPriceLists;
         const priceConfig = activePriceLists.find((p: any) => 
-            (p.material?._id || p.material)?.toString() === selectedId
+            (p.material?._id || p.material || p.fgItem?._id || p.fgItem)?.toString() === String(selectedId)
         );
 
         const autoRate = priceConfig && priceConfig.price != null ? Number(priceConfig.price) : 0;
-        const autoUnit = (foundItem as any)?.unit || (typeof foundItem?.category === 'object' ? foundItem?.category?.unit : '') || currentEntry.unit || (poCategory === 'rm' ? 'KG' : 'PCS');
+        const autoUnit = (foundItem as any)?.unit || (typeof foundItem?.category === 'object' ? foundItem?.category?.unit : '') || currentEntry.unit || (resolvedItemType === 'rm' ? 'KG' : 'PCS');
         const autoCat = typeof foundItem?.category === 'object' ? foundItem?.category?.name : (foundItem?.category || currentEntry.category || '');
         const autoDesc = foundItem?.description || foundItem?.descriptions || foundItem?.specifications || currentEntry.description || '';
         const autoHsn = foundItem?.hsnCode || foundItem?.hsn || foundItem?.sacCode || currentEntry.hsnCode || '';
@@ -673,7 +744,9 @@ export default function POModal({
 
             updated[index] = {
                 ...updated[index],
+                itemType: resolvedItemType,
                 material: selectedId,
+                fgItem: resolvedItemType === 'fg' ? selectedId : undefined,
                 materialName: autoName,
                 description: autoDesc,
                 hsnCode: autoHsn,
@@ -1242,8 +1315,9 @@ export default function POModal({
                 });
 
                 return {
-                    itemType: poCategory,
+                    itemType: poCategory === 'service' ? 'service' : (item.itemType || poCategory),
                     material: item.material || undefined,
+                    fgItem: item.fgItem || (item.itemType === 'fg' ? item.material : undefined),
                     component: item.component || undefined,
                     materialName: item.materialName.trim(),
                     description: item.description || '',
@@ -1854,10 +1928,20 @@ export default function POModal({
                                                                 displayLabel={fullItemLabel || undefined}
                                                                 onChange={(val: any) => handleMaterialSelect(index, val)}
                                                                 hasError={Boolean(rowErrors.materialName || isDuplicate)}
-                                                                placeholder={`Select ${poCategory === 'rm' ? 'Raw Material' : poCategory === 'bo' ? 'Bought Out' : 'Consumable'}...`}
+                                                                placeholder="Search RM, BO, Consumable or FG..."
                                                             />
                                                         )}
                                                     </div>
+
+                                                    {/* Item Type Badge (RM / BO / Consumable / FG) */}
+                                                    {poCategory !== 'service' && entry.materialName && (
+                                                        <div className="flex items-center gap-1.5">
+                                                            {renderItemTypeBadge(entry.itemType)}
+                                                            {entry.category && (
+                                                                <span className="text-[10px] text-slate-400 truncate">{entry.category}</span>
+                                                            )}
+                                                        </div>
+                                                    )}
 
                                                     {/* Duplicate Item Real-time Warning Badge */}
                                                     {isDuplicate && (
@@ -2125,9 +2209,12 @@ export default function POModal({
                                         }`}
                                     >
                                         <div className="flex items-center justify-between pb-1.5 border-b border-slate-100 dark:border-slate-700">
-                                            <span className="text-xs font-bold text-cyan-700 dark:text-cyan-300 bg-cyan-50 dark:bg-cyan-950/60 px-2.5 py-0.5 rounded-lg">
-                                                Item #{index + 1}
-                                            </span>
+                                            <div className="flex items-center gap-1.5">
+                                                <span className="text-xs font-bold text-cyan-700 dark:text-cyan-300 bg-cyan-50 dark:bg-cyan-950/60 px-2.5 py-0.5 rounded-lg">
+                                                    Item #{index + 1}
+                                                </span>
+                                                {poCategory !== 'service' && entry.materialName && renderItemTypeBadge(entry.itemType)}
+                                            </div>
                                             <div className="flex items-center gap-1">
                                                 <button
                                                     type="button"
@@ -2174,7 +2261,7 @@ export default function POModal({
                                                     displayLabel={fullItemLabel || undefined}
                                                     onChange={(val: any) => handleMaterialSelect(index, val)}
                                                     hasError={Boolean(rowErrors.materialName || isDuplicate)}
-                                                    placeholder={`Select ${poCategory.toUpperCase()}...`}
+                                                    placeholder="Search RM, BO, Consumable or FG..."
                                                 />
                                             )}
                                         </div>

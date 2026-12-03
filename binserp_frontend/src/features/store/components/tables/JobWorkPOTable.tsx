@@ -1,5 +1,6 @@
 "use client";
 
+import { getSessionAuthFlag } from "@/src/lib/session";
 import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { 
   Search, Plus, Filter, Calendar, Download, Eye, Edit2, Trash2, 
@@ -62,7 +63,7 @@ export default function JobWorkPOTable({
   autoOpenEdit = false,
   onClearQueryParams
 }: JobWorkPOTableProps) {
-  const token = typeof window !== 'undefined' ? localStorage.getItem('token') || '' : '';
+  const token = typeof window !== 'undefined' ? getSessionAuthFlag() || '' : '';
   const { isTimeLockExpired, formatRemainingTime } = useTimeLockPolicy(token);
   const { isApprovalRequired } = useStoreApprovalSettings(token);
 

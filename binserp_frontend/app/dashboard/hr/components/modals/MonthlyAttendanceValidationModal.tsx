@@ -1,5 +1,6 @@
 "use client";
 
+import { getSessionAuthFlag } from "@/src/lib/session";
 import React, { useState, useEffect } from "react";
 import {
   X,
@@ -54,7 +55,7 @@ export default function MonthlyAttendanceValidationModal({
   const fetchMonthlyData = async () => {
     setLoading(true);
     try {
-      const token = localStorage.getItem("token");
+      const token = getSessionAuthFlag();
       const res = await axios.get(
         `${API_BASE_URL}/api/hr/attendance-validation/monthly`,
         {
@@ -185,7 +186,7 @@ export default function MonthlyAttendanceValidationModal({
   const handleSaveAll = async () => {
     setSaving(true);
     try {
-      const token = localStorage.getItem("token");
+      const token = getSessionAuthFlag();
       await axios.post(
         `${API_BASE_URL}/api/hr/attendance-validation/monthly`,
         {

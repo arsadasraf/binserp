@@ -1,5 +1,6 @@
 "use client";
 
+import { getSessionAuthFlag } from "@/src/lib/session";
 import { useState, useEffect, useMemo } from "react";
 import axios from "axios";
 import { API_BASE_URL } from "@/src/utils/config";
@@ -75,7 +76,7 @@ export default function QualityMaster() {
     const fetchStandards = async () => {
         setLoading(true);
         try {
-            const token = localStorage.getItem("token");
+            const token = getSessionAuthFlag();
             const res = await axios.get(`${API_BASE_URL}/api/quality/master`, {
                 headers: { Authorization: `Bearer ${token}` }
             });
@@ -98,7 +99,7 @@ export default function QualityMaster() {
         }
 
         try {
-            const token = localStorage.getItem("token");
+            const token = getSessionAuthFlag();
             const payload = { ...formData };
             if (payload._id === "") delete (payload as any)._id;
 
@@ -122,7 +123,7 @@ export default function QualityMaster() {
     const handleDelete = async (id: string) => {
         if (!confirm("Are you sure you want to delete this standard template?")) return;
         try {
-            const token = localStorage.getItem("token");
+            const token = getSessionAuthFlag();
             await axios.delete(`${API_BASE_URL}/api/quality/master/${id}`, {
                 headers: { Authorization: `Bearer ${token}` }
             });

@@ -1,5 +1,6 @@
 "use client";
 
+import { getSessionAuthFlag } from "@/src/lib/session";
 import { useState, useEffect, useRef, useCallback } from "react";
 import Webcam from "react-webcam";
 import axios from "axios";
@@ -42,7 +43,7 @@ export default function FaceDataMaster() {
     const fetchEmployees = async () => {
         setLoading(true);
         try {
-            const token = localStorage.getItem("token");
+            const token = getSessionAuthFlag();
             const response = await axios.get(
                 `${API_BASE_URL}/api/hr/employee`,
                 { headers: { Authorization: `Bearer ${token}` } }
@@ -82,7 +83,7 @@ export default function FaceDataMaster() {
 
         setTraining(true);
         try {
-            const token = localStorage.getItem("token");
+            const token = getSessionAuthFlag();
             const formData = new FormData();
             formData.append("employeeId", selectedEmployee);
 

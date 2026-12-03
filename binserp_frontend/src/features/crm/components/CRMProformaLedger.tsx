@@ -1,5 +1,6 @@
 "use client";
 
+import { getSessionAuthFlag } from "@/src/lib/session";
 import React, { useState, useEffect, useMemo } from "react";
 import { 
     Plus, Search, Filter, RefreshCw, Receipt, CheckCircle2, Clock, 
@@ -154,7 +155,7 @@ export default function CRMProformaLedger() {
     const fetchProformas = async () => {
         setLoading(true);
         try {
-            const token = localStorage.getItem("token");
+            const token = getSessionAuthFlag();
             let url = `/api/crm/proforma-invoices?search=${encodeURIComponent(search)}`;
             if (statusFilter !== "All") url += `&status=${encodeURIComponent(statusFilter)}`;
 
@@ -302,7 +303,7 @@ export default function CRMProformaLedger() {
         e.preventDefault();
         setSubmitting(true);
         try {
-            const token = localStorage.getItem("token");
+            const token = getSessionAuthFlag();
             const payload = {
                 ...formData,
                 subtotal,
@@ -353,7 +354,7 @@ export default function CRMProformaLedger() {
         if (!revisionTarget) return;
         setSubmitting(true);
         try {
-            const token = localStorage.getItem("token");
+            const token = getSessionAuthFlag();
             await apiPost(`/api/crm/proforma-invoices/${revisionTarget._id}/revision`, {
                 changeNotes: revisionChangeNotes,
                 items: formData.items,
@@ -385,7 +386,7 @@ export default function CRMProformaLedger() {
         if (!invTargetPI) return;
         setConvertingInvoice(true);
         try {
-            const token = localStorage.getItem("token");
+            const token = getSessionAuthFlag();
             const res = await apiPost(`/api/crm/proforma-invoices/${invTargetPI._id}/convert-to-invoice`, {
                 poReference
             }, token);
@@ -403,7 +404,7 @@ export default function CRMProformaLedger() {
     const handleDelete = async (id: string, piNo: string) => {
         if (!confirm(`Delete Proforma Invoice ${piNo}?`)) return;
         try {
-            const token = localStorage.getItem("token");
+            const token = getSessionAuthFlag();
             await apiDelete(`/api/crm/proforma-invoices/${id}`, token);
             fetchProformas();
         } catch (err) {

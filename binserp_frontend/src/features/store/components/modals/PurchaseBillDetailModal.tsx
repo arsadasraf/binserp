@@ -1,3 +1,4 @@
+import { getSessionAuthFlag } from "@/src/lib/session";
 import React, { useState, useMemo } from 'react';
 import { X, Printer, IndianRupee, Truck, Package, MessageSquare, Send, CheckCircle2, History, AlertCircle, FileText, ShieldCheck, Lock, Clock } from 'lucide-react';
 import { PurchaseBill } from '@/src/features/purchase/types/purchaseBill.types';
@@ -28,7 +29,7 @@ export default function PurchaseBillDetailModal({
     approvedAt?: string;
   } | null>(null);
 
-  const token = typeof window !== 'undefined' ? localStorage.getItem('token') || '' : '';
+  const token = typeof window !== 'undefined' ? getSessionAuthFlag() || '' : '';
   const { isApprovalRequired, canUserApprove, getApproverDisplay } = useStoreApprovalSettings(token);
 
   const currentUser = useMemo(() => {

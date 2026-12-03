@@ -75,6 +75,15 @@ export const getAllDCs = async (req, res) => {
 
     const formattedDcs = dcs.map(dc => {
       const docObj = dc.toObject ? dc.toObject() : { ...dc };
+      if (!docObj.dcType) docObj.dcType = 'sales';
+      if (Array.isArray(docObj.customerPoReferences) && docObj.customerPoReferences.length > 0) {
+        docObj.customerPoReferences = docObj.customerPoReferences.map(ref => {
+          if (ref && mongoose.Types.ObjectId.isValid(ref)) {
+            return poMap.get(ref.toString()) || ref;
+          }
+          return ref;
+        });
+      }
       if (docObj.customerPoReference && mongoose.Types.ObjectId.isValid(docObj.customerPoReference)) {
         const resolvedPoNumber = poMap.get(docObj.customerPoReference.toString());
         if (resolvedPoNumber) {

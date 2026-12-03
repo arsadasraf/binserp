@@ -1,5 +1,6 @@
 "use client";
 
+import { getSessionAuthFlag } from "@/src/lib/session";
 import { useState, useEffect, useMemo } from "react";
 import { useParams, useRouter } from "next/navigation";
 import Swal from "sweetalert2";
@@ -267,7 +268,7 @@ export default function RoleEditorPage() {
   const fetchRole = async () => {
     try {
       const res = await fetch(`${API_BASE_URL}/api/roles/${params.id}`, {
-        headers: { Authorization: `Bearer ${localStorage.getItem("token")}` }
+        headers: { Authorization: `Bearer ${getSessionAuthFlag()}` }
       });
       const data = await res.json();
       if (res.ok) {
@@ -382,7 +383,7 @@ export default function RoleEditorPage() {
         method,
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${localStorage.getItem("token")}`,
+          Authorization: `Bearer ${getSessionAuthFlag()}`,
         },
         body: JSON.stringify(payload)
       });

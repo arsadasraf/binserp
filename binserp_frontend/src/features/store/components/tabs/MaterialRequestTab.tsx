@@ -1,5 +1,6 @@
 "use client";
 
+import { getSessionAuthFlag } from "@/src/lib/session";
 import React, { useState, useEffect, useMemo } from 'react';
 import { 
   Plus, 
@@ -42,7 +43,7 @@ export default function MaterialRequestTab({
   onError,
   onSuccess
 }: MaterialRequestTabProps) {
-  const token = propToken || (typeof window !== 'undefined' ? localStorage.getItem('token') || '' : '');
+  const token = propToken || (typeof window !== 'undefined' ? getSessionAuthFlag() || '' : '');
   const { user, userType } = usePermission();
 
   const [loading, setLoading] = useState(true);

@@ -27,7 +27,7 @@ import {
 } from "lucide-react";
 
 import type { LucideIcon } from "lucide-react";
-import { clearSession } from "@/src/lib/session";
+import {clearSession, getSessionAuthFlag } from "@/src/lib/session";
 import { HeaderProvider, useHeader } from "@/src/context/HeaderContext";
 import { API_BASE_URL } from "@/src/utils/config";
 
@@ -62,7 +62,7 @@ const departmentNavMap: Record<string, NavItem> = {
     priority: 2,
   },
   Store: {
-    href: "/dashboard/store/inventory/rm-stock",
+    href: "/dashboard/store/inventory/all-stock",
     label: "Store",
     icon: Store,
     priority: 3,
@@ -273,7 +273,7 @@ function LayoutContent({ children }: { children: ReactNode }) {
 
   // Handle User Info, Company Name & Nav Resolution
   useEffect(() => {
-    const token = localStorage.getItem("token");
+    const token = getSessionAuthFlag();
     const userType = localStorage.getItem("userType");
     const userInfoStr = localStorage.getItem("userInfo");
 
@@ -369,7 +369,7 @@ function LayoutContent({ children }: { children: ReactNode }) {
   // Intercept Browser Back/Forward BFCache Restoration Post-Logout
   useEffect(() => {
     const handlePageShow = (e: PageTransitionEvent) => {
-      const token = localStorage.getItem("token");
+      const token = getSessionAuthFlag();
       const userType = localStorage.getItem("userType");
       if (!token && !userType) {
         window.location.replace("/login?logout=true");

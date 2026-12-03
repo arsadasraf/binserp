@@ -1,3 +1,4 @@
+import { getSessionAuthFlag } from "@/src/lib/session";
 import React, { useState, useEffect, useMemo } from 'react';
 import { X, Play, Factory, CheckCircle2, AlertCircle, CheckSquare, Square, Layers, Sparkles } from 'lucide-react';
 import Swal from 'sweetalert2';
@@ -55,7 +56,7 @@ export default function MoveToProductionModal({
 
   if (!isOpen || !plan) return null;
 
-  const authToken = token || (typeof window !== 'undefined' ? localStorage.getItem('token') || '' : '');
+  const authToken = token || (typeof window !== 'undefined' ? getSessionAuthFlag() || '' : '');
 
   // Calculate totals
   const totalSelectedCount = Object.values(lineConfigs).filter((c) => c.selected && c.quantityToMove > 0).length;
