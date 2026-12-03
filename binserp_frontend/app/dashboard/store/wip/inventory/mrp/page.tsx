@@ -4,7 +4,7 @@ import React, { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import WipInventoryTab from '@/src/features/store/components/tabs/WipInventoryTab';
 import LoadingSpinner from '@/src/components/LoadingSpinner';
-import { useStoreData } from '@/src/features/store/components/hooks/useStoreData';
+import { useGetStoreDataQuery } from '@/src/store/services/storeService';
 
 export default function MrpWipInventoryPage() {
   const router = useRouter();
@@ -22,7 +22,10 @@ export default function MrpWipInventoryPage() {
     }
   }, [router]);
 
-  const storeData = useStoreData("wip", "vendor", token);
+  const { data: companyInfoRaw } = useGetStoreDataQuery("company-info", { skip: !token });
+  const { data: vendorPriceLists = [] } = useGetStoreDataQuery("vendor-price-list", { skip: !token });
+  const { data: priceLists = [] } = useGetStoreDataQuery("price-list", { skip: !token });
+  const companyInfo = Array.isArray(companyInfoRaw) ? companyInfoRaw[0] : companyInfoRaw;
 
   if (!token) return <LoadingSpinner />;
 
@@ -45,12 +48,12 @@ export default function MrpWipInventoryPage() {
       )}
       <WipInventoryTab
         token={token}
-        companyInfo={storeData.companyInfo}
+        companyInfo={companyInfo}
         activeSubTab="mrp"
         title="MRP WIP Inventory"
         description="Comprehensive WIP tracking aggregated per MRP demand plan with live completion status"
-        vendorPriceLists={storeData.vendorPriceLists}
-        priceLists={storeData.priceLists}
+        vendorPriceLists={vendorPriceLists}
+        priceLists={priceLists}
         onError={handleError}
         onSuccess={handleSuccess}
       />

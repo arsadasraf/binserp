@@ -47,15 +47,30 @@ export const getWipInventory = async (req, res) => {
     const companyId = getCompanyId(req);
     const requestedType = (req.query.type || "rm").toLowerCase(); // 'rm', 'bo', 'fg', 'mrp-buckets', 'ledger'
 
-    // 1. Load All Master Items across all categories and live Main Store Inventory
+    // 1. Load All Master Items across all categories and live Main Store Inventory (lean + explicit field projections, excluding heavy photos/attachments)
     const [rawMaterialsList, boughtOutsList, rmBoList, fgItemsList, componentsList, categoriesList, inventoryList] = await Promise.all([
-      RawMaterial.find({ company: companyId }).populate("categoryId", "name").lean(),
-      BoughtOut.find({ company: companyId }).populate("categoryId", "name").lean(),
-      RmBoItem.find({ company: companyId }).populate("categoryId", "name").lean(),
-      FGItem.find({ company: companyId }).lean(),
-      Component.find({ company: companyId }).lean(),
-      Category.find({ company: companyId }).lean(),
-      Inventory.find({ company: companyId }).lean()
+      RawMaterial.find({ company: companyId })
+        .select("name code descriptions description specification grade remarks categoryId category unit hasSecondaryUnit secondaryUnit conversionFactor currentStock quantity updatedAt createdAt")
+        .populate("categoryId", "name")
+        .lean(),
+      BoughtOut.find({ company: companyId })
+        .select("name code descriptions description specification grade remarks categoryId category unit hasSecondaryUnit secondaryUnit conversionFactor currentStock quantity updatedAt createdAt")
+        .populate("categoryId", "name")
+        .lean(),
+      RmBoItem.find({ company: companyId })
+        .select("name code itemType descriptions description specification grade remarks categoryId category unit hasSecondaryUnit secondaryUnit conversionFactor currentStock quantity updatedAt createdAt")
+        .populate("categoryId", "name")
+        .lean(),
+      FGItem.find({ company: companyId })
+        .select("name componentName code componentCode type fgType componentType descriptions description specification grade remarks categoryId category unit hasSecondaryUnit secondaryUnit conversionFactor currentStock quantity updatedAt createdAt")
+        .lean(),
+      Component.find({ company: companyId })
+        .select("name componentName code componentCode type fgType componentType descriptions description specification grade remarks categoryId category unit hasSecondaryUnit secondaryUnit conversionFactor currentStock quantity updatedAt createdAt")
+        .lean(),
+      Category.find({ company: companyId }).select("name").lean(),
+      Inventory.find({ company: companyId })
+        .select("materialId materialCode materialName itemType categoryId unit hasSecondaryUnit secondaryUnit conversionFactor currentStock")
+        .lean()
     ]);
 
     const categoryMap = new Map(categoriesList.map(c => [c._id.toString(), c.name]));
@@ -111,9 +126,39 @@ export const getWipInventory = async (req, res) => {
       }).sort({ date: -1 }).lean()
     ]);
 
-    // Build Master WIP Registry Map (Key: material ID or clean material key)
+    // Build Master WIP Registry Map + O(1) lookup indexes (eliminates O(N*M) linear scans in findWipEntry)
     const masterWipMap = new Map();
+    const wipByTypeAndId = new Map();
+    const wipByTypeAndCode = new Map();
+    const wipByTypeAndName = new Map();
+    const wipByAnyId = new Map();
+    const wipByAnyCode = new Map();
+    const wipByAnyName = new Map();
     const allTransactionsLedger = [];
+
+    const indexWipEntry = (entry) => {
+      const t = entry.itemType;
+      const matId = entry.materialId;
+      const codeLower = entry.materialCode ? entry.materialCode.trim().toLowerCase() : "";
+      const nameLower = entry.materialName ? entry.materialName.trim().toLowerCase() : "";
+
+      if (matId) {
+        if (!wipByTypeAndId.has(`${t}_${matId}`)) wipByTypeAndId.set(`${t}_${matId}`, entry);
+        if (!wipByAnyId.has(matId)) wipByAnyId.set(matId, entry);
+      }
+      if (entry.id) {
+        if (!wipByTypeAndId.has(`${t}_${entry.id}`)) wipByTypeAndId.set(`${t}_${entry.id}`, entry);
+        if (!wipByAnyId.has(entry.id)) wipByAnyId.set(entry.id, entry);
+      }
+      if (codeLower) {
+        if (!wipByTypeAndCode.has(`${t}_${codeLower}`)) wipByTypeAndCode.set(`${t}_${codeLower}`, entry);
+        if (!wipByAnyCode.has(codeLower)) wipByAnyCode.set(codeLower, entry);
+      }
+      if (nameLower) {
+        if (!wipByTypeAndName.has(`${t}_${nameLower}`)) wipByTypeAndName.set(`${t}_${nameLower}`, entry);
+        if (!wipByAnyName.has(nameLower)) wipByAnyName.set(nameLower, entry);
+      }
+    };
 
     // Helper to resolve live store stock
     const getLiveStoreStock = (item, id, code, name) => {
@@ -167,7 +212,7 @@ export const getWipInventory = async (req, res) => {
 
       const key = `${type}_${id || name.trim().toLowerCase()}`;
       if (!masterWipMap.has(key)) {
-        masterWipMap.set(key, {
+        const newEntry = {
           id: key,
           materialId: id,
           materialCode: code,
@@ -198,7 +243,9 @@ export const getWipInventory = async (req, res) => {
           lastMovementDate: item.updatedAt || item.createdAt || new Date(),
           wipBatches: [],
           transactions: []
-        });
+        };
+        masterWipMap.set(key, newEntry);
+        indexWipEntry(newEntry);
       } else {
         const existing = masterWipMap.get(key);
         if (!existing.hasSecondaryUnit && hasSec) {
@@ -283,29 +330,33 @@ export const getWipInventory = async (req, res) => {
       }
     });
 
-    // Helper to find existing master item in WIP registry
+    // Helper to find existing master item in WIP registry in O(1) time (exact match priority preserved)
     const findWipEntry = (rawId, name, code, type) => {
       let idStr = rawId ? rawId.toString() : "";
       if (idStr.includes('_')) {
         idStr = idStr.split('_').slice(1).join('_');
       }
-      if (idStr && type && masterWipMap.has(`${type}_${idStr}`)) {
-        return masterWipMap.get(`${type}_${idStr}`);
-      }
-      // 1. Try matching with exact itemType
-      for (const entry of masterWipMap.values()) {
-        if (!type || entry.itemType === type) {
-          if (idStr && (entry.materialId === idStr || entry.id === idStr || entry.id === `${entry.itemType}_${idStr}`)) return entry;
-          if (code && entry.materialCode && entry.materialCode.trim().toLowerCase() === code.trim().toLowerCase()) return entry;
-          if (name && entry.materialName && entry.materialName.trim().toLowerCase() === name.trim().toLowerCase()) return entry;
+      const codeLower = code ? String(code).trim().toLowerCase() : "";
+      const nameLower = name ? String(name).trim().toLowerCase() : "";
+
+      if (type) {
+        if (idStr) {
+          const direct = masterWipMap.get(`${type}_${idStr}`) || wipByTypeAndId.get(`${type}_${idStr}`);
+          if (direct) return direct;
+        }
+        if (codeLower && wipByTypeAndCode.has(`${type}_${codeLower}`)) {
+          return wipByTypeAndCode.get(`${type}_${codeLower}`);
+        }
+        if (nameLower && wipByTypeAndName.has(`${type}_${nameLower}`)) {
+          return wipByTypeAndName.get(`${type}_${nameLower}`);
         }
       }
-      // 2. Cross-check other item types (e.g., issued as RM but categorized as BO or vice-versa)
-      for (const entry of masterWipMap.values()) {
-        if (idStr && (entry.materialId === idStr || entry.id === idStr || entry.id === `${entry.itemType}_${idStr}`)) return entry;
-        if (code && entry.materialCode && entry.materialCode.trim().toLowerCase() === code.trim().toLowerCase()) return entry;
-        if (name && entry.materialName && entry.materialName.trim().toLowerCase() === name.trim().toLowerCase()) return entry;
-      }
+
+      // Cross-check other item types (e.g., issued as RM but categorized as BO or vice-versa)
+      if (idStr && wipByAnyId.has(idStr)) return wipByAnyId.get(idStr);
+      if (codeLower && wipByAnyCode.has(codeLower)) return wipByAnyCode.get(codeLower);
+      if (nameLower && wipByAnyName.has(nameLower)) return wipByAnyName.get(nameLower);
+
       // If not found, dynamically create entry
       const dynamicKey = registerMasterItem({ _id: idStr, name, code, unit: 'PCS' }, type || 'rm');
       return masterWipMap.get(dynamicKey);

@@ -12,6 +12,11 @@ export const invoiceSchema = new mongoose.Schema(
       required: true,
       unique: true,
     },
+    invoiceType: {
+      type: String,
+      enum: ["sales", "jobwork", "service"],
+      default: "sales",
+    },
     date: {
       type: Date,
       required: true,
@@ -28,10 +33,21 @@ export const invoiceSchema = new mongoose.Schema(
     customerPoReference: {
       type: String,
     },
+    customerPoReferences: [
+      {
+        type: String,
+      },
+    ],
     incomingPO: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "IncomingPO",
     },
+    incomingPOs: [
+      {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: "IncomingPO",
+      },
+    ],
     customerAddress: String,
     customerGST: String,
     currency: {
@@ -70,12 +86,14 @@ export const invoiceSchema = new mongoose.Schema(
         },
         itemType: {
           type: String,
-          enum: ["fg", "rm", "bo", "consumable"],
+          enum: ["fg", "rm", "bo", "consumable", "jobwork", "service"],
           default: "fg",
         },
         itemCode: String,
         materialName: { type: String, required: true },
         hsnCode: String,
+        sacCode: String,
+        processType: String,
         quantity: { type: Number, required: true },
         unit: { type: String, default: "PCS" },
         rate: { type: Number, required: true },
@@ -86,6 +104,11 @@ export const invoiceSchema = new mongoose.Schema(
         poItemId: {
           type: mongoose.Schema.Types.ObjectId,
         },
+        poId: {
+          type: mongoose.Schema.Types.ObjectId,
+          ref: "IncomingPO",
+        },
+        poNumber: String,
       },
     ],
     subtotal: { type: Number, required: true },

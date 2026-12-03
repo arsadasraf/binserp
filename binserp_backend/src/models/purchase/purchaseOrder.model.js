@@ -59,7 +59,7 @@ export const purchaseOrderSchema = new mongoose.Schema(
     mrpNumber: String,
     poType: {
       type: String,
-      enum: ["standard", "jobwork"],
+      enum: ["standard", "jobwork", "service"],
       default: "standard",
       index: true,
     },
@@ -130,8 +130,8 @@ export const purchaseOrderSchema = new mongoose.Schema(
         itemType: {
           type: String,
           enum: [
-            "rm", "bo", "consumable", "raw_material", "bought_out", "component", "subassembly", "assembly", "custom",
-            "RM", "BO", "CONSUMABLE", "RAW_MATERIAL", "BOUGHT_OUT", "COMPONENT", "SUBASSEMBLY", "ASSEMBLY", "CUSTOM"
+            "rm", "bo", "consumable", "service", "raw_material", "bought_out", "component", "subassembly", "assembly", "custom",
+            "RM", "BO", "CONSUMABLE", "SERVICE", "RAW_MATERIAL", "BOUGHT_OUT", "COMPONENT", "SUBASSEMBLY", "ASSEMBLY", "CUSTOM"
           ],
           default: "rm",
           set: (v) => (typeof v === "string" ? v.toLowerCase() : "rm"),

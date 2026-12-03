@@ -177,9 +177,25 @@ export default function POTable({ data = [], onEdit, onDelete, onCreatePO, vendo
     const [isLoadingMrpPlans, setIsLoadingMrpPlans] = useState(false);
     const [localMrpMap, setLocalMrpMap] = useState<Record<string, { mrpNumber?: string; mrpPlanId?: any }>>({});
 
-    // Date Filtering & Column Filter State
+    // Local YYYY-MM-DD formatter (avoids UTC timezone off-by-one shift)
+    const formatLocalYMD = (d: Date) => {
+        const y = d.getFullYear();
+        const m = String(d.getMonth() + 1).padStart(2, '0');
+        const day = String(d.getDate()).padStart(2, '0');
+        return `${y}-${m}-${day}`;
+    };
+
+    const getLastTwoMonthsRange = () => {
+        const now = new Date();
+        return {
+            start: formatLocalYMD(new Date(now.getFullYear(), now.getMonth() - 1, 1)),
+            end: formatLocalYMD(new Date(now.getFullYear(), now.getMonth() + 1, 0)),
+        };
+    };
+
+    // Date Filtering & Column Filter State (Default: Last 2 Months)
     type DateMode = 'all' | 'day' | 'month' | 'year' | 'range';
-    const [dateMode, setDateMode] = useState<DateMode>('all');
+    const [dateMode, setDateMode] = useState<DateMode>('range');
     const [selectedDay, setSelectedDay] = useState<string>('');
     const [selectedMonth, setSelectedMonth] = useState<string>('');
     const [selectedYear, setSelectedYear] = useState<string>(() => {
@@ -187,24 +203,29 @@ export default function POTable({ data = [], onEdit, onDelete, onCreatePO, vendo
         const yr = d.getFullYear();
         return d.getMonth() >= 3 ? `FY-${yr}-${yr + 1}` : `FY-${yr - 1}-${yr}`;
     });
-    const [startDate, setStartDate] = useState<string>('');
-    const [endDate, setEndDate] = useState<string>('');
+    const [startDate, setStartDate] = useState<string>(() => getLastTwoMonthsRange().start);
+    const [endDate, setEndDate] = useState<string>(() => getLastTwoMonthsRange().end);
 
     // Column Filters (Excel-style)
-    const [poTypeFilter, setPoTypeFilter] = useState<'all' | 'standard' | 'jobwork'>('all');
+    const [poTypeFilter, setPoTypeFilter] = useState<'all' | 'standard' | 'jobwork' | 'service'>('all');
     const [colFilterType, setColFilterType] = useState<string[]>([]);
     const [colFilterVendor, setColFilterVendor] = useState<string[]>([]);
     const [colFilterStatus, setColFilterStatus] = useState<string[]>([]);
     const [tableSortConfig, setTableSortConfig] = useState<{ key: string; direction: 'asc' | 'desc' } | null>(null);
 
     const isJobWorkPO = (po: any) => String(po?.poType || '').toLowerCase() === 'jobwork';
+    const isServicePO = (po: any) => {
+        if (String(po?.poType || '').toLowerCase() === 'service') return true;
+        const firstType = Array.isArray(po?.items) && po.items.length > 0 ? String(po.items[0]?.itemType || '').toLowerCase() : '';
+        return firstType === 'service';
+    };
 
     // Date Presets & Quick Pickers Helper
-    const getTodayStr = () => new Date().toISOString().split('T')[0];
+    const getTodayStr = () => formatLocalYMD(new Date());
     const getYesterdayStr = () => {
         const d = new Date();
         d.setDate(d.getDate() - 1);
-        return d.toISOString().split('T')[0];
+        return formatLocalYMD(d);
     };
     const getCurrentMonthStr = () => {
         const d = new Date();
@@ -309,17 +330,20 @@ export default function POTable({ data = [], onEdit, onDelete, onCreatePO, vendo
     const poTypeCounts = useMemo(() => {
         let normal = 0;
         let jobwork = 0;
+        let service = 0;
         dateFilteredData.forEach(po => {
             if (isJobWorkPO(po)) jobwork++;
+            else if (isServicePO(po)) service++;
             else normal++;
         });
-        return { all: dateFilteredData.length, normal, jobwork };
+        return { all: dateFilteredData.length, normal, jobwork, service };
     }, [dateFilteredData]);
 
     const poTypeFilteredData = useMemo(() => {
         if (poTypeFilter === 'all') return dateFilteredData;
         if (poTypeFilter === 'jobwork') return dateFilteredData.filter(isJobWorkPO);
-        return dateFilteredData.filter(po => !isJobWorkPO(po));
+        if (poTypeFilter === 'service') return dateFilteredData.filter(isServicePO);
+        return dateFilteredData.filter(po => !isJobWorkPO(po) && !isServicePO(po));
     }, [dateFilteredData, poTypeFilter]);
 
     const uniqueItemCount = useMemo(() => {
@@ -647,8 +671,10 @@ export default function POTable({ data = [], onEdit, onDelete, onCreatePO, vendo
     };
 
     const getPoCategoryLabel = (item: any): string => {
+        if (isJobWorkPO(item)) return 'Job Work PO';
+        if (isServicePO(item)) return 'Service PO';
         const cat = getPoCategory(item);
-        return cat === 'RM' ? 'Raw Material (RM)' : cat === 'BO' ? 'Bought Out (BO)' : 'Consumable Item';
+        return `Purchase PO (${cat})`;
     };
 
     const getResolvedMrp = (item: any): string => {
@@ -664,19 +690,31 @@ export default function POTable({ data = [], onEdit, onDelete, onCreatePO, vendo
     };
 
     const mrpPlanOptions = useMemo<SearchableOption[]>(() => {
-        return (mrpPlanList || []).map((plan: any) => {
-            const num = plan.mrpNumber || plan.planNumber || 'MRP';
-            const title = plan.planNumber || plan.title || 'MRP Plan';
-            const st = plan.status || 'Active';
-            const cust = plan.customerName ? ` (${plan.customerName})` : '';
-            return {
-                value: num,
-                label: `${num} — ${title}${cust}`,
-                badge: st,
-                description: plan.description || `Target: ${plan.targetMonth || plan.targetDate || 'N/A'}`
-            };
-        });
-    }, [mrpPlanList]);
+        const inactiveStatuses = new Set(['completed', 'cancelled', 'closed']);
+        return (mrpPlanList || [])
+            .filter((plan: any) => {
+                const st = (plan.status || '').trim().toLowerCase();
+                if (!inactiveStatuses.has(st)) return true;
+                // Keep currently linked MRP visible when editing an existing PO's link
+                const num = plan.mrpNumber || plan.planNumber || '';
+                const isCurrentLink =
+                    (linkingMrpPlanId && String(plan._id || plan.id) === String(linkingMrpPlanId)) ||
+                    (linkingMrpNumber && num && String(num).trim().toLowerCase() === String(linkingMrpNumber).trim().toLowerCase());
+                return Boolean(isCurrentLink);
+            })
+            .map((plan: any) => {
+                const num = plan.mrpNumber || plan.planNumber || 'MRP';
+                const title = plan.planNumber || plan.title || 'MRP Plan';
+                const st = plan.status || 'Active';
+                const cust = plan.customerName ? ` (${plan.customerName})` : '';
+                return {
+                    value: num,
+                    label: `${num} — ${title}${cust}`,
+                    badge: st,
+                    description: plan.description || `Target: ${plan.targetMonth || plan.targetDate || 'N/A'}`
+                };
+            });
+    }, [mrpPlanList, linkingMrpPlanId, linkingMrpNumber]);
 
     const handleOpenLinkMrp = (item: any) => {
         setLinkingPO(item);
@@ -814,6 +852,8 @@ export default function POTable({ data = [], onEdit, onDelete, onCreatePO, vendo
             return `Calendar Year ${selectedYear.replace('CY-', '')}`;
         }
         if (dateMode === 'range') {
+            const l2m = getLastTwoMonthsRange();
+            if (startDate === l2m.start && endDate === l2m.end) return 'Last 2 Months';
             if (startDate && endDate) return `Range: ${startDate} to ${endDate}`;
             if (startDate) return `Since ${startDate}`;
             if (endDate) return `Until ${endDate}`;
@@ -855,14 +895,23 @@ export default function POTable({ data = [], onEdit, onDelete, onCreatePO, vendo
             return 'custom_month';
         }
         if (dateMode === 'year') return 'year';
-        if (dateMode === 'range') return 'range';
+        if (dateMode === 'range') {
+            const l2m = getLastTwoMonthsRange();
+            if (startDate === l2m.start && endDate === l2m.end) return 'last_2_months';
+            return 'range';
+        }
         return 'all';
-    }, [dateMode, selectedDay, selectedMonth]);
+    }, [dateMode, selectedDay, selectedMonth, startDate, endDate]);
 
     const handleDateFilterDropdownChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
         const val = e.target.value;
         if (val === 'all') {
             handleResetDateFilter();
+        } else if (val === 'last_2_months') {
+            const l2m = getLastTwoMonthsRange();
+            setDateMode('range');
+            setStartDate(l2m.start);
+            setEndDate(l2m.end);
         } else if (val === 'today') {
             setDateMode('day');
             setSelectedDay(getTodayStr());
@@ -974,29 +1023,44 @@ export default function POTable({ data = [], onEdit, onDelete, onCreatePO, vendo
         });
     }, [filteredData, tableSortConfig]);
 
-    // Metrics recalculates dynamically based on dateFilteredData and filteredData
-    const metrics = useMemo(() => {
+    // Helper to extract Actual (Excl. Tax), Tax (GST), and Total Value for a single PO
+    const getPOFinancials = (po: any) => {
+        const grandTotal = Number(po.grandTotal || po.totalAmount || po.amount || 0);
+        let tax = Number(
+            po.taxAmount ??
+            po.totalTax ??
+            ((Number(po.cgstAmount || 0) + Number(po.sgstAmount || 0) + Number(po.igstAmount || 0)) || 0)
+        );
+        if (!tax && Array.isArray(po.items) && po.items.length > 0) {
+            tax = po.items.reduce((sum: number, it: any) => {
+                const itTax = Number(it.taxAmount || 0);
+                if (itTax > 0) return sum + itTax;
+                const itAmt = Number(it.amount ?? (Number(it.quantity || 0) * Number(it.rate || 0)));
+                const itRate = Number(it.taxRate || it.gstRate || 0);
+                return sum + (itRate > 0 ? (itAmt * itRate) / 100 : 0);
+            }, 0);
+        }
+        if (tax > grandTotal && grandTotal > 0) {
+            tax = 0;
+        }
+        const actual = Math.max(0, grandTotal - tax);
+        return { actual, tax, grandTotal };
+    };
+
+    // Reusable PO KPI calculator (Actual / Tax / Total + Pending Value + Pipeline)
+    const computePOMetrics = (list: any[]) => {
         let totalItemsCount = 0;
         let totalPiecesCount = 0;
         let totalQuantity = 0;
+
+        let totalActualValue = 0;
+        let totalTaxValue = 0;
         let totalPOValue = 0;
 
-        filteredData.forEach((po: any) => {
-            const items = Array.isArray(po.items) && po.items.length > 0 
-                ? po.items 
-                : [{
-                    quantity: po.quantity || 1,
-                    pieceCount: po.pieceCount || po.count || 0
-                }];
-            
-            totalItemsCount += items.length;
-            items.forEach((it: any) => {
-                totalPiecesCount += Number(it.pieceCount || it.count || 0);
-                totalQuantity += Number(it.quantity || 0);
-            });
-
-            totalPOValue += Number(po.grandTotal || po.totalAmount || po.amount || 0);
-        });
+        let pendingActualValue = 0;
+        let pendingTaxValue = 0;
+        let pendingPOValue = 0;
+        let pendingPOsCount = 0;
 
         let releasedCount = 0;
         let approvedCount = 0;
@@ -1004,29 +1068,67 @@ export default function POTable({ data = [], onEdit, onDelete, onCreatePO, vendo
         let completedCount = 0;
         let cancelledCount = 0;
 
-        filteredData.forEach((po: any) => {
+        list.forEach((po: any) => {
+            const items = Array.isArray(po.items) && po.items.length > 0
+                ? po.items
+                : [{
+                    quantity: po.quantity || 1,
+                    pieceCount: po.pieceCount || po.count || 0
+                }];
+
+            totalItemsCount += items.length;
+            items.forEach((it: any) => {
+                totalPiecesCount += Number(it.pieceCount || it.count || 0);
+                totalQuantity += Number(it.quantity || 0);
+            });
+
+            const { actual, tax, grandTotal } = getPOFinancials(po);
+            totalActualValue += actual;
+            totalTaxValue += tax;
+            totalPOValue += grandTotal;
+
             const st = po.status || 'Released';
             if (st === 'Released') releasedCount++;
             else if (st === 'Approved') approvedCount++;
             else if (st === 'Partially Received') partiallyReceivedCount++;
             else if (st === 'Completed') completedCount++;
             else if (st === 'Cancelled') cancelledCount++;
+
+            if (st !== 'Completed' && st !== 'Cancelled') {
+                pendingPOsCount++;
+                pendingActualValue += actual;
+                pendingTaxValue += tax;
+                pendingPOValue += grandTotal;
+            }
         });
 
+        const round2 = (v: number) => Number(v.toFixed(2));
         return {
             totalPOs: dateFilteredData.length,
-            filteredCount: filteredData.length,
+            filteredCount: list.length,
             totalItemsCount,
             totalPiecesCount,
             totalQuantity,
-            totalPOValue,
+            totalActualValue: round2(totalActualValue),
+            totalTaxValue: round2(totalTaxValue),
+            totalPOValue: round2(totalPOValue),
+            pendingActualValue: round2(pendingActualValue),
+            pendingTaxValue: round2(pendingTaxValue),
+            pendingPOValue: round2(pendingPOValue),
+            pendingPOsCount,
             releasedCount,
             approvedCount,
             partiallyReceivedCount,
             completedCount,
             cancelledCount
         };
-    }, [dateFilteredData, filteredData]);
+    };
+
+    // Lazy KPI calculation: runs ONLY when KPI panel is opened (showDashboard === true) for fast page loads
+    const metrics = useMemo(() => {
+        if (!showDashboard) return null;
+        return computePOMetrics(filteredData);
+    }, [showDashboard, dateFilteredData, filteredData]);
 
     const isAnyFilterActive = Boolean(
         searchTerm || 
@@ -1053,34 +1155,63 @@ export default function POTable({ data = [], onEdit, onDelete, onCreatePO, vendo
     };
 
     const exportPOListToExcel = () => {
-        const exportData = sortedData.map((po: any, idx: number) => {
+        let sumActual = 0;
+        let sumTax = 0;
+        let sumGrand = 0;
+        let sumItems = 0;
+
+        const exportData: Record<string, any>[] = sortedData.map((po: any, idx: number) => {
             const items = Array.isArray(po.items) && po.items.length > 0 ? po.items : [];
             let pcs = 0;
             items.forEach((it: any) => pcs += Number(it.pieceCount || it.count || 0));
 
+            const { actual, tax, grandTotal } = getPOFinancials(po);
+            sumActual += actual;
+            sumTax += tax;
+            sumGrand += grandTotal;
+            sumItems += items.length || 1;
+
             return {
                 'S.No': idx + 1,
                 'PO Number': po.poNumber || '-',
-                'PO Type': isJobWorkPO(po) ? 'Job Work PO' : 'Normal PO',
+                'PO Type': isJobWorkPO(po) ? 'Job Work PO' : isServicePO(po) ? 'Service PO' : 'Purchase PO',
                 'Material Type': getPoCategoryLabel(po),
                 'PO Date': new Date(po.date || po.createdAt || Date.now()).toLocaleDateString('en-GB'),
                 'Vendor Name': getVendorNameStr(po),
                 'Items Count': items.length || 1,
                 'Total Piece Count': pcs > 0 ? `${pcs} Pcs` : '-',
-                'Grand Total (₹)': po.grandTotal || po.totalAmount || 0,
+                'Actual / Taxable (₹)': Number(actual.toFixed(2)),
+                'Tax / GST (₹)': Number(tax.toFixed(2)),
+                'Grand Total (₹)': Number(grandTotal.toFixed(2)),
                 'Status': po.status || 'Released',
                 'Created By': po.createdByName || po.createdBy?.name || 'Admin User'
             };
         });
 
+        exportData.push({
+            'S.No': '',
+            'PO Number': 'TOTAL',
+            'PO Type': `${sortedData.length} PO(s)`,
+            'Material Type': '',
+            'PO Date': '',
+            'Vendor Name': '',
+            'Items Count': sumItems,
+            'Total Piece Count': '',
+            'Actual / Taxable (₹)': Number(sumActual.toFixed(2)),
+            'Tax / GST (₹)': Number(sumTax.toFixed(2)),
+            'Grand Total (₹)': Number(sumGrand.toFixed(2)),
+            'Status': '',
+            'Created By': ''
+        });
+
         const ws = XLSX.utils.json_to_sheet(exportData);
         const wb = XLSX.utils.book_new();
         XLSX.utils.book_append_sheet(wb, ws, 'Purchase Orders');
-        XLSX.writeFile(wb, `Purchase_Orders_${dateMode}_${new Date().toISOString().split('T')[0]}.xlsx`);
+        XLSX.writeFile(wb, `Purchase_Orders_${activeDateDropdownValue}_${formatLocalYMD(new Date())}.xlsx`);
     };    return (
         <div className="w-full h-full flex-1 overflow-y-auto space-y-4 pb-28 sm:pb-20 pr-1 sm:pr-2 scroll-smooth">
-            {/* Top Dashboard: Dynamic KPI & Operations Summary (Default Hidden) */}
-            {showDashboard && (
+            {/* Top Dashboard: Dynamic KPI & Operations Summary (Lazy: calculated only when KPIs button is clicked) */}
+            {showDashboard && metrics && (
                 <div className="space-y-2 animate-in fade-in slide-in-from-top-2 duration-200">
                     <div className="flex items-center justify-between px-1">
                         <div className="flex items-center gap-2">
@@ -1099,93 +1230,118 @@ export default function POTable({ data = [], onEdit, onDelete, onCreatePO, vendo
                     </div>
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4">
-                        {/* Card 1: Total Outward POs */}
-                        <div className="bg-white dark:bg-slate-900 p-3.5 sm:p-4 rounded-2xl border border-gray-200 dark:border-slate-800 shadow-2xs flex items-center justify-between">
-                            <div className="min-w-0">
-                                <span className="text-[10px] sm:text-[11px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wider block truncate">
-                                    Total Outward POs
-                                </span>
-                                <div className="flex items-baseline gap-1.5 mt-0.5">
-                                    <span className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white font-mono">
-                                        {metrics.totalPOs}
+                        {/* Card 1: Total Order Value (Actual + Tax + Total) */}
+                        <div className="bg-white dark:bg-slate-900 p-3.5 sm:p-4 rounded-2xl border border-gray-200 dark:border-slate-800 shadow-2xs flex flex-col justify-between gap-2">
+                            <div className="flex items-start justify-between gap-2">
+                                <div className="min-w-0">
+                                    <span className="text-[10px] sm:text-[11px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wider block truncate">
+                                        Total Order Value
                                     </span>
-                                    {(searchTerm || colFilterStatus.length > 0 || colFilterVendor.length > 0 || colFilterType.length > 0) && (
-                                        <span className="text-[10px] sm:text-xs text-purple-600 dark:text-purple-400 font-bold bg-purple-50 dark:bg-purple-950/60 px-1.5 py-0.5 rounded-md truncate">
-                                            Shown: {metrics.filteredCount}
-                                        </span>
-                                    )}
+                                    <div className="text-lg sm:text-xl font-black text-emerald-600 dark:text-emerald-400 font-mono mt-0.5 truncate">
+                                        ₹{metrics.totalPOValue.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                    </div>
+                                    <span className="text-[10px] text-slate-400 dark:text-slate-500 block mt-0.5 truncate font-medium">
+                                        {metrics.filteredCount} PO(s) in filter
+                                    </span>
                                 </div>
-                                <span className="text-[10px] text-slate-400 dark:text-slate-500 block mt-0.5 truncate font-medium">
-                                    {metrics.totalPOs - metrics.completedCount - metrics.cancelledCount} Active in Pipeline
-                                </span>
+                                <div className="w-9 h-9 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 flex items-center justify-center text-emerald-600 dark:text-emerald-400 border border-emerald-100 dark:border-emerald-900/40 shrink-0">
+                                    <IndianRupee size={18} />
+                                </div>
                             </div>
-                            <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-2xl bg-purple-50 dark:bg-purple-950/50 flex items-center justify-center text-purple-600 dark:text-purple-400 border border-purple-100 dark:border-purple-900/40 shrink-0">
-                                <ShoppingCart size={20} className="sm:w-[22px] sm:h-[22px]" />
+                            <div className="pt-2 border-t border-slate-100 dark:border-slate-800 grid grid-cols-2 gap-1.5 text-[10.5px]">
+                                <div className="bg-slate-50 dark:bg-slate-800/60 px-2 py-1 rounded-lg">
+                                    <span className="text-slate-400 font-semibold block text-[9.5px] uppercase">Actual</span>
+                                    <span className="font-mono font-bold text-slate-700 dark:text-slate-200">
+                                        ₹{metrics.totalActualValue.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                    </span>
+                                </div>
+                                <div className="bg-emerald-50/70 dark:bg-emerald-950/40 px-2 py-1 rounded-lg">
+                                    <span className="text-emerald-600 dark:text-emerald-400 font-semibold block text-[9.5px] uppercase">Tax (GST)</span>
+                                    <span className="font-mono font-bold text-emerald-700 dark:text-emerald-300">
+                                        ₹{metrics.totalTaxValue.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                    </span>
+                                </div>
                             </div>
                         </div>
 
-                        {/* Card 2: Status Pipeline Breakdown */}
+                        {/* Card 2: Pending / Open PO Value (Actual + Tax + Total) */}
+                        <div className="bg-white dark:bg-slate-900 p-3.5 sm:p-4 rounded-2xl border border-gray-200 dark:border-slate-800 shadow-2xs flex flex-col justify-between gap-2">
+                            <div className="flex items-start justify-between gap-2">
+                                <div className="min-w-0">
+                                    <span className="text-[10px] sm:text-[11px] font-bold text-amber-600 dark:text-amber-400 uppercase tracking-wider block truncate">
+                                        Open / Pending Value
+                                    </span>
+                                    <div className="text-lg sm:text-xl font-black text-amber-600 dark:text-amber-400 font-mono mt-0.5 truncate">
+                                        ₹{metrics.pendingPOValue.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                    </div>
+                                    <span className="text-[10px] text-slate-400 dark:text-slate-500 block mt-0.5 truncate font-medium">
+                                        {metrics.pendingPOsCount} Active in Pipeline
+                                    </span>
+                                </div>
+                                <div className="w-9 h-9 rounded-xl bg-amber-50 dark:bg-amber-950/50 flex items-center justify-center text-amber-600 dark:text-amber-400 border border-amber-100 dark:border-amber-900/40 shrink-0">
+                                    <ShoppingCart size={18} />
+                                </div>
+                            </div>
+                            <div className="pt-2 border-t border-slate-100 dark:border-slate-800 grid grid-cols-2 gap-1.5 text-[10.5px]">
+                                <div className="bg-slate-50 dark:bg-slate-800/60 px-2 py-1 rounded-lg">
+                                    <span className="text-slate-400 font-semibold block text-[9.5px] uppercase">Actual</span>
+                                    <span className="font-mono font-bold text-slate-700 dark:text-slate-200">
+                                        ₹{metrics.pendingActualValue.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                    </span>
+                                </div>
+                                <div className="bg-amber-50/70 dark:bg-amber-950/40 px-2 py-1 rounded-lg">
+                                    <span className="text-amber-600 dark:text-amber-400 font-semibold block text-[9.5px] uppercase">Tax (GST)</span>
+                                    <span className="font-mono font-bold text-amber-700 dark:text-amber-300">
+                                        ₹{metrics.pendingTaxValue.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                    </span>
+                                </div>
+                            </div>
+                        </div>
+
+                        {/* Card 3: Status Pipeline Breakdown */}
                         <div className="bg-white dark:bg-slate-900 p-3.5 sm:p-4 rounded-2xl border border-gray-200 dark:border-slate-800 shadow-2xs flex items-center justify-between">
                             <div className="min-w-0">
                                 <span className="text-[10px] sm:text-[11px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wider block truncate">
                                     Status Pipeline
                                 </span>
-                                <div className="flex items-center gap-1.5 mt-1 flex-wrap">
+                                <div className="flex items-center gap-1.5 mt-1.5 flex-wrap">
                                     <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] sm:text-[11px] font-bold bg-cyan-50 text-cyan-700 dark:bg-cyan-950/60 dark:text-cyan-300 border border-cyan-200 dark:border-cyan-800/60">
                                         Rel: {metrics.releasedCount}
                                     </span>
                                     <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] sm:text-[11px] font-bold bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800/60">
                                         Appr: {metrics.approvedCount}
                                     </span>
-                                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] sm:text-[11px] font-bold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/60">
-                                        Done: {metrics.completedCount}
-                                    </span>
                                     <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] sm:text-[11px] font-bold bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300 border border-blue-200 dark:border-blue-800/60">
                                         Part: {metrics.partiallyReceivedCount}
                                     </span>
+                                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] sm:text-[11px] font-bold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/60">
+                                        Done: {metrics.completedCount}
+                                    </span>
                                 </div>
-                                <span className="text-[10px] text-slate-400 dark:text-slate-500 block mt-1 truncate font-medium">
-                                    Partially Recv: {metrics.partiallyReceivedCount}
+                                <span className="text-[10px] text-slate-400 dark:text-slate-500 block mt-1.5 truncate font-medium">
+                                    Cancelled: {metrics.cancelledCount} • Total: {metrics.filteredCount}
                                 </span>
                             </div>
-                            <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-2xl bg-indigo-50 dark:bg-indigo-950/50 flex items-center justify-center text-indigo-600 dark:text-indigo-400 border border-indigo-100 dark:border-indigo-900/40 shrink-0">
-                                <Layers size={20} className="sm:w-[22px] sm:h-[22px]" />
+                            <div className="w-9 h-9 rounded-xl bg-indigo-50 dark:bg-indigo-950/50 flex items-center justify-center text-indigo-600 dark:text-indigo-400 border border-indigo-100 dark:border-indigo-900/40 shrink-0">
+                                <Layers size={18} />
                             </div>
                         </div>
 
-                        {/* Card 3: Total Materials & Piece Count */}
+                        {/* Card 4: Total Materials & Piece Count */}
                         <div className="bg-white dark:bg-slate-900 p-3.5 sm:p-4 rounded-2xl border border-gray-200 dark:border-slate-800 shadow-2xs flex items-center justify-between">
                             <div className="min-w-0">
                                 <span className="text-[10px] sm:text-[11px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wider block truncate">
                                     Materials & Pieces
                                 </span>
-                                <div className="text-xl sm:text-2xl font-black text-amber-600 dark:text-amber-400 font-mono mt-0.5 truncate">
+                                <div className="text-xl sm:text-2xl font-black text-purple-600 dark:text-purple-400 font-mono mt-0.5 truncate">
                                     {metrics.totalPiecesCount > 0 ? `${metrics.totalPiecesCount} Pcs` : `${metrics.totalQuantity} Units`}
                                 </div>
                                 <span className="text-[10px] text-slate-400 dark:text-slate-500 block mt-0.5 truncate font-medium">
                                     {metrics.totalItemsCount} items across {metrics.filteredCount} PO(s)
                                 </span>
                             </div>
-                            <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-2xl bg-amber-50 dark:bg-amber-950/50 flex items-center justify-center text-amber-600 dark:text-amber-400 border border-amber-100 dark:border-amber-900/40 shrink-0">
-                                <Package size={20} className="sm:w-[22px] sm:h-[22px]" />
-                            </div>
-                        </div>
-
-                        {/* Card 4: Total Order Value */}
-                        <div className="bg-white dark:bg-slate-900 p-3.5 sm:p-4 rounded-2xl border border-gray-200 dark:border-slate-800 shadow-2xs flex items-center justify-between">
-                            <div className="min-w-0">
-                                <span className="text-[10px] sm:text-[11px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wider block truncate">
-                                    Total Order Value
-                                </span>
-                                <div className="text-xl sm:text-2xl font-black text-emerald-600 dark:text-emerald-400 font-mono mt-0.5 truncate">
-                                    ₹{metrics.totalPOValue.toLocaleString('en-IN', { maximumFractionDigits: 0 })}
-                                </div>
-                                <span className="text-[10px] text-emerald-600 dark:text-emerald-400 block mt-0.5 truncate font-semibold">
-                                    Pre-tax + GST & Freight
-                                </span>
-                            </div>
-                            <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-2xl bg-emerald-50 dark:bg-emerald-950/50 flex items-center justify-center text-emerald-600 dark:text-emerald-400 border border-emerald-100 dark:border-emerald-900/40 shrink-0">
-                                <IndianRupee size={20} className="sm:w-[22px] sm:h-[22px]" />
+                            <div className="w-9 h-9 rounded-xl bg-purple-50 dark:bg-purple-950/50 flex items-center justify-center text-purple-600 dark:text-purple-400 border border-purple-100 dark:border-purple-900/40 shrink-0">
+                                <Package size={18} />
                             </div>
                         </div>
                     </div>
@@ -1277,19 +1433,23 @@ export default function POTable({ data = [], onEdit, onDelete, onCreatePO, vendo
                         >
                             <BarChart3 size={14} className={showDashboard ? "text-purple-600 dark:text-purple-400" : "text-slate-500"} />
                             <span>{showDashboard ? "Hide" : "KPIs"}</span>
+                            <span className="px-1.5 py-0.2 rounded-full text-[10px] bg-purple-100 dark:bg-purple-900/60 text-purple-700 dark:text-purple-300 font-extrabold">
+                                {filteredData.length}
+                            </span>
                         </button>
 
                         {/* PO Type Filter Dropdown (All POs / Normal PO / Job Work PO) */}
                         <div className="relative flex-1 lg:flex-initial lg:w-44 min-w-0">
                             <select
                                 value={poTypeFilter}
-                                onChange={(e) => setPoTypeFilter(e.target.value as 'all' | 'standard' | 'jobwork')}
+                                onChange={(e) => setPoTypeFilter(e.target.value as 'all' | 'standard' | 'jobwork' | 'service')}
                                 className="w-full appearance-none pl-8 pr-7 py-2 text-xs font-bold bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-800 dark:text-slate-200 outline-none cursor-pointer focus:ring-2 focus:ring-indigo-500/20 truncate"
-                                title="Filter by PO Type (All, Normal PO, Job Work PO)"
+                                title="Filter by PO Type (All, Purchase PO, Job Work PO, Service PO)"
                             >
                                 <option value="all">All POs ({poTypeCounts.all})</option>
-                                <option value="standard">Normal PO ({poTypeCounts.normal})</option>
+                                <option value="standard">Purchase PO ({poTypeCounts.normal})</option>
                                 <option value="jobwork">Job Work PO ({poTypeCounts.jobwork})</option>
+                                <option value="service">Service PO ({poTypeCounts.service})</option>
                             </select>
                             <Layers className="absolute left-2.5 top-1/2 -translate-y-1/2 text-indigo-600 dark:text-indigo-400 pointer-events-none" size={13} />
                             <ChevronDown className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" size={13} />
@@ -1302,6 +1462,7 @@ export default function POTable({ data = [], onEdit, onDelete, onCreatePO, vendo
                                 onChange={handleDateFilterDropdownChange}
                                 className="w-full appearance-none pl-8 pr-7 py-2 text-xs font-bold bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-800 dark:text-slate-200 outline-none cursor-pointer focus:ring-2 focus:ring-purple-500/20 truncate"
                             >
+                                <option value="last_2_months">📅 Last 2 Months</option>
                                 <option value="all">📅 All Time</option>
                                 <option value="today">📅 Today</option>
                                 <option value="yesterday">📅 Yesterday</option>
@@ -1354,8 +1515,8 @@ export default function POTable({ data = [], onEdit, onDelete, onCreatePO, vendo
                     </div>
                 </div>
 
-                {/* Auxiliary Date Controls (When day, month, year, or range is selected) */}
-                {dateMode !== 'all' && (
+                {/* Auxiliary Date Controls (When day, month, year, or custom range is selected) */}
+                {dateMode !== 'all' && activeDateDropdownValue !== 'last_2_months' && (
                     <div className="w-full p-2 bg-slate-50 dark:bg-slate-800/60 rounded-xl border border-slate-200/80 dark:border-slate-700/80 flex items-center gap-1.5 max-w-full overflow-hidden animate-in fade-in duration-150">
                         {dateMode === 'day' && (
                             <>
@@ -1540,10 +1701,10 @@ export default function POTable({ data = [], onEdit, onDelete, onCreatePO, vendo
                                             </button>
                                         </div>
                                     </th>
-                                    <th className="px-4 py-3.5 w-44 bg-slate-50 dark:bg-slate-800">
+                                    <th className="px-4 py-3.5 w-48 bg-slate-50 dark:bg-slate-800">
                                         <ColumnFilter
                                             column="category"
-                                            title="Material Type"
+                                            title="PO Type"
                                             data={dateFilteredData}
                                             currentFilters={colFilterType}
                                             onFilterChange={setColFilterType}
@@ -1628,6 +1789,11 @@ export default function POTable({ data = [], onEdit, onDelete, onCreatePO, vendo
                                                                 Job Work
                                                             </span>
                                                         )}
+                                                        {isServicePO(item) && (
+                                                            <span className="px-1.5 py-0.5 rounded-md text-[9.5px] font-extrabold uppercase tracking-wide bg-violet-50 text-violet-700 border border-violet-200 dark:bg-violet-950/60 dark:text-violet-300 dark:border-violet-800">
+                                                                Service
+                                                            </span>
+                                                        )}
                                                     </div>
                                                     <span className="text-xs text-gray-500 font-medium mt-0.5">{poDate}</span>
                                                     {(() => {
@@ -1673,20 +1839,35 @@ export default function POTable({ data = [], onEdit, onDelete, onCreatePO, vendo
                                                 </div>
                                             </td>
 
-                                            {/* Dedicated Material Type Column */}
+                                            {/* Dedicated PO Type Column (with Material Type badge for Purchase POs) */}
                                             <td className="px-4 py-4">
-                                                {category === 'BO' ? (
-                                                    <span className="inline-flex items-center px-2.5 py-1 rounded-lg text-xs font-bold bg-indigo-50 text-indigo-700 border border-indigo-200 dark:bg-indigo-950/50 dark:text-indigo-300 dark:border-indigo-800 shadow-2xs">
-                                                        Bought Out (BO)
+                                                {isJobWorkPO(item) ? (
+                                                    <span className="inline-flex items-center px-2.5 py-1 rounded-lg text-xs font-bold bg-amber-50 text-amber-700 border border-amber-200 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-800 shadow-2xs">
+                                                        Job Work PO
                                                     </span>
-                                                ) : category === 'Consumable' ? (
-                                                    <span className="inline-flex items-center px-2.5 py-1 rounded-lg text-xs font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800 shadow-2xs">
-                                                        Consumable
+                                                ) : isServicePO(item) ? (
+                                                    <span className="inline-flex items-center px-2.5 py-1 rounded-lg text-xs font-bold bg-violet-50 text-violet-700 border border-violet-200 dark:bg-violet-950/50 dark:text-violet-300 dark:border-violet-800 shadow-2xs">
+                                                        Service PO
                                                     </span>
                                                 ) : (
-                                                    <span className="inline-flex items-center px-2.5 py-1 rounded-lg text-xs font-bold bg-cyan-50 text-cyan-700 border border-cyan-200 dark:bg-cyan-950/50 dark:text-cyan-300 dark:border-cyan-800 shadow-2xs">
-                                                        Raw Material (RM)
-                                                    </span>
+                                                    <div className="flex flex-col items-start gap-1">
+                                                        <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-bold bg-slate-100 text-slate-700 border border-slate-200 dark:bg-slate-800 dark:text-slate-200 dark:border-slate-700">
+                                                            Purchase PO
+                                                        </span>
+                                                        {category === 'BO' ? (
+                                                            <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10.5px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200 dark:bg-indigo-950/50 dark:text-indigo-300 dark:border-indigo-800 shadow-2xs">
+                                                                BO
+                                                            </span>
+                                                        ) : category === 'Consumable' ? (
+                                                            <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10.5px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800 shadow-2xs">
+                                                                Consumable
+                                                            </span>
+                                                        ) : (
+                                                            <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10.5px] font-bold bg-cyan-50 text-cyan-700 border border-cyan-200 dark:bg-cyan-950/50 dark:text-cyan-300 dark:border-cyan-800 shadow-2xs">
+                                                                RM
+                                                            </span>
+                                                        )}
+                                                    </div>
                                                 )}
                                             </td>
 
@@ -1904,29 +2085,48 @@ export default function POTable({ data = [], onEdit, onDelete, onCreatePO, vendo
                                     );
                                 })}
                             </tbody>
-                            {/* Sticky Table Footer Summary Row */}
+                            {/* Sticky Table Footer Summary Row (Lazy: totals appear when KPIs are opened) */}
                             <tfoot className="border-t-2 border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-bold text-xs text-slate-700 dark:text-slate-200 sticky bottom-0 z-10 shadow-2xs">
                                 <tr className="bg-slate-50 dark:bg-slate-800">
                                     <td className="px-6 py-3.5 text-slate-900 dark:text-white bg-slate-50 dark:bg-slate-800" colSpan={3}>
                                         <div className="flex items-center gap-2">
                                             <span>Summary Total:</span>
                                             <span className="font-mono bg-purple-100 dark:bg-purple-950/80 text-purple-700 dark:text-purple-300 px-2 py-0.5 rounded-full text-[11px]">
-                                                {metrics.filteredCount} / {metrics.totalPOs} PO(s)
+                                                {filteredData.length} / {dateFilteredData.length} PO(s)
                                             </span>
                                         </div>
                                     </td>
                                     <td className="px-6 py-3.5 bg-slate-50 dark:bg-slate-800">
-                                        <div className="flex items-center gap-2">
-                                            {metrics.totalPiecesCount > 0 && (
-                                                <span className="font-mono text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/50 px-2 py-0.5 rounded font-bold">
-                                                    {metrics.totalPiecesCount} Pcs
-                                                </span>
-                                            )}
-                                            <span>• {metrics.totalQuantity.toLocaleString()} Total Qty ({metrics.totalItemsCount} items)</span>
-                                        </div>
+                                        {metrics ? (
+                                            <div className="flex items-center gap-2">
+                                                {metrics.totalPiecesCount > 0 && (
+                                                    <span className="font-mono text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/50 px-2 py-0.5 rounded font-bold">
+                                                        {metrics.totalPiecesCount} Pcs
+                                                    </span>
+                                                )}
+                                                <span>• {metrics.totalQuantity.toLocaleString()} Total Qty ({metrics.totalItemsCount} items)</span>
+                                            </div>
+                                        ) : (
+                                            <button
+                                                type="button"
+                                                onClick={() => setShowDashboard(true)}
+                                                className="text-[11px] font-bold text-purple-600 dark:text-purple-400 hover:underline cursor-pointer"
+                                            >
+                                                Click KPIs to calculate totals &amp; tax breakdown
+                                            </button>
+                                        )}
                                     </td>
                                     <td className="px-6 py-3.5 text-right font-black font-mono text-purple-700 dark:text-purple-300 text-sm bg-slate-50 dark:bg-slate-800">
-                                        ₹{metrics.totalPOValue.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                        {metrics ? (
+                                            <div>
+                                                <div>₹{metrics.totalPOValue.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>
+                                                <div className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                                                    Act: ₹{metrics.totalActualValue.toLocaleString('en-IN', { maximumFractionDigits: 0 })} + Tax: ₹{metrics.totalTaxValue.toLocaleString('en-IN', { maximumFractionDigits: 0 })}
+                                                </div>
+                                            </div>
+                                        ) : (
+                                            <span className="text-xs font-medium text-slate-400">—</span>
+                                        )}
                                     </td>
                                     <td className="px-6 py-3.5 bg-slate-50 dark:bg-slate-800" colSpan={2}></td>
                                 </tr>

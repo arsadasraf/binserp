@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
-import { useStoreData } from '@/src/features/store/components/hooks/useStoreData';
+import { useGetStoreDataQuery } from '@/src/store/services/storeService';
 import JobWorkStore from '@/src/features/store/components/tabs/JobWorkStore';
 import LoadingSpinner from '@/src/components/LoadingSpinner';
 
@@ -22,17 +22,20 @@ export default function WipJobWorkPage() {
     }
   }, [router]);
 
-  const storeData = useStoreData("wip", "vendor", token);
+  // Targeted RTK Query hooks only (eliminates 14+ unrelated module fetches from useStoreData & removes render-blocking spinner)
+  const { data: vendors = [] } = useGetStoreDataQuery("vendor", { skip: !token });
+  const { data: jobWorkSuppliers = [] } = useGetStoreDataQuery("job-work-supplier", { skip: !token });
+  const { data: rawMaterials = [] } = useGetStoreDataQuery("raw-material", { skip: !token });
+  const { data: boughtOuts = [] } = useGetStoreDataQuery("bought-out", { skip: !token });
+  const { data: materials = [] } = useGetStoreDataQuery("rm-bo-item", { skip: !token });
+  const { data: consumables = [] } = useGetStoreDataQuery("consumable-item", { skip: !token });
+  const { data: inventoryList = [] } = useGetStoreDataQuery("inventory", { skip: !token });
+  const { data: fgItems = [] } = useGetStoreDataQuery("fg-item", { skip: !token });
+  const { data: mrpPlans = [] } = useGetStoreDataQuery("mrp", { skip: !token });
+  const { data: companyInfoRaw } = useGetStoreDataQuery("company-info", { skip: !token });
+  const companyInfo = Array.isArray(companyInfoRaw) ? companyInfoRaw[0] : companyInfoRaw;
 
   if (!token) return <LoadingSpinner />;
-  
-  if (storeData.loading) {
-    return (
-      <div className="flex justify-center items-center h-64">
-        <LoadingSpinner />
-      </div>
-    );
-  }
 
   const handleSuccess = (msg: string) => {
     setToast({ type: 'success', message: msg });
@@ -58,18 +61,18 @@ export default function WipJobWorkPage() {
         </div>
       )}
       <JobWorkStore
-        vendors={storeData.vendors}
-        jobWorkSuppliers={storeData.jobWorkSuppliers}
-        rawMaterials={storeData.rawMaterials}
-        boughtOuts={storeData.boughtOuts}
-        materials={storeData.materials}
-        consumables={storeData.consumables}
-        inventoryList={storeData.inventoryList}
-        inHouseItems={storeData.fgItems}
-        mrpPlans={storeData.mrpPlans}
+        vendors={vendors}
+        jobWorkSuppliers={jobWorkSuppliers}
+        rawMaterials={rawMaterials}
+        boughtOuts={boughtOuts}
+        materials={materials}
+        consumables={consumables}
+        inventoryList={Array.isArray(inventoryList) ? inventoryList : []}
+        inHouseItems={fgItems}
+        mrpPlans={mrpPlans}
         activeTab="wip"
         token={token}
-        companyInfo={storeData.companyInfo}
+        companyInfo={companyInfo}
         onError={handleError}
         onSuccess={handleSuccess}
       />

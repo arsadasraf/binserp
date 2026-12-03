@@ -31,10 +31,13 @@ interface ExtendedBillingModalProps extends BillingModalProps {
     fgItems?: any[];
 }
 
-export type ItemCategoryType = 'fg' | 'rm' | 'bo' | 'consumable';
+export type ItemCategoryType = 'fg' | 'rm' | 'bo' | 'consumable' | 'jobwork' | 'service';
+export type InvoiceType = 'sales' | 'jobwork' | 'service';
 
 interface InvoiceItemEntry {
     itemType: ItemCategoryType;
+    poId?: string;
+    poNumber?: string;
     poItemId?: string;
     fgItem?: string;
     rawMaterial?: string;
@@ -68,12 +71,14 @@ export default function BillingModal({
 }: ExtendedBillingModalProps) {
     const isPurchase = mode === "purchase";
     const [invoiceNumber, setInvoiceNumber] = useState("");
+    const [invoiceType, setInvoiceType] = useState<InvoiceType>("sales");
     const [date, setDate] = useState(new Date().toISOString().split("T")[0]);
     const [customer, setCustomer] = useState("");
     const [customerName, setCustomerName] = useState("");
     const [customerAddress, setCustomerAddress] = useState("");
     const [customerGST, setCustomerGST] = useState("");
     const [customerPoReference, setCustomerPoReference] = useState("");
+    const [selectedCustomerPoNumbers, setSelectedCustomerPoNumbers] = useState<string[]>([]);
     const [currency, setCurrency] = useState("INR");
     const [customExchangeRate, setCustomExchangeRate] = useState<number | undefined>(undefined);
     const [isEditingExchangeRate, setIsEditingExchangeRate] = useState(false);
@@ -401,6 +406,7 @@ export default function BillingModal({
             setCustomerGST("");
         }
         setCustomerPoReference("");
+        setSelectedCustomerPoNumbers([]);
         setShowPoItemsPreview(false);
         setSelectedPoItemKeys([]);
         clearError("customer");
@@ -528,55 +534,100 @@ export default function BillingModal({
         }
     };
 
-    // Selected PO unbilled items memo (for on-demand Preview & Fetch — never auto-overwrites by default)
+    // Selected POs unbilled items memo (supports multiple linked Customer POs; on-demand Preview & Fetch)
     const selectedPoUnbilledItems = useMemo(() => {
-        if (!customerPoReference) return [];
-        const selectedPO = customerPOs.find(p => p.poNumber === customerPoReference);
-        if (!selectedPO || !Array.isArray(selectedPO.items)) return [];
+        const activePoNumbers = selectedCustomerPoNumbers.length > 0
+            ? selectedCustomerPoNumbers
+            : (customerPoReference ? customerPoReference.split(",").map(s => s.trim()).filter(Boolean) : []);
+        if (activePoNumbers.length === 0) return [];
 
-        return selectedPO.items
-            .map((poItem: any, idx: number) => {
+        const results: Array<{
+            key: string;
+            poId: string;
+            poNumber: string;
+            poItem: any;
+            orderedQty: number;
+            billedQty: number;
+            remainingQty: number;
+        }> = [];
+
+        activePoNumbers.forEach((poNum) => {
+            const matchedPO = customerPOs.find(p => p.poNumber === poNum);
+            if (!matchedPO || !Array.isArray(matchedPO.items)) return;
+
+            matchedPO.items.forEach((poItem: any, idx: number) => {
                 const orderedQty = Number(poItem.quantity || 0);
                 const billedQty = Number(poItem.billedQuantity || 0);
                 const remainingQty = Math.max(0, orderedQty - billedQty);
-                const key = String(poItem._id || idx);
-                return { key, poItem, orderedQty, billedQty, remainingQty };
-            })
-            .filter((entry: { remainingQty: number }) => entry.remainingQty > 0);
-    }, [customerPoReference, customerPOs]);
+                if (remainingQty > 0) {
+                    const key = `${matchedPO._id || poNum}_${String(poItem._id || idx)}`;
+                    results.push({
+                        key,
+                        poId: String(matchedPO._id || ""),
+                        poNumber: matchedPO.poNumber,
+                        poItem,
+                        orderedQty,
+                        billedQty,
+                        remainingQty
+                    });
+                }
+            });
+        });
 
-    // Handle Customer PO Selection (links PO without auto-fetching items by default)
+        return results;
+    }, [selectedCustomerPoNumbers, customerPoReference, customerPOs]);
+
+    // Handle Customer PO Selection (multi-PO additive selector; never auto-overwrites items)
     const handleCustomerPoSelect = (poNumber: string) => {
-        setCustomerPoReference(poNumber);
-        setShowPoItemsPreview(false);
-
-        if (!poNumber) {
+        const trimmed = (poNumber || "").trim();
+        if (!trimmed) {
+            setSelectedCustomerPoNumbers([]);
+            setCustomerPoReference("");
+            setShowPoItemsPreview(false);
             setSelectedPoItemKeys([]);
             return;
         }
 
-        const selectedPO = customerPOs.find(p => p.poNumber === poNumber);
+        const nextList = selectedCustomerPoNumbers.includes(trimmed)
+            ? selectedCustomerPoNumbers
+            : [...selectedCustomerPoNumbers, trimmed];
+
+        setSelectedCustomerPoNumbers(nextList);
+        setCustomerPoReference(nextList.join(", "));
+
+        const selectedPO = customerPOs.find(p => p.poNumber === trimmed);
         if (selectedPO && Array.isArray(selectedPO.items)) {
-            const keys = selectedPO.items
+            const newKeys = selectedPO.items
                 .map((poItem: any, idx: number) => {
                     const remaining = Math.max(0, Number(poItem.quantity || 0) - Number(poItem.billedQuantity || 0));
-                    return remaining > 0 ? String(poItem._id || idx) : null;
+                    return remaining > 0 ? `${selectedPO._id || trimmed}_${String(poItem._id || idx)}` : null;
                 })
                 .filter(Boolean) as string[];
-            setSelectedPoItemKeys(keys);
-        } else {
-            setSelectedPoItemKeys([]);
+            setSelectedPoItemKeys(prev => Array.from(new Set([...prev, ...newKeys])));
         }
     };
 
-    // On-demand fetch of selected PO items into the Invoice line item list
+    const handleRemoveCustomerPo = (poNumToRemove: string) => {
+        const nextList = selectedCustomerPoNumbers.filter(p => p !== poNumToRemove);
+        setSelectedCustomerPoNumbers(nextList);
+        setCustomerPoReference(nextList.join(", "));
+
+        const removedPO = customerPOs.find(p => p.poNumber === poNumToRemove);
+        const prefix = `${removedPO?._id || poNumToRemove}_`;
+        setSelectedPoItemKeys(prev => prev.filter(k => !k.startsWith(prefix)));
+        if (nextList.length === 0) {
+            setShowPoItemsPreview(false);
+        }
+    };
+
+    // On-demand fetch of selected PO items into the Invoice line item list (preserves per-item poId & poNumber)
     const handleFetchSelectedPoItems = () => {
-        const toImport = selectedPoUnbilledItems.filter((entry: any) => selectedPoItemKeys.includes(entry.key));
+        const toImport = selectedPoUnbilledItems.filter((entry) => selectedPoItemKeys.includes(entry.key));
         if (toImport.length === 0) return;
 
         setInvoiceMaterialType('fg');
 
-        const populatedRows: InvoiceItemEntry[] = toImport.map(({ poItem, remainingQty }: { poItem: any; remainingQty: number }) => {
+        const populatedRows: InvoiceItemEntry[] = toImport.map(({ poId, poNumber, poItem, remainingQty }) => {
             const rate = Number(poItem.rate || poItem.pricePerQuantity || 0);
             const amt = remainingQty * rate;
             const taxAmt = amt * ((globalTaxRate || 18) / 100);
@@ -598,6 +649,8 @@ export default function BillingModal({
 
             return {
                 itemType: 'fg',
+                poId: poId || undefined,
+                poNumber: poNumber || undefined,
                 poItemId: poItem._id,
                 fgItem: fgId || undefined,
                 materialName: name,
@@ -614,7 +667,15 @@ export default function BillingModal({
             };
         });
 
-        setItems(populatedRows);
+        const isDefaultBlank = items.length === 1 && !items[0].materialName && !items[0].fgItem && !items[0].rawMaterial && !items[0].boughtOut && !items[0].consumableItem;
+        if (isDefaultBlank) {
+            setItems(populatedRows);
+        } else {
+            // Merge without duplicating already-imported poItemIds from the same PO
+            const existingKeys = new Set(items.filter(it => it.poItemId).map(it => `${it.poId || it.poNumber || ""}_${it.poItemId}`));
+            const freshRows = populatedRows.filter(r => !r.poItemId || !existingKeys.has(`${r.poId || r.poNumber || ""}_${r.poItemId}`));
+            setItems(freshRows.length > 0 ? [...items, ...freshRows] : items);
+        }
         setShowPoItemsPreview(false);
     };
 
@@ -630,7 +691,13 @@ export default function BillingModal({
             setCustomerName(initialData.customerName || (initialData.customer as any)?.name || (initialData.customer as any)?.companyName || "");
             setCustomerAddress(initialData.customerAddress || (initialData.customer as any)?.address || "");
             setCustomerGST(initialData.customerGST || (initialData.customer as any)?.gstNumber || "");
-            setCustomerPoReference(initialData.customerPoReference || "");
+            const initPoRefs: string[] = Array.isArray((initialData as any).customerPoReferences) && (initialData as any).customerPoReferences.length > 0
+                ? (initialData as any).customerPoReferences.map((s: any) => String(s).trim()).filter(Boolean)
+                : (initialData.customerPoReference
+                    ? String(initialData.customerPoReference).split(",").map(s => s.trim()).filter(Boolean)
+                    : []);
+            setSelectedCustomerPoNumbers(initPoRefs);
+            setCustomerPoReference(initPoRefs.join(", "));
             setCurrency(initialData.currency || (initialData as any).po?.currency || (initialData as any).dc?.currency || "INR");
             setCustomExchangeRate((initialData as any).exchangeRateToINR);
             setTransportationType((initialData as any).transportationType || "Road Transport");
@@ -663,6 +730,11 @@ export default function BillingModal({
                 fetchOpenCustomerPOs(custId);
             }
 
+            const initInvType = (initialData as any).invoiceType;
+            setInvoiceType(
+                initInvType === 'jobwork' || initInvType === 'service' ? initInvType : 'sales'
+            );
+
             if (initialData.items && initialData.items.length > 0) {
                 setItems(initialData.items.map((i: any) => {
                     const itemId = i.fgItem?._id || i.fgItem || i.rawMaterial?._id || i.rawMaterial || i.boughtOut?._id || i.boughtOut || i.consumableItem?._id || i.consumableItem || i.material || "";
@@ -687,6 +759,8 @@ export default function BillingModal({
 
                     return {
                         itemType: detectedType,
+                        poId: i.poId || undefined,
+                        poNumber: i.poNumber || undefined,
                         poItemId: i.poItemId,
                         fgItem: detectedType === 'fg' ? itemId : undefined,
                         rawMaterial: detectedType === 'rm' ? itemId : undefined,
@@ -730,12 +804,14 @@ export default function BillingModal({
             }
         } else {
             setInvoiceNumber(generateInvoiceNumber());
+            setInvoiceType("sales");
             setDate(new Date().toISOString().split("T")[0]);
             setCustomer("");
             setCustomerName("");
             setCustomerAddress("");
             setCustomerGST("");
             setCustomerPoReference("");
+            setSelectedCustomerPoNumbers([]);
             setCurrency("INR");
             setCustomExchangeRate(undefined);
             setTransportationType("Road Transport");
@@ -824,20 +900,22 @@ export default function BillingModal({
         clearError(`item_${index}_quantity`);
     };
 
-    // Add New Item (Uses currently selected invoiceMaterialType)
+    // Add New Item (Uses currently selected invoiceType / invoiceMaterialType)
     const addItem = () => {
+        const isJobWork = invoiceType === 'jobwork';
+        const isService = invoiceType === 'service';
         setItems([
             ...items,
             {
-                itemType: invoiceMaterialType,
+                itemType: isJobWork ? 'jobwork' : isService ? 'service' : invoiceMaterialType,
                 fgItem: "",
                 rawMaterial: "",
                 boughtOut: "",
                 consumableItem: "",
                 materialName: "",
-                hsnCode: "",
+                hsnCode: isJobWork ? "9988" : "",
                 quantity: 1,
-                unit: invoiceMaterialType === 'rm' ? 'KGS' : 'PCS',
+                unit: isService ? 'Nos' : (invoiceMaterialType === 'rm' ? 'KGS' : 'PCS'),
                 rate: 0,
                 amount: 0,
                 taxRate: globalTaxRate || 18,
@@ -922,13 +1000,16 @@ export default function BillingModal({
             fg: "FG inventory",
             rm: "Raw Material (RM)",
             bo: "Bought-Out (BO)",
-            consumable: "Consumable"
+            consumable: "Consumable",
+            jobwork: "Job Work",
+            service: "Service"
         };
+        const isNonInventoryInvoice = invoiceType === 'jobwork' || invoiceType === 'service';
 
         items.forEach((item, index) => {
             const itemId = item.fgItem || item.rawMaterial || item.boughtOut || item.consumableItem;
-            if (!itemId && !item.materialName) {
-                errors[`item_${index}_id`] = 'Item selection is required';
+            if (!itemId && !item.materialName?.trim()) {
+                errors[`item_${index}_id`] = isNonInventoryInvoice ? 'Service / Job Work name is required' : 'Item selection is required';
                 return;
             }
 
@@ -937,8 +1018,8 @@ export default function BillingModal({
                 return;
             }
 
-            // Client-side stock guard for new sales invoices (backend also validates net stock on edit)
-            if (!isPurchase && !isEditing && status !== "Cancelled" && item.availableStock !== undefined && Number(item.quantity) > Number(item.availableStock)) {
+            // Client-side stock guard for new sales invoices (skipped for Job Work & Service invoices)
+            if (!isNonInventoryInvoice && !isPurchase && !isEditing && status !== "Cancelled" && item.availableStock !== undefined && Number(item.quantity) > Number(item.availableStock)) {
                 const msg = `Requested quantity (${Number(item.quantity)} ${item.unit || 'PCS'}) exceeds available ${categoryLabelMap[item.itemType || 'fg'] || 'inventory'} stock (${Number(item.availableStock)} ${item.unit || 'PCS'}) for '${item.materialName || 'Item'}'.`;
                 errors[`item_${index}_quantity`] = `Max available: ${Number(item.availableStock)} ${item.unit || 'PCS'}`;
                 if (!stockErrorMsg) stockErrorMsg = msg;
@@ -965,11 +1046,13 @@ export default function BillingModal({
         setFormErrors({});
 
         const payloadItems = items.map(entry => {
+            const resolvedItemType = invoiceType === 'jobwork' ? 'jobwork' : invoiceType === 'service' ? 'service' : (entry.itemType || 'fg');
             const itemPayload: any = {
-                itemType: entry.itemType || 'fg',
+                itemType: resolvedItemType,
                 materialName: entry.materialName,
                 itemCode: entry.itemCode,
                 hsnCode: entry.hsnCode,
+                sacCode: isNonInventoryInvoice ? entry.hsnCode : undefined,
                 quantity: entry.quantity,
                 unit: entry.unit,
                 rate: entry.rate || 0,
@@ -978,16 +1061,21 @@ export default function BillingModal({
                 taxAmount: entry.taxAmount || 0,
                 description: entry.description,
             };
+            if (entry.poId) itemPayload.poId = entry.poId;
+            if (entry.poNumber) itemPayload.poNumber = entry.poNumber;
             if (entry.poItemId) itemPayload.poItemId = entry.poItemId;
-            if (entry.fgItem) itemPayload.fgItem = entry.fgItem;
-            if (entry.rawMaterial) itemPayload.rawMaterial = entry.rawMaterial;
-            if (entry.boughtOut) itemPayload.boughtOut = entry.boughtOut;
-            if (entry.consumableItem) itemPayload.consumableItem = entry.consumableItem;
+            if (!isNonInventoryInvoice) {
+                if (entry.fgItem) itemPayload.fgItem = entry.fgItem;
+                if (entry.rawMaterial) itemPayload.rawMaterial = entry.rawMaterial;
+                if (entry.boughtOut) itemPayload.boughtOut = entry.boughtOut;
+                if (entry.consumableItem) itemPayload.consumableItem = entry.consumableItem;
+            }
             return itemPayload;
         });
 
         const payload: any = {
             invoiceNumber,
+            invoiceType,
             date,
             customerName,
             customerAddress,
@@ -1031,7 +1119,24 @@ export default function BillingModal({
                 payload.customer = customer;
             }
         }
-        if (customerPoReference) payload.customerPoReference = customerPoReference;
+        const finalPoRefs = selectedCustomerPoNumbers.length > 0
+            ? selectedCustomerPoNumbers
+            : (customerPoReference ? customerPoReference.split(",").map(s => s.trim()).filter(Boolean) : []);
+        if (finalPoRefs.length > 0) {
+            payload.customerPoReferences = finalPoRefs;
+            payload.customerPoReference = finalPoRefs.join(", ");
+            const resolvedPoIds = finalPoRefs
+                .map(poNum => customerPOs.find(p => p.poNumber === poNum)?._id)
+                .filter(Boolean);
+            if (resolvedPoIds.length > 0) {
+                payload.incomingPOs = resolvedPoIds;
+                payload.incomingPO = resolvedPoIds[0];
+            }
+        } else {
+            payload.customerPoReferences = [];
+            payload.customerPoReference = "";
+            payload.incomingPOs = [];
+        }
 
         if (isPurchase) {
             payload.billType = selectedJobWorkId ? "job-work-service" : "material";
@@ -1103,7 +1208,9 @@ export default function BillingModal({
         fg: "Finished Goods (FG)",
         rm: "Raw Material (RM)",
         bo: "Bought-Out (BO)",
-        consumable: "Consumables"
+        consumable: "Consumables",
+        jobwork: "Job Work",
+        service: "Service"
     };
 
     return (
@@ -1132,6 +1239,56 @@ export default function BillingModal({
                         <X size={18} />
                     </button>
                 </div>
+
+                {/* Segmented Floating Pill Invoice Type Selector (Sales / Job Work / Service) */}
+                {!isPurchase && (
+                    <div className="px-6 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex flex-wrap items-center justify-between gap-2 shrink-0">
+                        <div className="flex overflow-x-auto max-w-full no-scrollbar bg-slate-50 dark:bg-slate-950 p-1 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs gap-1 scroll-smooth touch-pan-x shrink-0 w-fit">
+                            {(
+                                [
+                                    { id: 'sales', label: 'Sales Invoice' },
+                                    { id: 'jobwork', label: 'Job Work Invoice' },
+                                    { id: 'service', label: 'Service Invoice' },
+                                ] as Array<{ id: InvoiceType; label: string }>
+                            ).map((t) => {
+                                const isActive = invoiceType === t.id;
+                                return (
+                                    <button
+                                        key={t.id}
+                                        type="button"
+                                        onClick={() => {
+                                            setInvoiceType(t.id);
+                                            if (t.id === 'jobwork' || t.id === 'service') {
+                                                const nextItemType: ItemCategoryType = t.id;
+                                                setItems(prev => prev.map(it => ({
+                                                    ...it,
+                                                    itemType: nextItemType,
+                                                    unit: t.id === 'service' && (!it.unit || it.unit === 'PCS') ? 'Nos' : it.unit,
+                                                    hsnCode: t.id === 'jobwork' && !it.hsnCode ? '9988' : it.hsnCode,
+                                                    availableStock: undefined
+                                                })));
+                                            }
+                                        }}
+                                        className={`flex items-center justify-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all duration-150 whitespace-nowrap shrink-0 active:scale-95 cursor-pointer ${
+                                            isActive
+                                                ? 'bg-gradient-to-r from-indigo-600 to-blue-600 text-white shadow-sm shadow-indigo-500/25'
+                                                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800/60'
+                                        }`}
+                                    >
+                                        <span>{t.label}</span>
+                                    </button>
+                                );
+                            })}
+                        </div>
+                        <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                            {invoiceType === 'sales'
+                                ? 'Standard product invoice with inventory stock tracking'
+                                : invoiceType === 'jobwork'
+                                ? 'Subcontract / Job Work processing charges (no stock deduction)'
+                                : 'Service / Freight / Maintenance invoice (no stock deduction)'}
+                        </span>
+                    </div>
+                )}
 
                 <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto p-3.5 sm:p-6 space-y-4 sm:space-y-6">
 
@@ -1225,7 +1382,7 @@ export default function BillingModal({
                                 </div>
                                 <SearchableSelect
                                     options={customerPoOptions}
-                                    value={customerPoReference}
+                                    value=""
                                     onChange={handleCustomerPoSelect}
                                     placeholder={
                                         !customer 
@@ -1233,8 +1390,10 @@ export default function BillingModal({
                                             : isLoadingCustomerPOs 
                                                 ? "Loading open POs..." 
                                                 : customerPOs.length === 0 
-                                                    ? "No open POs found" 
-                                                    : "Select Customer PO..."
+                                                    ? "Type or add PO ref..." 
+                                                    : selectedCustomerPoNumbers.length > 0
+                                                        ? `+ Add another PO (${selectedCustomerPoNumbers.length} linked)...`
+                                                        : "Select / Add Customer PO(s)..."
                                     }
                                     disabled={!customer || isLoadingCustomerPOs}
                                     allowCustom={true}
@@ -1259,15 +1418,32 @@ export default function BillingModal({
                         </div>
                     </div>
 
-                    {/* Customer PO banner & On-Demand PO Items Preview/Fetch */}
-                    {customerPoReference && (
+                    {/* Multi-PO Banner & On-Demand PO Items Preview/Fetch */}
+                    {selectedCustomerPoNumbers.length > 0 && (
                         <div className="space-y-2">
                             <div className="flex flex-wrap items-center justify-between gap-2 bg-indigo-50/70 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800/80 px-4 py-2.5 rounded-xl text-xs text-indigo-900 dark:text-indigo-200">
-                                <div className="flex items-center gap-2">
-                                    <span className="font-semibold text-slate-600 dark:text-slate-300">Linked PO:</span>
-                                    <span className="font-bold text-indigo-700 dark:text-indigo-300 font-mono">{customerPoReference}</span>
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                    <span className="font-semibold text-slate-600 dark:text-slate-300 mr-1">
+                                        Linked PO{selectedCustomerPoNumbers.length > 1 ? `s (${selectedCustomerPoNumbers.length})` : ""}:
+                                    </span>
+                                    {selectedCustomerPoNumbers.map((poNum) => (
+                                        <span
+                                            key={poNum}
+                                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white dark:bg-slate-900 border border-indigo-300 dark:border-indigo-700 text-indigo-700 dark:text-indigo-300 font-mono font-bold text-[11px] shadow-2xs"
+                                        >
+                                            <span>{poNum}</span>
+                                            <button
+                                                type="button"
+                                                onClick={() => handleRemoveCustomerPo(poNum)}
+                                                className="text-slate-400 hover:text-rose-600 transition-colors cursor-pointer"
+                                                title={`Unlink ${poNum}`}
+                                            >
+                                                <X size={11} />
+                                            </button>
+                                        </span>
+                                    ))}
                                     {selectedPoUnbilledItems.length > 0 && (
-                                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+                                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 ml-1">
                                             {selectedPoUnbilledItems.length} Pending Item{selectedPoUnbilledItems.length > 1 ? "s" : ""}
                                         </span>
                                     )}
@@ -1286,13 +1462,14 @@ export default function BillingModal({
                                     <button
                                         type="button"
                                         onClick={() => {
+                                            setSelectedCustomerPoNumbers([]);
                                             setCustomerPoReference("");
                                             setShowPoItemsPreview(false);
                                             setSelectedPoItemKeys([]);
                                         }}
                                         className="text-indigo-600 dark:text-indigo-400 hover:underline font-bold text-[11px] ml-1 cursor-pointer"
                                     >
-                                        Clear Link
+                                        Clear All
                                     </button>
                                 </div>
                             </div>
@@ -1303,7 +1480,7 @@ export default function BillingModal({
                                         <div className="flex items-center gap-2">
                                             <Package size={15} className="text-indigo-600" />
                                             <span className="text-xs font-extrabold uppercase tracking-wider text-slate-800 dark:text-slate-200">
-                                                PO #{customerPoReference} — Listed Items Preview
+                                                Linked PO{selectedCustomerPoNumbers.length > 1 ? "s" : ""} ({selectedCustomerPoNumbers.join(", ")}) — Unbilled Items Preview
                                             </span>
                                         </div>
                                         <div className="flex items-center gap-2">
@@ -1313,7 +1490,7 @@ export default function BillingModal({
                                                     setSelectedPoItemKeys(
                                                         selectedPoItemKeys.length === selectedPoUnbilledItems.length
                                                             ? []
-                                                            : selectedPoUnbilledItems.map((e: any) => e.key)
+                                                            : selectedPoUnbilledItems.map((e) => e.key)
                                                     )
                                                 }
                                                 className="text-[11px] font-bold text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
@@ -1336,6 +1513,7 @@ export default function BillingModal({
                                             <thead className="bg-slate-50 dark:bg-slate-800/70 text-slate-600 dark:text-slate-300 uppercase font-bold text-[10px]">
                                                 <tr>
                                                     <th className="px-3 py-2 text-center w-10">Pick</th>
+                                                    <th className="px-3 py-2 text-left w-32">PO #</th>
                                                     <th className="px-3 py-2 text-left">Item Name &amp; Description</th>
                                                     <th className="px-3 py-2 text-right">Ordered</th>
                                                     <th className="px-3 py-2 text-right">Pending Qty</th>
@@ -1343,8 +1521,8 @@ export default function BillingModal({
                                                 </tr>
                                             </thead>
                                             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                                                {selectedPoUnbilledItems.map((entry: any) => {
-                                                    const { key, poItem, orderedQty, remainingQty } = entry;
+                                                {selectedPoUnbilledItems.map((entry) => {
+                                                    const { key, poNumber, poItem, orderedQty, remainingQty } = entry;
                                                     const isChecked = selectedPoItemKeys.includes(key);
                                                     const pName = poItem.productName || poItem.fgItem?.name || "Product Item";
                                                     const pDesc = poItem.description || poItem.fgItem?.description || poItem.descriptions || "";
@@ -1366,6 +1544,11 @@ export default function BillingModal({
                                                                     onChange={() => {}}
                                                                     className="w-3.5 h-3.5 text-indigo-600 rounded cursor-pointer"
                                                                 />
+                                                            </td>
+                                                            <td className="px-3 py-2">
+                                                                <span className="inline-block px-2 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 font-mono font-bold text-[10px] border border-indigo-200/70 dark:border-indigo-800">
+                                                                    {poNumber}
+                                                                </span>
                                                             </td>
                                                             <td className="px-3 py-2">
                                                                 <div className="font-bold text-slate-900 dark:text-white">{pName}</div>
@@ -1497,15 +1680,30 @@ export default function BillingModal({
                                                     )}
                                                 </label>
 
-                                                <SearchableSelect
-                                                    options={rowOptions}
-                                                    value={currentItemId}
-                                                    displayLabel={entry.description ? `${entry.materialName} — ${entry.description}` : entry.materialName}
-                                                    hasError={!!formErrors[`item_${index}_id`]}
-                                                    asyncSearch={searchItemsAsync}
-                                                    onChange={(val: string) => handleItemSelection(index, val)}
-                                                    placeholder="Search any FG, RM, BO or Consumable item..."
-                                                />
+                                                {(invoiceType === 'jobwork' || invoiceType === 'service') ? (
+                                                    <input
+                                                        type="text"
+                                                        value={entry.materialName || ''}
+                                                        onChange={e => {
+                                                            updateItem(index, 'materialName', e.target.value);
+                                                            clearError(`item_${index}_id`);
+                                                        }}
+                                                        placeholder={invoiceType === 'jobwork' ? 'Enter Job Work Process / Component Name...' : 'Enter Service Name (e.g. Freight, Calibration, AMC)...'}
+                                                        className={`w-full px-3 py-2 bg-white dark:bg-slate-900 border rounded-xl text-xs font-bold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500 ${
+                                                            formErrors[`item_${index}_id`] ? 'border-rose-400' : 'border-slate-200 dark:border-slate-700'
+                                                        }`}
+                                                    />
+                                                ) : (
+                                                    <SearchableSelect
+                                                        options={rowOptions}
+                                                        value={currentItemId}
+                                                        displayLabel={entry.description ? `${entry.materialName} — ${entry.description}` : entry.materialName}
+                                                        hasError={!!formErrors[`item_${index}_id`]}
+                                                        asyncSearch={searchItemsAsync}
+                                                        onChange={(val: string) => handleItemSelection(index, val)}
+                                                        placeholder="Search any FG, RM, BO or Consumable item..."
+                                                    />
+                                                )}
 
                                                 {/* Editable Technical Description input directly below item name */}
                                                 <input
@@ -1517,10 +1715,15 @@ export default function BillingModal({
                                                     title="Item Technical Description"
                                                 />
 
-                                                {/* Stock badge */}
-                                                {entry.materialName && entry.availableStock !== undefined && (
-                                                    <div className="mt-0.5">
-                                                        {entry.availableStock <= 0 ? (
+                                                {/* Stock & Source PO badges */}
+                                                <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
+                                                    {entry.poNumber && (
+                                                        <span className="text-[10px] font-bold font-mono text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/60 px-2 py-0.5 rounded border border-indigo-200 dark:border-indigo-800 inline-flex items-center gap-1">
+                                                            PO: {entry.poNumber}
+                                                        </span>
+                                                    )}
+                                                    {entry.materialName && entry.availableStock !== undefined && (
+                                                        entry.availableStock <= 0 ? (
                                                             <span className="text-[10px] font-bold text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/60 px-2 py-0.5 rounded border border-rose-200 dark:border-rose-800 inline-flex items-center gap-1">
                                                                 <AlertTriangle size={11} /> Low / Out of Stock (Avail: 0 {entry.unit})
                                                             </span>
@@ -1532,19 +1735,21 @@ export default function BillingModal({
                                                             <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/60 px-2 py-0.5 rounded border border-emerald-200 dark:border-emerald-800 inline-flex items-center gap-1">
                                                                 <CheckCircle2 size={11} /> Available Stock: {entry.availableStock} {entry.unit}
                                                             </span>
-                                                        )}
-                                                    </div>
-                                                )}
+                                                        )
+                                                    )}
+                                                </div>
                                             </div>
 
-                                            {/* HSN */}
+                                            {/* HSN / SAC */}
                                             <div className="md:col-span-2 space-y-1.5">
-                                                <label className="text-[11px] font-bold text-slate-700 dark:text-slate-300 uppercase">HSN Code</label>
+                                                <label className="text-[11px] font-bold text-slate-700 dark:text-slate-300 uppercase">
+                                                    {invoiceType === 'sales' ? 'HSN Code' : 'SAC / HSN Code'}
+                                                </label>
                                                 <input
                                                     type="text"
                                                     value={entry.hsnCode || ''}
                                                     onChange={e => updateItem(index, 'hsnCode', e.target.value)}
-                                                    placeholder="HSN Code"
+                                                    placeholder={invoiceType === 'sales' ? 'HSN Code' : 'SAC Code (e.g. 9988)'}
                                                     className="w-full px-3 py-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-xs dark:text-white"
                                                 />
                                             </div>

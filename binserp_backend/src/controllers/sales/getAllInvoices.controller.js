@@ -50,28 +50,47 @@ export const getAllInvoices = async (req, res) => {
     const Invoice = req.getModel('Invoice', invoiceSchema);
 
     const companyId = getCompanyId(req);
-    console.log("Fetching Invoices for company:", companyId);
+    const filter = { company: companyId };
+    if (req.query.invoiceType && req.query.invoiceType !== 'all') {
+      const reqType = String(req.query.invoiceType).toLowerCase();
+      if (reqType === 'sales') {
+        filter.invoiceType = { $in: ['sales', null, undefined] };
+      } else if (reqType === 'jobwork' || reqType === 'service') {
+        filter.invoiceType = reqType;
+      }
+    }
 
-    const invoices = await Invoice.find({ company: companyId })
+    const invoices = await Invoice.find(filter)
       .populate('items.material')
       .populate('customer')
       .populate('createdBy', 'name email username')
       .populate('updatedBy', 'name email username')
       .populate('preparedBy', 'name email username')
-      .sort({ createdAt: -1 });
+      .sort({ createdAt: -1 })
+      .lean();
 
     const IncomingPO = req.getModel('IncomingPO', incomingPOSchema);
-    const poList = await IncomingPO.find({ company: companyId }, 'poNumber _id');
+    const poList = await IncomingPO.find({ company: companyId }, 'poNumber _id').lean();
     const poMap = new Map();
     poList.forEach(p => poMap.set(p._id.toString(), p.poNumber));
 
-    const formattedInvoices = invoices.map(inv => {
-      const docObj = inv.toObject ? inv.toObject() : { ...inv };
+    const formattedInvoices = invoices.map(docObj => {
       if (docObj.customerPoReference && mongoose.Types.ObjectId.isValid(docObj.customerPoReference)) {
         const resolvedPoNumber = poMap.get(docObj.customerPoReference.toString());
         if (resolvedPoNumber) {
           docObj.customerPoReference = resolvedPoNumber;
         }
+      }
+      if (Array.isArray(docObj.customerPoReferences) && docObj.customerPoReferences.length > 0) {
+        docObj.customerPoReferences = docObj.customerPoReferences.map((ref) =>
+          mongoose.Types.ObjectId.isValid(ref) ? (poMap.get(ref.toString()) || ref) : ref
+        );
+        if (!docObj.customerPoReference) {
+          docObj.customerPoReference = docObj.customerPoReferences.join(", ");
+        }
+      }
+      if (!docObj.invoiceType) {
+        docObj.invoiceType = 'sales';
       }
       return docObj;
     });

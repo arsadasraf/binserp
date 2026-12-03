@@ -30,6 +30,7 @@ export const getStorePrefixSettings = async (req, res) => {
             customerPo: 24,
             deliveryChallan: 24,
             invoice: 24,
+            purchaseBill: 24,
             purchasePo: 24,
             jobWorkChallan: 24,
             jobWorkReturn: 1,
@@ -42,20 +43,16 @@ export const getStorePrefixSettings = async (req, res) => {
             materialIssue: 24,
         };
 
-        const defaultApprovalSettings = {
-            materialRequest: {
-                enabled: false,
-                allowAllUsers: true,
-                approvers: [],
-                approverNames: [],
-            },
-            outwardPo: {
-                enabled: false,
-                allowAllUsers: true,
-                approvers: [],
-                approverNames: [],
-            },
+        const emptyApprovalPolicy = {
+            enabled: false,
+            allowAllUsers: true,
+            approvers: [],
+            approverNames: [],
         };
+        const approvalKeys = ['materialRequest', 'outwardPo', 'purchaseBill', 'jobWorkPo', 'jobWorkChallan', 'jobWorkBill'];
+        const defaultApprovalSettings = Object.fromEntries(
+            approvalKeys.map((k) => [k, { ...emptyApprovalPolicy }])
+        );
 
         if (!settings) {
             settings = new StorePrefix();
@@ -75,10 +72,12 @@ export const getStorePrefixSettings = async (req, res) => {
             });
         }
         settingsObj.deleteTimeLockPolicies = mergedDeletePolicies;
-        settingsObj.approvalSettings = {
-            materialRequest: { ...defaultApprovalSettings.materialRequest, ...(settingsObj.approvalSettings?.materialRequest || {}) },
-            outwardPo: { ...defaultApprovalSettings.outwardPo, ...(settingsObj.approvalSettings?.outwardPo || {}) }
-        };
+        settingsObj.approvalSettings = Object.fromEntries(
+            approvalKeys.map((k) => [
+                k,
+                { ...defaultApprovalSettings[k], ...(settingsObj.approvalSettings?.[k] || {}) },
+            ])
+        );
 
         res.status(200).json({ settings: settingsObj });
     } catch (error) {
@@ -116,6 +115,7 @@ export const updateStorePrefixSettings = async (req, res) => {
             customerPo: 24,
             deliveryChallan: 24,
             invoice: 24,
+            purchaseBill: 24,
             purchasePo: 24,
             jobWorkChallan: 24,
             jobWorkReturn: 1,
@@ -183,20 +183,18 @@ export const updateStorePrefixSettings = async (req, res) => {
         }
 
         if (req.body.approvalSettings && typeof req.body.approvalSettings === 'object') {
-            updateData.approvalSettings = {
-                materialRequest: {
-                    enabled: Boolean(req.body.approvalSettings.materialRequest?.enabled),
-                    allowAllUsers: req.body.approvalSettings.materialRequest?.allowAllUsers !== false,
-                    approvers: Array.isArray(req.body.approvalSettings.materialRequest?.approvers) ? req.body.approvalSettings.materialRequest.approvers : [],
-                    approverNames: Array.isArray(req.body.approvalSettings.materialRequest?.approverNames) ? req.body.approvalSettings.materialRequest.approverNames : [],
-                },
-                outwardPo: {
-                    enabled: Boolean(req.body.approvalSettings.outwardPo?.enabled),
-                    allowAllUsers: req.body.approvalSettings.outwardPo?.allowAllUsers !== false,
-                    approvers: Array.isArray(req.body.approvalSettings.outwardPo?.approvers) ? req.body.approvalSettings.outwardPo.approvers : [],
-                    approverNames: Array.isArray(req.body.approvalSettings.outwardPo?.approverNames) ? req.body.approvalSettings.outwardPo.approverNames : [],
-                }
-            };
+            const approvalKeys = ['materialRequest', 'outwardPo', 'purchaseBill', 'jobWorkPo', 'jobWorkChallan', 'jobWorkBill'];
+            updateData.approvalSettings = Object.fromEntries(
+                approvalKeys.map((k) => [
+                    k,
+                    {
+                        enabled: Boolean(req.body.approvalSettings[k]?.enabled),
+                        allowAllUsers: req.body.approvalSettings[k]?.allowAllUsers !== false,
+                        approvers: Array.isArray(req.body.approvalSettings[k]?.approvers) ? req.body.approvalSettings[k].approvers : [],
+                        approverNames: Array.isArray(req.body.approvalSettings[k]?.approverNames) ? req.body.approvalSettings[k].approverNames : [],
+                    },
+                ])
+            );
         }
 
         Object.keys(updateData).forEach(key => updateData[key] === undefined && delete updateData[key]);

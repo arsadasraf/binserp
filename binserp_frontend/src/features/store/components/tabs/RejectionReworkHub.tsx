@@ -30,7 +30,7 @@ interface RejectionReworkHubProps {
 type QCTypeFilter = 'all' | 'IncomingQC' | 'ProcessQC' | 'JobWorkQC' | 'FGQC';
 type StoreCategoryFilter = 'all' | 'rm' | 'bo' | 'consumable' | 'fg' | 'pdi';
 type JwTypeFilter = 'all' | 'store-to-wip' | 'wip-to-wip' | 'store-conversion';
-type DateFilterMode = 'all' | 'daily' | 'monthly';
+type DateFilterMode = 'all' | 'last_2_months' | 'daily' | 'monthly';
 
 export default function RejectionReworkHub({ context = 'quality' }: RejectionReworkHubProps) {
   const [showDashboard, setShowDashboard] = useState<boolean>(false);
@@ -43,7 +43,7 @@ export default function RejectionReworkHub({ context = 'quality' }: RejectionRew
   // Filters: Search, Supplier, Date/Month, Status, Defect
   const [searchTerm, setSearchTerm] = useState<string>('');
   const [supplierFilter, setSupplierFilter] = useState<string>('all');
-  const [dateFilterMode, setDateFilterMode] = useState<DateFilterMode>('all');
+  const [dateFilterMode, setDateFilterMode] = useState<DateFilterMode>(context === 'wip-jobwork' ? 'last_2_months' : 'all');
   const [dateFilter, setDateFilter] = useState<string>('');
   const [monthFilter, setMonthFilter] = useState<string>('');
   const [statusFilter, setStatusFilter] = useState<string>('all');
@@ -323,7 +323,19 @@ export default function RejectionReworkHub({ context = 'quality' }: RejectionRew
     }
 
     // 3. Date / Month Filter
-    if (dateFilterMode === 'daily' && dateFilter) {
+    if (dateFilterMode === 'last_2_months') {
+      const now = new Date();
+      const rangeStart = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+      rangeStart.setHours(0, 0, 0, 0);
+      const rangeEnd = new Date(now.getFullYear(), now.getMonth() + 1, 0);
+      rangeEnd.setHours(23, 59, 59, 999);
+      list = list.filter(item => {
+        const raw = item.createdAt || item.date || item.dispositionDate;
+        if (!raw) return false;
+        const d = new Date(raw);
+        return !isNaN(d.getTime()) && d >= rangeStart && d <= rangeEnd;
+      });
+    } else if (dateFilterMode === 'daily' && dateFilter) {
       list = list.filter(item => {
         const itemDate = item.createdAt || item.date || item.dispositionDate;
         return itemDate && String(itemDate).slice(0, 10) === dateFilter;
@@ -1310,6 +1322,14 @@ export default function RejectionReworkHub({ context = 'quality' }: RejectionRew
           <div className="flex items-center gap-1.5 bg-slate-50 p-1 rounded-lg border border-slate-200">
             <div className="flex items-center gap-0.5 text-xs font-semibold">
               <button
+                onClick={() => { setDateFilterMode('last_2_months'); setDateFilter(''); setMonthFilter(''); }}
+                className={`px-2 py-1 rounded text-[11px] font-bold cursor-pointer transition-all ${
+                  dateFilterMode === 'last_2_months' ? 'bg-white text-slate-800 shadow-2xs' : 'text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                Last 2M
+              </button>
+              <button
                 onClick={() => { setDateFilterMode('all'); setDateFilter(''); setMonthFilter(''); }}
                 className={`px-2 py-1 rounded text-[11px] font-bold cursor-pointer transition-all ${
                   dateFilterMode === 'all' ? 'bg-white text-slate-800 shadow-2xs' : 'text-slate-500 hover:text-slate-800'
@@ -1428,7 +1448,7 @@ export default function RejectionReworkHub({ context = 'quality' }: RejectionRew
               )}
               {dateFilterMode !== 'all' && (
                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-medium bg-amber-50 text-amber-800 border border-amber-200 shrink-0">
-                  <span>Date: {dateFilter || monthFilter || dateFilterMode}</span>
+                  <span>Date: {dateFilterMode === 'last_2_months' ? 'Last 2 Months' : (dateFilter || monthFilter || dateFilterMode)}</span>
                   <button onClick={() => { setDateFilterMode('all'); setDateFilter(''); setMonthFilter(''); }} className="hover:text-amber-900 cursor-pointer">
                     <X size={11} />
                   </button>

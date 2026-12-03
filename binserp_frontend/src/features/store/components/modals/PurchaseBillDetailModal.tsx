@@ -1,7 +1,9 @@
-import React, { useState } from 'react';
-import { X, Printer, IndianRupee, Truck, Package, MessageSquare, Send, CheckCircle2, History, AlertCircle, FileText } from 'lucide-react';
+import React, { useState, useMemo } from 'react';
+import { X, Printer, IndianRupee, Truck, Package, MessageSquare, Send, CheckCircle2, History, AlertCircle, FileText, ShieldCheck, Lock, Clock } from 'lucide-react';
 import { PurchaseBill } from '@/src/features/purchase/types/purchaseBill.types';
 import { API_BASE_URL } from '@/src/utils/config';
+import { useStoreApprovalSettings } from '@/src/hooks/useStoreApprovalSettings';
+import { showSuccessToast, showErrorDialog, showWarningDialog } from '@/src/features/store/utils/storeDialogHelper';
 
 interface PurchaseBillDetailModalProps {
   bill: PurchaseBill;
@@ -20,10 +22,82 @@ export default function PurchaseBillDetailModal({
 }: PurchaseBillDetailModalProps) {
   const [newComment, setNewComment] = useState("");
   const [loadingComment, setLoadingComment] = useState(false);
+  const [approving, setApproving] = useState(false);
+  const [localApprovedSnapshot, setLocalApprovedSnapshot] = useState<{
+    approvedByName?: string;
+    approvedAt?: string;
+  } | null>(null);
+
+  const token = typeof window !== 'undefined' ? localStorage.getItem('token') || '' : '';
+  const { isApprovalRequired, canUserApprove, getApproverDisplay } = useStoreApprovalSettings(token);
+
+  const currentUser = useMemo(() => {
+    if (typeof window === 'undefined') return null;
+    try {
+      const raw = localStorage.getItem('user');
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
+    }
+  }, []);
+  const currentUserType = typeof window !== 'undefined' ? localStorage.getItem('userType') || '' : '';
 
   if (!isOpen || !bill) return null;
 
-  const token = typeof window !== 'undefined' ? localStorage.getItem('token') || '' : '';
+  const approvalDocType: 'jobWorkBill' | 'purchaseBill' =
+    bill.billType === 'job-work-service' && isApprovalRequired('jobWorkBill')
+      ? 'jobWorkBill'
+      : 'purchaseBill';
+  const approvalEnabled = isApprovalRequired(approvalDocType);
+  const isApproved = Boolean(
+    localApprovedSnapshot ||
+    bill.isApproved ||
+    bill.approvalStatus === 'Approved' ||
+    bill.approvedByName ||
+    bill.approvedAt
+  );
+  const effectiveApprovedByName = localApprovedSnapshot?.approvedByName || bill.approvedByName || 'Authorized Approver';
+  const effectiveApprovedAt = localApprovedSnapshot?.approvedAt || bill.approvedAt;
+  const userCanApprove = canUserApprove(approvalDocType, currentUser, currentUserType);
+  const approverDisplay = getApproverDisplay(approvalDocType);
+  const paymentLockedByApproval = approvalEnabled && !isApproved;
+
+  const handleApproveBill = async () => {
+    if (isApproved) return;
+    if (approvalEnabled && !userCanApprove) {
+      showWarningDialog(
+        'Approval Restricted',
+        `Only ${approverDisplay} is authorized to approve Bill ${bill.billNumber}. Please ask them to approve this bill.`
+      );
+      return;
+    }
+
+    setApproving(true);
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/purchase/bill/${bill._id}/approve`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.message || 'Failed to approve Purchase Bill');
+      }
+      const updated = data.data || {};
+      setLocalApprovedSnapshot({
+        approvedByName: updated.approvedByName || currentUser?.name || currentUser?.username || 'Authorized Approver',
+        approvedAt: updated.approvedAt || new Date().toISOString(),
+      });
+      showSuccessToast(`Purchase Bill ${bill.billNumber} approved successfully`);
+      if (onRefresh) onRefresh();
+    } catch (err: any) {
+      await showErrorDialog('Approval Failed', err.message || 'Failed to approve Purchase Bill');
+    } finally {
+      setApproving(false);
+    }
+  };
 
   const handleAddComment = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -128,6 +202,60 @@ export default function PurchaseBillDetailModal({
 
         {/* Content Body */}
         <div className="p-3.5 sm:p-6 overflow-y-auto flex-1 custom-scrollbar space-y-4 sm:space-y-6">
+          {/* Approval Governance Banner */}
+          {(isApproved || approvalEnabled) && (
+            <div className={`p-3.5 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs ${
+              isApproved
+                ? 'bg-emerald-50/80 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800 text-emerald-900 dark:text-emerald-200'
+                : 'bg-amber-50/80 dark:bg-amber-950/30 border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200'
+            }`}>
+              <div className="flex items-start gap-2.5">
+                {isApproved ? (
+                  <ShieldCheck size={17} className="text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+                ) : (
+                  <Clock size={17} className="text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                )}
+                <div>
+                  {isApproved ? (
+                    <>
+                      <div className="font-bold">
+                        Approved by {effectiveApprovedByName}
+                      </div>
+                      {effectiveApprovedAt && (
+                        <div className="text-[11px] opacity-80 mt-0.5">
+                          Approved on {new Date(effectiveApprovedAt).toLocaleString()}
+                        </div>
+                      )}
+                    </>
+                  ) : (
+                    <>
+                      <div className="font-bold">Pending Bill Approval — Payment Locked</div>
+                      <div className="text-[11px] opacity-90 mt-0.5">
+                        Authorized Approver: <strong>{approverDisplay}</strong>. Record Payment will unlock once this bill is approved.
+                      </div>
+                    </>
+                  )}
+                </div>
+              </div>
+
+              {!isApproved && approvalEnabled && (
+                <button
+                  type="button"
+                  disabled={approving}
+                  onClick={handleApproveBill}
+                  className={`px-3.5 py-2 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 shrink-0 transition-all cursor-pointer active:scale-95 disabled:opacity-60 ${
+                    userCanApprove
+                      ? 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs'
+                      : 'bg-amber-100 hover:bg-amber-200/80 dark:bg-amber-900/50 text-amber-900 dark:text-amber-200 border border-amber-300 dark:border-amber-700'
+                  }`}
+                >
+                  <ShieldCheck size={14} />
+                  <span>{approving ? 'Approving...' : userCanApprove ? 'Approve Bill' : `Ask ${approverDisplay}`}</span>
+                </button>
+              )}
+            </div>
+          )}
+
           {/* Vendor & Invoice Metadata Box */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4 p-4 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800 text-xs">
             <div>
@@ -298,15 +426,25 @@ export default function PurchaseBillDetailModal({
               <div className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center justify-between">
                 <span>Payment Tracking</span>
                 {onOpenRecordPayment && bill.balanceAmount > 0 && (
-                  <button
-                    onClick={() => {
-                      onClose();
-                      onOpenRecordPayment();
-                    }}
-                    className="text-[11px] font-bold text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
-                  >
-                    + Record Payment
-                  </button>
+                  paymentLockedByApproval ? (
+                    <span
+                      className="inline-flex items-center gap-1 text-[10.5px] font-bold text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 px-2 py-0.5 rounded-full"
+                      title={`Ask ${approverDisplay} to approve this bill before recording payment`}
+                    >
+                      <Lock size={10} />
+                      <span>Approval Required</span>
+                    </span>
+                  ) : (
+                    <button
+                      onClick={() => {
+                        onClose();
+                        onOpenRecordPayment();
+                      }}
+                      className="text-[11px] font-bold text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
+                    >
+                      + Record Payment
+                    </button>
+                  )
                 )}
               </div>
 

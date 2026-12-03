@@ -29,7 +29,7 @@ export default function JobWorkBillsPage() {
     setLoading(true);
     try {
       const [billsRes, vendorsRes] = await Promise.all([
-        apiGet('/api/purchase/bill?billType=job-work-service', token).catch(() => ({ data: { bills: [] } })),
+        apiGet('/api/purchase/bill?billType=job-work-service&skipMetrics=true', token).catch(() => ({ data: { bills: [] } })),
         apiGet('/api/store/vendor', token).catch(() => ({ data: { vendors: [] } }))
       ]);
 

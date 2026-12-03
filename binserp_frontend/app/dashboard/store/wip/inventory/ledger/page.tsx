@@ -4,7 +4,7 @@ import React, { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import WipInventoryTab from '@/src/features/store/components/tabs/WipInventoryTab';
 import LoadingSpinner from '@/src/components/LoadingSpinner';
-import { useStoreData } from '@/src/features/store/components/hooks/useStoreData';
+import { useGetStoreDataQuery } from '@/src/store/services/storeService';
 
 export default function LedgerWipInventoryPage() {
   const router = useRouter();
@@ -22,7 +22,8 @@ export default function LedgerWipInventoryPage() {
     }
   }, [router]);
 
-  const storeData = useStoreData("wip", "vendor", token);
+  const { data: companyInfoRaw } = useGetStoreDataQuery("company-info", { skip: !token });
+  const companyInfo = Array.isArray(companyInfoRaw) ? companyInfoRaw[0] : companyInfoRaw;
 
   if (!token) return <LoadingSpinner />;
 
@@ -45,12 +46,10 @@ export default function LedgerWipInventoryPage() {
       )}
       <WipInventoryTab
         token={token}
-        companyInfo={storeData.companyInfo}
+        companyInfo={companyInfo}
         activeSubTab="ledger"
         title="WIP Movement Ledger"
         description="Comprehensive real-time transaction ledger across all Store Issues, Job Work dispatches & FG GRN consumptions"
-        vendorPriceLists={storeData.vendorPriceLists}
-        priceLists={storeData.priceLists}
         onError={handleError}
         onSuccess={handleSuccess}
       />

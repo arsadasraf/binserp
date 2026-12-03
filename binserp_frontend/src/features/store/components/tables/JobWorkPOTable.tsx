@@ -5,7 +5,7 @@ import {
   Search, Plus, Filter, Calendar, Download, Eye, Edit2, Trash2, 
   Truck, CheckCircle2, Clock, AlertCircle, Wrench, RefreshCw, 
   ExternalLink, Layers, ArrowUpRight, IndianRupee, FileText,
-  LayoutDashboard, ChevronDown, ChevronUp, RotateCcw
+  LayoutDashboard, ChevronDown, ChevronUp, ChevronLeft, ChevronRight, RotateCcw
 } from 'lucide-react';
 import { ItemNameAndDescription } from '@/src/utils/itemDisplayHelper';
 import { isSpaceFreeMatch } from '@/src/utils/spaceFreeSearchHelper';
@@ -66,12 +66,60 @@ export default function JobWorkPOTable({
   const { isTimeLockExpired, formatRemainingTime } = useTimeLockPolicy(token);
   const { isApprovalRequired } = useStoreApprovalSettings(token);
 
-  // Filter States
+  const formatLocalYMD = (d: Date) => {
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  };
+
+  const getLastTwoMonthsRange = () => {
+    const now = new Date();
+    return {
+      start: formatLocalYMD(new Date(now.getFullYear(), now.getMonth() - 1, 1)),
+      end: formatLocalYMD(new Date(now.getFullYear(), now.getMonth() + 1, 0)),
+    };
+  };
+
+  // Filter States (Default: Last 2 Months)
   const [searchTerm, setSearchTerm] = useState<string>('');
+  const [debouncedSearch, setDebouncedSearch] = useState<string>('');
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [vendorFilter, setVendorFilter] = useState<string>('all');
-  const [dateFilter, setDateFilter] = useState<string>('');
+  const [datePreset, setDatePreset] = useState<'last_2_months' | 'this_month' | 'last_month' | 'all' | 'custom'>('last_2_months');
+  const [startDate, setStartDate] = useState<string>(() => getLastTwoMonthsRange().start);
+  const [endDate, setEndDate] = useState<string>(() => getLastTwoMonthsRange().end);
   const [showDashboard, setShowDashboard] = useState<boolean>(false);
+  const [currentPage, setCurrentPage] = useState<number>(1);
+  const [pageSize, setPageSize] = useState<number>(50);
+
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedSearch(searchTerm), 150);
+    return () => clearTimeout(t);
+  }, [searchTerm]);
+
+  const handleDatePresetChange = (preset: 'last_2_months' | 'this_month' | 'last_month' | 'all' | 'custom') => {
+    setDatePreset(preset);
+    const now = new Date();
+    if (preset === 'all') {
+      setStartDate('');
+      setEndDate('');
+    } else if (preset === 'last_2_months') {
+      const r = getLastTwoMonthsRange();
+      setStartDate(r.start);
+      setEndDate(r.end);
+    } else if (preset === 'this_month') {
+      setStartDate(formatLocalYMD(new Date(now.getFullYear(), now.getMonth(), 1)));
+      setEndDate(formatLocalYMD(new Date(now.getFullYear(), now.getMonth() + 1, 0)));
+    } else if (preset === 'last_month') {
+      setStartDate(formatLocalYMD(new Date(now.getFullYear(), now.getMonth() - 1, 1)));
+      setEndDate(formatLocalYMD(new Date(now.getFullYear(), now.getMonth(), 0)));
+    } else if (preset === 'custom' && !startDate && !endDate) {
+      const today = formatLocalYMD(now);
+      setStartDate(today);
+      setEndDate(today);
+    }
+  };
 
   // Excel Column Filter States (one per column)
   const [tableDropdownCol, setTableDropdownCol] = useState<ExcelColKey | null>(null);
@@ -264,10 +312,13 @@ export default function JobWorkPOTable({
         if (vId !== vendorFilter) return false;
       }
 
-      // Top-bar Date Filter
-      if (dateFilter) {
-        const poDate = po.date ? new Date(po.date).toISOString().slice(0, 10) : '';
-        if (poDate !== dateFilter) return false;
+      // Top-bar Date Range Filter (Default: Last 2 Months)
+      if (startDate || endDate) {
+        const rawDate = po.date || po.createdAt;
+        if (!rawDate) return false;
+        const poYmd = formatLocalYMD(new Date(rawDate));
+        if (startDate && poYmd < startDate) return false;
+        if (endDate && poYmd > endDate) return false;
       }
 
       // Excel Column Filters
@@ -293,12 +344,12 @@ export default function JobWorkPOTable({
         return false;
       }
 
-      // Search Term (Space-free across poNumber, challanNumber, vendorName, processType, and items)
-      if (searchTerm.trim()) {
+      // Search Term (Debounced, Space-free across poNumber, challanNumber, vendorName, processType, and items)
+      if (debouncedSearch.trim()) {
         const vendorName = po.vendorName || po.vendor?.name || '';
         const itemNames = (po.items || []).map((it: any) => `${it.materialName || ''} ${it.description || ''}`).join(' ');
         const combined = `${po.poNumber || ''} ${po.challanNumber || ''} ${vendorName} ${po.processType || ''} ${po.sacCode || ''} ${itemNames}`;
-        if (!isSpaceFreeMatch(combined, searchTerm)) {
+        if (!isSpaceFreeMatch(combined, debouncedSearch)) {
           return false;
         }
       }
@@ -309,8 +360,9 @@ export default function JobWorkPOTable({
     data,
     statusFilter,
     vendorFilter,
-    dateFilter,
-    searchTerm,
+    startDate,
+    endDate,
+    debouncedSearch,
     selectedPoNumbers,
     selectedExcelVendors,
     selectedProcesses,
@@ -320,49 +372,82 @@ export default function JobWorkPOTable({
     selectedStatuses
   ]);
 
-  // Operational Metrics
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [statusFilter, vendorFilter, startDate, endDate, debouncedSearch, selectedPoNumbers, selectedExcelVendors, selectedProcesses, selectedItems, selectedProgress, selectedTotals, selectedStatuses, pageSize]);
+
+  const totalPages = pageSize === 0 ? 1 : Math.max(1, Math.ceil(filteredData.length / pageSize));
+  const safePage = Math.min(currentPage, totalPages);
+  const paginatedData = useMemo(() => {
+    if (pageSize === 0) return filteredData;
+    const start = (safePage - 1) * pageSize;
+    return filteredData.slice(start, start + pageSize);
+  }, [filteredData, safePage, pageSize]);
+
+  // Lazy Operational Metrics (calculated ONLY when Dashboard is opened, with Actual / Tax / Total breakdown over filteredData)
   const metrics = useMemo(() => {
-    const totalPOs = data.length;
+    if (!showDashboard) return null;
+    const totalPOs = filteredData.length;
     let releasedPOs = 0;
     let partiallyReceived = 0;
     let completedPOs = 0;
+    let totalActualValue = 0;
+    let totalTaxValue = 0;
     let totalOrderedValue = 0;
-    let totalReceivedValue = 0;
+    let pendingActualValue = 0;
+    let pendingTaxValue = 0;
     let totalPendingValue = 0;
 
-    data.forEach(po => {
+    filteredData.forEach(po => {
       const st = (po.status || 'Released').toLowerCase();
       if (st === 'completed') completedPOs++;
       else if (st === 'partially received') partiallyReceived++;
       else releasedPOs++;
 
       const poTotal = Number(po.grandTotal || po.totalAmount || 0);
+      const poTax = Number(po.taxAmount ?? po.totalTax ?? ((Number(po.cgstAmount || 0) + Number(po.sgstAmount || 0) + Number(po.igstAmount || 0)) || 0));
+      const poActual = Math.max(0, poTotal - poTax);
+
+      totalActualValue += poActual;
+      totalTaxValue += poTax;
       totalOrderedValue += poTotal;
 
-      // Item level received/pending
-      if (Array.isArray(po.items) && po.items.length > 0) {
+      // Item level pending ratio
+      let pendingRatio = st === 'completed' || st === 'cancelled' ? 0 : 1;
+      if (Array.isArray(po.items) && po.items.length > 0 && pendingRatio > 0) {
+        let totalQtyVal = 0;
+        let pendingQtyVal = 0;
         po.items.forEach((it: any) => {
           const qty = Number(it.quantity || 0);
           const recQty = Number(it.receivedQuantity || 0);
-          const rate = Number(it.rate || 0);
-          totalReceivedValue += recQty * rate;
-          totalPendingValue += Math.max(0, qty - recQty) * rate;
+          const rate = Number(it.rate || 0) || 1;
+          totalQtyVal += qty * rate;
+          pendingQtyVal += Math.max(0, qty - recQty) * rate;
         });
-      } else {
-        totalPendingValue += poTotal;
+        if (totalQtyVal > 0) {
+          pendingRatio = Math.min(1, Math.max(0, pendingQtyVal / totalQtyVal));
+        }
       }
+
+      pendingActualValue += poActual * pendingRatio;
+      pendingTaxValue += poTax * pendingRatio;
+      totalPendingValue += poTotal * pendingRatio;
     });
 
+    const round2 = (v: number) => Number(v.toFixed(2));
     return {
       totalPOs,
       releasedPOs,
       partiallyReceived,
       completedPOs,
-      totalOrderedValue,
-      totalReceivedValue,
-      totalPendingValue
+      totalActualValue: round2(totalActualValue),
+      totalTaxValue: round2(totalTaxValue),
+      totalOrderedValue: round2(totalOrderedValue),
+      pendingActualValue: round2(pendingActualValue),
+      pendingTaxValue: round2(pendingTaxValue),
+      totalPendingValue: round2(totalPendingValue),
     };
-  }, [data]);
+  }, [showDashboard, filteredData]);
 
     // Handle Edit PO with Time-Lock Guard
   const handleEdit = (po: any) => {
@@ -539,15 +624,15 @@ export default function JobWorkPOTable({
   return (
     <div className="space-y-4">
       
-      {/* KPI Cards Row (Collapsible, hidden by default) */}
-      {showDashboard && (
+      {/* KPI Cards Row (Lazy: calculated only when Dashboard is opened) */}
+      {showDashboard && metrics && (
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 animate-in fade-in slide-in-from-top-2 duration-200">
           
           {/* Total POs */}
           <div className="p-3.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xs">
             <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400">Total JW POs</div>
             <div className="text-xl font-black text-slate-900 dark:text-white mt-1">{metrics.totalPOs}</div>
-            <div className="text-[10px] text-slate-400 mt-0.5">Subcontracting orders</div>
+            <div className="text-[10px] text-slate-400 mt-0.5">Filtered orders</div>
           </div>
 
           {/* Released / Active */}
@@ -571,22 +656,26 @@ export default function JobWorkPOTable({
             <div className="text-[10px] text-emerald-500/70 mt-0.5">Fully returned</div>
           </div>
 
-          {/* Total Ordered Value */}
+          {/* Total Ordered Value (Actual + Tax + Total) */}
           <div className="p-3.5 rounded-2xl bg-white dark:bg-slate-900 border border-indigo-100 dark:border-indigo-950/60 shadow-2xs">
             <div className="text-[11px] font-bold text-indigo-600 dark:text-indigo-400">Total Value</div>
-            <div className="text-lg font-black text-indigo-700 dark:text-indigo-300 mt-1">
+            <div className="text-lg font-black text-indigo-700 dark:text-indigo-300 mt-1 font-mono">
               ₹{metrics.totalOrderedValue.toLocaleString('en-IN', { maximumFractionDigits: 0 })}
             </div>
-            <div className="text-[10px] text-indigo-500/70 mt-0.5">Contracted process charges</div>
+            <div className="text-[9.5px] text-slate-500 dark:text-slate-400 mt-1 font-mono">
+              Act: ₹{metrics.totalActualValue.toLocaleString('en-IN', { maximumFractionDigits: 0 })} • Tax: ₹{metrics.totalTaxValue.toLocaleString('en-IN', { maximumFractionDigits: 0 })}
+            </div>
           </div>
 
-          {/* Pending Process Value */}
+          {/* Pending Process Value (Actual + Tax + Total) */}
           <div className="p-3.5 rounded-2xl bg-white dark:bg-slate-900 border border-purple-100 dark:border-purple-950/60 shadow-2xs">
             <div className="text-[11px] font-bold text-purple-600 dark:text-purple-400">Pending Value</div>
-            <div className="text-lg font-black text-purple-700 dark:text-purple-300 mt-1">
+            <div className="text-lg font-black text-purple-700 dark:text-purple-300 mt-1 font-mono">
               ₹{metrics.totalPendingValue.toLocaleString('en-IN', { maximumFractionDigits: 0 })}
             </div>
-            <div className="text-[10px] text-purple-500/70 mt-0.5">Open subcontract liability</div>
+            <div className="text-[9.5px] text-slate-500 dark:text-slate-400 mt-1 font-mono">
+              Act: ₹{metrics.pendingActualValue.toLocaleString('en-IN', { maximumFractionDigits: 0 })} • Tax: ₹{metrics.pendingTaxValue.toLocaleString('en-IN', { maximumFractionDigits: 0 })}
+            </div>
           </div>
 
         </div>
@@ -637,22 +726,36 @@ export default function JobWorkPOTable({
             ))}
           </select>
 
-          {/* Date Picker Filter */}
-          <div className="flex items-center gap-1">
-            <input
-              type="date"
-              value={dateFilter}
-              onChange={e => setDateFilter(e.target.value)}
-              className="px-2 py-1 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300"
-            />
-            {dateFilter && (
-              <button
-                onClick={() => setDateFilter('')}
-                className="p-1 text-slate-400 hover:text-slate-600 text-xs"
-                title="Clear date"
-              >
-                ✕
-              </button>
+          {/* Date Range Filter Dropdown (Default: Last 2 Months) */}
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <select
+              value={datePreset}
+              onChange={e => handleDatePresetChange(e.target.value as any)}
+              className="px-2.5 py-1.5 text-xs font-semibold rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 cursor-pointer"
+              title="Filter by Date Range"
+            >
+              <option value="last_2_months">Last 2 Months</option>
+              <option value="this_month">This Month</option>
+              <option value="last_month">Last Month</option>
+              <option value="all">All Time</option>
+              <option value="custom">Custom Range...</option>
+            </select>
+            {datePreset === 'custom' && (
+              <div className="flex items-center gap-1">
+                <input
+                  type="date"
+                  value={startDate}
+                  onChange={e => setStartDate(e.target.value)}
+                  className="px-2 py-1 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300"
+                />
+                <span className="text-[10px] text-slate-400">to</span>
+                <input
+                  type="date"
+                  value={endDate}
+                  onChange={e => setEndDate(e.target.value)}
+                  className="px-2 py-1 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300"
+                />
+              </div>
             )}
           </div>
 
@@ -788,7 +891,7 @@ export default function JobWorkPOTable({
                   </td>
                 </tr>
               ) : (
-                filteredData.map(po => {
+                paginatedData.map(po => {
                   const status = po.status || 'Released';
                   const isCompleted = status.toLowerCase() === 'completed';
                   const isPartially = status.toLowerCase() === 'partially received';
@@ -975,6 +1078,32 @@ export default function JobWorkPOTable({
             </tbody>
           </table>
         </div>
+        {filteredData.length > 0 && (
+          <div className="px-4 py-2.5 bg-slate-50/80 dark:bg-slate-800/50 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="text-slate-500 dark:text-slate-400 font-medium">
+              Showing <span className="font-bold text-slate-900 dark:text-white">{pageSize === 0 ? 1 : (safePage - 1) * pageSize + 1}</span>–<span className="font-bold text-slate-900 dark:text-white">{pageSize === 0 ? filteredData.length : Math.min(safePage * pageSize, filteredData.length)}</span> of <span className="font-bold text-slate-900 dark:text-white">{filteredData.length}</span> POs
+            </div>
+            <div className="flex items-center gap-2">
+              <select
+                value={pageSize}
+                onChange={e => setPageSize(Number(e.target.value))}
+                className="px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-700 dark:text-slate-200 outline-none cursor-pointer"
+              >
+                <option value={50}>50 / page</option>
+                <option value={100}>100 / page</option>
+                <option value={200}>200 / page</option>
+                <option value={0}>All ({filteredData.length})</option>
+              </select>
+              {pageSize !== 0 && totalPages > 1 && (
+                <div className="flex items-center gap-1">
+                  <button type="button" disabled={safePage <= 1} onClick={() => setCurrentPage(p => Math.max(1, p - 1))} className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"><ChevronLeft size={14} /></button>
+                  <span className="px-2 font-bold text-slate-700 dark:text-slate-300">{safePage} / {totalPages}</span>
+                  <button type="button" disabled={safePage >= totalPages} onClick={() => setCurrentPage(p => Math.min(totalPages, p + 1))} className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"><ChevronRight size={14} /></button>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* PO Modal */}

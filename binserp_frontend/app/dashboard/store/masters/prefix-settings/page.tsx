@@ -17,6 +17,7 @@ export const DEFAULT_TIME_LOCK_HOURS: Record<string, number> = {
   deliveryChallan: 24,
   invoice: 24,
   purchasePo: 24,
+  purchaseBill: 24,
   jobWorkChallan: 24,
   jobWorkReturn: 1,
   jobWorkPo: 24,
@@ -63,6 +64,13 @@ export const TIME_LOCK_CONFIGS = [
     subtitle: 'Procurement & Vendor Orders',
     icon: Package,
     description: 'Window for altering procurement purchase orders sent to external vendors.'
+  },
+  {
+    key: 'purchaseBill',
+    title: 'Purchase Bills (All Types)',
+    subtitle: 'Material, Service & Vendor Bills',
+    icon: FileText,
+    description: 'Window within which Purchase Bills (Material GRN, Service & Direct Bills) can be edited or deleted before permanent ledger lock.'
   },
   {
     key: 'jobWorkChallan',
@@ -228,6 +236,10 @@ export default function PrefixSettingsPage() {
               ...DEFAULT_APPROVAL_SETTINGS.outwardPo,
               ...(data.settings.approvalSettings?.outwardPo || {})
             },
+            purchaseBill: {
+              ...(DEFAULT_APPROVAL_SETTINGS.purchaseBill || { enabled: false, allowAllUsers: true, approvers: [], approverNames: [] }),
+              ...(data.settings.approvalSettings?.purchaseBill || {})
+            },
             jobWorkPo: {
               ...(DEFAULT_APPROVAL_SETTINGS.jobWorkPo || { enabled: false, allowAllUsers: true, approvers: [], approverNames: [] }),
               ...(data.settings.approvalSettings?.jobWorkPo || {})
@@ -353,7 +365,7 @@ export default function PrefixSettingsPage() {
     }
   };
 
-  const handleApprovalToggle = (docType: 'materialRequest' | 'outwardPo' | 'jobWorkPo' | 'jobWorkChallan' | 'jobWorkBill', enabled: boolean) => {
+  const handleApprovalToggle = (docType: 'materialRequest' | 'outwardPo' | 'purchaseBill' | 'jobWorkPo' | 'jobWorkChallan' | 'jobWorkBill', enabled: boolean) => {
     setSettings(prev => {
       const current = prev.approvalSettings || DEFAULT_APPROVAL_SETTINGS;
       const policy = current[docType] || DEFAULT_APPROVAL_SETTINGS[docType] || { enabled: false, allowAllUsers: true, approvers: [], approverNames: [] };
@@ -370,7 +382,7 @@ export default function PrefixSettingsPage() {
     });
   };
 
-  const handleApprovalAllowAllToggle = (docType: 'materialRequest' | 'outwardPo' | 'jobWorkPo' | 'jobWorkChallan' | 'jobWorkBill', allowAllUsers: boolean) => {
+  const handleApprovalAllowAllToggle = (docType: 'materialRequest' | 'outwardPo' | 'purchaseBill' | 'jobWorkPo' | 'jobWorkChallan' | 'jobWorkBill', allowAllUsers: boolean) => {
     setSettings(prev => {
       const current = prev.approvalSettings || DEFAULT_APPROVAL_SETTINGS;
       const policy = current[docType] || DEFAULT_APPROVAL_SETTINGS[docType] || { enabled: false, allowAllUsers: true, approvers: [], approverNames: [] };
@@ -387,7 +399,7 @@ export default function PrefixSettingsPage() {
     });
   };
 
-  const handleAddApprover = (docType: 'materialRequest' | 'outwardPo' | 'jobWorkPo' | 'jobWorkChallan' | 'jobWorkBill', userId: string) => {
+  const handleAddApprover = (docType: 'materialRequest' | 'outwardPo' | 'purchaseBill' | 'jobWorkPo' | 'jobWorkChallan' | 'jobWorkBill', userId: string) => {
     if (!userId) return;
     const user = (allUsers || []).find((u: any) => String(u._id) === String(userId));
     if (!user) return;
@@ -412,7 +424,7 @@ export default function PrefixSettingsPage() {
     });
   };
 
-  const handleRemoveApprover = (docType: 'materialRequest' | 'outwardPo' | 'jobWorkPo' | 'jobWorkChallan' | 'jobWorkBill', indexToRemove: number) => {
+  const handleRemoveApprover = (docType: 'materialRequest' | 'outwardPo' | 'purchaseBill' | 'jobWorkPo' | 'jobWorkChallan' | 'jobWorkBill', indexToRemove: number) => {
     setSettings(prev => {
       const current = prev.approvalSettings || DEFAULT_APPROVAL_SETTINGS;
       const policy = current[docType] || DEFAULT_APPROVAL_SETTINGS[docType] || { enabled: false, allowAllUsers: true, approvers: [], approverNames: [] };
@@ -1350,6 +1362,169 @@ export default function PrefixSettingsPage() {
                                       <ShieldCheck size={13} className="text-emerald-600 shrink-0" />
                                       <span>
                                         <strong>Strict Approval Active:</strong> Only <strong>{poPolicy.approverNames.join(', ')}</strong> can approve. Other users will be prompted to request approval from this user.
+                                      </span>
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })()}
+                {/* 2b. Purchase Bills (All Types) Card */}
+                {(() => {
+                  const billPolicy = settings.approvalSettings?.purchaseBill || (DEFAULT_APPROVAL_SETTINGS as any).purchaseBill || { enabled: false, allowAllUsers: true, approvers: [], approverNames: [] };
+                  const availableUsers = (allUsers || []).filter((u: any) =>
+                    !(billPolicy.approvers || []).some((id: any) => String(id) === String(u._id))
+                  );
+
+                  return (
+                    <div className="p-4 rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50/50 dark:bg-gray-800/60 hover:bg-white dark:hover:bg-gray-800 transition-all flex flex-col justify-between gap-3">
+                      <div>
+                        {/* Header & Toggle */}
+                        <div className="flex items-center justify-between gap-3 pb-3 border-b border-gray-200/70 dark:border-gray-700/70">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className="p-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-900/40 text-emerald-600 dark:text-emerald-400 shrink-0">
+                              <FileText size={16} />
+                            </span>
+                            <div className="min-w-0">
+                              <h3 className="text-xs sm:text-sm font-bold text-gray-900 dark:text-white truncate">
+                                Purchase Bills (All Types)
+                              </h3>
+                              <p className="text-[10px] text-gray-500 dark:text-gray-400 truncate">
+                                Material GRN, Job Work & Service Bills in Purchase
+                              </p>
+                            </div>
+                          </div>
+
+                          {/* Toggle switch */}
+                          <label className="relative inline-flex items-center cursor-pointer shrink-0">
+                            <input
+                              type="checkbox"
+                              checked={billPolicy.enabled}
+                              onChange={e => handleApprovalToggle('purchaseBill', e.target.checked)}
+                              className="sr-only peer"
+                            />
+                            <div className="w-10 h-5 bg-gray-300 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-purple-600"></div>
+                          </label>
+                        </div>
+
+                        {/* Status banner */}
+                        <div className="mt-3">
+                          {billPolicy.enabled ? (
+                            <div className="p-2.5 rounded-lg bg-purple-50 dark:bg-purple-950/30 border border-purple-200 dark:border-purple-800 text-purple-900 dark:text-purple-300 text-[11px] flex items-start gap-2">
+                              <ShieldCheck size={14} className="shrink-0 text-purple-600 dark:text-purple-400 mt-0.5" />
+                              <div>
+                                <span className="font-bold">Approval Mandatory: </span>
+                                Recording payment on Purchase Bills is locked until the bill is approved by an authorized approver.
+                              </div>
+                            </div>
+                          ) : (
+                            <div className="p-2.5 rounded-lg bg-gray-100 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 text-gray-500 dark:text-gray-400 text-[11px] flex items-center gap-2">
+                              <Clock size={14} className="shrink-0" />
+                              <span>Direct payment recording is permitted without bill approval workflow.</span>
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Approver Selection Options (only when enabled) */}
+                        {billPolicy.enabled && (
+                          <div className="mt-3.5 space-y-3 pt-3 border-t border-gray-200/70 dark:border-gray-700/70">
+                            <span className="text-[11px] font-bold text-gray-700 dark:text-gray-300 block">
+                              Who Can Approve Purchase Bills:
+                            </span>
+
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                              <label className={`p-2.5 rounded-xl border flex items-center gap-2 cursor-pointer transition-all ${
+                                billPolicy.allowAllUsers
+                                  ? 'bg-purple-50 dark:bg-purple-950/40 border-purple-300 dark:border-purple-700 text-purple-900 dark:text-purple-200 font-bold'
+                                  : 'bg-white dark:bg-gray-800 border-gray-200 dark:border-gray-700 text-gray-700 dark:text-gray-300 text-xs'
+                              }`}>
+                                <input
+                                  type="radio"
+                                  name="purchaseBillAllowAll"
+                                  checked={billPolicy.allowAllUsers}
+                                  onChange={() => handleApprovalAllowAllToggle('purchaseBill', true)}
+                                  className="text-purple-600 focus:ring-purple-500"
+                                />
+                                <div className="text-xs">
+                                  <div className="font-bold">All Created Users</div>
+                                  <div className="text-[10px] text-gray-500 dark:text-gray-400 font-normal">Any active user can approve</div>
+                                </div>
+                              </label>
+
+                              <label className={`p-2.5 rounded-xl border flex items-center gap-2 cursor-pointer transition-all ${
+                                !billPolicy.allowAllUsers
+                                  ? 'bg-purple-50 dark:bg-purple-950/40 border-purple-300 dark:border-purple-700 text-purple-900 dark:text-purple-200 font-bold'
+                                  : 'bg-white dark:bg-gray-800 border-gray-200 dark:border-gray-700 text-gray-700 dark:text-gray-300 text-xs'
+                              }`}>
+                                <input
+                                  type="radio"
+                                  name="purchaseBillAllowAll"
+                                  checked={!billPolicy.allowAllUsers}
+                                  onChange={() => handleApprovalAllowAllToggle('purchaseBill', false)}
+                                  className="text-purple-600 focus:ring-purple-500"
+                                />
+                                <div className="text-xs">
+                                  <div className="font-bold">Specific Approvers</div>
+                                  <div className="text-[10px] text-gray-500 dark:text-gray-400 font-normal">Selected users only</div>
+                                </div>
+                              </label>
+                            </div>
+
+                            {/* Specific approvers selector */}
+                            {!billPolicy.allowAllUsers && (
+                              <div className="space-y-2 mt-2 bg-white dark:bg-gray-900 p-3 rounded-xl border border-gray-200 dark:border-gray-700">
+                                <label className="block text-[11px] font-bold text-gray-700 dark:text-gray-300">
+                                  Select Authorized Approvers
+                                </label>
+                                <select
+                                  onChange={e => {
+                                    handleAddApprover('purchaseBill', e.target.value);
+                                    e.target.value = '';
+                                  }}
+                                  defaultValue=""
+                                  className="w-full px-3 py-1.5 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg text-xs font-semibold text-gray-900 dark:text-white focus:ring-2 focus:ring-purple-500"
+                                >
+                                  <option value="" disabled>+ Add user as approver...</option>
+                                  {availableUsers.map((u: any) => (
+                                    <option key={u._id} value={u._id}>
+                                      {u.name || u.username} {u.email ? `(${u.email})` : ''} - {typeof u.role === 'object' ? u.role?.name : u.role || 'Staff'}
+                                    </option>
+                                  ))}
+                                </select>
+
+                                {/* Approver chips */}
+                                <div className="flex flex-wrap gap-1.5 pt-1">
+                                  {(billPolicy.approverNames || []).map((name: string, idx: number) => (
+                                    <span
+                                      key={idx}
+                                      className="inline-flex items-center gap-1 px-2.5 py-1 bg-purple-100 dark:bg-purple-950/60 text-purple-900 dark:text-purple-200 rounded-lg text-xs font-semibold border border-purple-200 dark:border-purple-800"
+                                    >
+                                      <UserCheck size={11} className="text-purple-600 dark:text-purple-400" />
+                                      <span>{name}</span>
+                                      <button
+                                        type="button"
+                                        onClick={() => handleRemoveApprover('purchaseBill', idx)}
+                                        className="text-purple-500 hover:text-purple-800 dark:hover:text-white p-0.5 rounded cursor-pointer"
+                                        title="Remove Approver"
+                                      >
+                                        <X size={12} />
+                                      </button>
+                                    </span>
+                                  ))}
+                                  {(!billPolicy.approverNames || billPolicy.approverNames.length === 0) ? (
+                                    <span className="text-[11px] text-amber-600 dark:text-amber-400 font-medium italic">
+                                      No approver selected. Please select a designated user.
+                                    </span>
+                                  ) : (
+                                    <div className="w-full p-2 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-[11px] text-emerald-800 dark:text-emerald-300 flex items-center gap-1.5 mt-1">
+                                      <ShieldCheck size={13} className="text-emerald-600 shrink-0" />
+                                      <span>
+                                        <strong>Strict Approval Active:</strong> Only <strong>{billPolicy.approverNames.join(', ')}</strong> can approve. Other users will be prompted to request approval before recording payment.
                                       </span>
                                     </div>
                                   )}

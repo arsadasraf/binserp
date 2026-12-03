@@ -10,6 +10,7 @@ import InvoicePreviewModal from '../modals/InvoicePreviewModal';
 import EWayBillHelperModal from '../modals/EWayBillHelperModal';
 import SearchableMultiSelect from '../SearchableMultiSelect';
 import { showDestructiveConfirm, showWarningDialog, showInfoDialog } from '@/src/features/store/utils/storeDialogHelper';
+import { isSpaceFreeMatch } from '@/src/utils/spaceFreeSearchHelper';
 
 interface BillingTableProps {
     data: any[];
@@ -41,27 +42,78 @@ const getCurrentMonth = () => {
     return `${year}-${month}`;
 };
 
+const formatLocalYMD = (d: Date) =>
+    `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+
+const getLast2MonthsRange = () => {
+    const now = new Date();
+    const start = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+    const end = new Date(now.getFullYear(), now.getMonth() + 1, 0);
+    return { from: formatLocalYMD(start), to: formatLocalYMD(end) };
+};
+
+const getThisMonthRange = () => {
+    const now = new Date();
+    const start = new Date(now.getFullYear(), now.getMonth(), 1);
+    const end = new Date(now.getFullYear(), now.getMonth() + 1, 0);
+    return { from: formatLocalYMD(start), to: formatLocalYMD(end) };
+};
+
+const getLastMonthRange = () => {
+    const now = new Date();
+    const start = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+    const end = new Date(now.getFullYear(), now.getMonth(), 0);
+    return { from: formatLocalYMD(start), to: formatLocalYMD(end) };
+};
+
+type DateFilterPreset = 'last2months' | 'thisMonth' | 'lastMonth' | 'all' | 'specificMonth' | 'specificDay' | 'custom';
+
 export default function BillingTable({ data = [], companyInfo, onEdit, onDelete, onAddBill, addLabel = "Add Invoice" }: BillingTableProps) {
     const { exchangeRates, convertToINR } = useExchangeRates();
     const isPurchase = (addLabel || "").toLowerCase().includes("purchase") || (addLabel || "").toLowerCase().includes("bill");
     const currentMonthStr = useMemo(() => getCurrentMonth(), []);
     const [searchTerm, setSearchTerm] = useState("");
+    const [debouncedSearch, setDebouncedSearch] = useState("");
+    const [selectedInvoiceType, setSelectedInvoiceType] = useState<'all' | 'sales' | 'jobwork' | 'service'>('all');
     const [selectedCustomerFilters, setSelectedCustomerFilters] = useState<string[]>([]);
+    const [dateFilterPreset, setDateFilterPreset] = useState<DateFilterPreset>('last2months');
     const [selectedMonth, setSelectedMonth] = useState(getCurrentMonth);
     const [selectedDay, setSelectedDay] = useState("");
+    const [customStartDate, setCustomStartDate] = useState("");
+    const [customEndDate, setCustomEndDate] = useState("");
+    const [page, setPage] = useState(1);
+    const [pageSize, setPageSize] = useState<number>(50);
     const [selectedInvoicePreview, setSelectedInvoicePreview] = useState<any | null>(null);
     const [selectedInvoiceEWay, setSelectedInvoiceEWay] = useState<any | null>(null);
     const [showDashboard, setShowDashboard] = useState<boolean>(false);
     const [showFilters, setShowFilters] = useState<boolean>(false);
 
-    // Live 1-second ticking timer for dynamic edit/delete countdown
-    const [nowTime, setNowTime] = useState(Date.now());
+    // 150ms debounced search for snappy typing on large lists
     useEffect(() => {
-        const timer = setInterval(() => setNowTime(Date.now()), 1000);
-        return () => clearInterval(timer);
-    }, []);
+        const t = setTimeout(() => setDebouncedSearch(searchTerm), 150);
+        return () => clearTimeout(t);
+    }, [searchTerm]);
 
     const { getPolicyHours } = useTimeLockPolicy();
+    const invoicePolicyHours = getPolicyHours('invoice');
+
+    // Only run the 1-second countdown timer when a finite policy window is active and at least one invoice is within it
+    const [nowTime, setNowTime] = useState(Date.now());
+    const hasActiveCountdown = useMemo(() => {
+        if (invoicePolicyHours <= 0 || invoicePolicyHours === -1) return false;
+        const now = Date.now();
+        const limitMs = invoicePolicyHours * 3600 * 1000;
+        return (data || []).some((it: any) => {
+            const ts = new Date(it?.createdAt || it?.date || 0).getTime();
+            return !isNaN(ts) && (now - ts) < limitMs;
+        });
+    }, [data, invoicePolicyHours]);
+
+    useEffect(() => {
+        if (!hasActiveCountdown) return;
+        const timer = setInterval(() => setNowTime(Date.now()), 1000);
+        return () => clearInterval(timer);
+    }, [hasActiveCountdown]);
 
     const getRemainingEditSeconds = (createdAt: string | Date | undefined) => {
         if (!createdAt) return 0;
@@ -124,9 +176,67 @@ export default function BillingTable({ data = [], companyInfo, onEdit, onDelete,
         return list;
     }, [data, isPurchase]);
 
+    const resolveInvoiceType = (item: any): 'sales' | 'jobwork' | 'service' => {
+        const raw = String(item?.invoiceType || '').toLowerCase();
+        if (raw === 'jobwork') return 'jobwork';
+        if (raw === 'service') return 'service';
+        return 'sales';
+    };
+
+    const renderInvoiceTypeBadge = (item: any) => {
+        const t = resolveInvoiceType(item);
+        if (t === 'jobwork') {
+            return (
+                <span className="inline-flex items-center px-2 py-0.5 text-[10.5px] font-bold rounded-md bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300 border border-amber-200 dark:border-amber-800 whitespace-nowrap">
+                    Job Work Invoice
+                </span>
+            );
+        }
+        if (t === 'service') {
+            return (
+                <span className="inline-flex items-center px-2 py-0.5 text-[10.5px] font-bold rounded-md bg-violet-50 text-violet-700 dark:bg-violet-950/60 dark:text-violet-300 border border-violet-200 dark:border-violet-800 whitespace-nowrap">
+                    Service Invoice
+                </span>
+            );
+        }
+        return (
+            <span className="inline-flex items-center px-2 py-0.5 text-[10.5px] font-bold rounded-md bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 whitespace-nowrap">
+                Sales Invoice
+            </span>
+        );
+    };
+
+    const invoiceTypeCounts = useMemo(() => {
+        let sales = 0;
+        let jobwork = 0;
+        let service = 0;
+        (data || []).forEach((it: any) => {
+            const t = resolveInvoiceType(it);
+            if (t === 'jobwork') jobwork++;
+            else if (t === 'service') service++;
+            else sales++;
+        });
+        return { all: (data || []).length, sales, jobwork, service };
+    }, [data]);
+
     const filteredData = useMemo(() => {
+        const activeRange =
+            dateFilterPreset === 'last2months'
+                ? getLast2MonthsRange()
+                : dateFilterPreset === 'thisMonth'
+                ? getThisMonthRange()
+                : dateFilterPreset === 'lastMonth'
+                ? getLastMonthRange()
+                : dateFilterPreset === 'custom'
+                ? { from: customStartDate, to: customEndDate }
+                : null;
+
         return (data || []).filter((item: any) => {
             if (!item) return false;
+
+            if (!isPurchase && selectedInvoiceType !== 'all' && resolveInvoiceType(item) !== selectedInvoiceType) {
+                return false;
+            }
 
             if (selectedCustomerFilters.length > 0 && !selectedCustomerFilters.includes('all') && !selectedCustomerFilters.includes('All')) {
                 const custId = (typeof item.customer === 'object' ? item.customer?._id : item.customer)?.toString();
@@ -137,66 +247,103 @@ export default function BillingTable({ data = [], companyInfo, onEdit, onDelete,
                 }
             }
 
-            const rawDate = item.createdAt || item.date;
-            if (rawDate) {
-                const d = new Date(rawDate);
-                if (!isNaN(d.getTime())) {
-                    if (selectedMonth) {
-                        const itemMonth = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
-                        if (itemMonth !== selectedMonth) {
-                            return false;
-                        }
-                    }
-
-                    if (selectedDay) {
-                        const itemDay = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-                        if (itemDay !== selectedDay) {
-                            return false;
+            if (dateFilterPreset !== 'all') {
+                const rawDate = item.date || item.createdAt;
+                if (rawDate) {
+                    const d = new Date(rawDate);
+                    if (!isNaN(d.getTime())) {
+                        const itemYmd = formatLocalYMD(d);
+                        if (dateFilterPreset === 'specificMonth' && selectedMonth) {
+                            const itemMonth = itemYmd.slice(0, 7);
+                            if (itemMonth !== selectedMonth) return false;
+                        } else if (dateFilterPreset === 'specificDay' && selectedDay) {
+                            if (itemYmd !== selectedDay) return false;
+                        } else if (activeRange) {
+                            if (activeRange.from && itemYmd < activeRange.from) return false;
+                            if (activeRange.to && itemYmd > activeRange.to) return false;
                         }
                     }
                 }
             }
 
-            if (searchTerm) {
-                const term = searchTerm.toLowerCase();
-                const invNum = (item.invoiceNumber || '').toLowerCase();
-                const custName = (item.customerName || item.customer?.name || item.customer?.companyName || item.vendorName || item.vendor?.name || '').toLowerCase();
-                const poRef = (item.customerPoReference || '').toLowerCase();
-                const dcRef = (item.dcNumber || item.dcReference || '').toLowerCase();
-                const matchItems = Array.isArray(item.items) && item.items.some((it: any) =>
-                    (it.productName || it.name || it.description || it.fgItem?.name || '').toLowerCase().includes(term)
+            if (debouncedSearch.trim()) {
+                const term = debouncedSearch.trim();
+                const invNum = item.invoiceNumber || '';
+                const custName = item.customerName || item.customer?.name || item.customer?.companyName || item.vendorName || item.vendor?.name || '';
+                const poRef = [
+                    item.customerPoReference || '',
+                    ...(Array.isArray(item.customerPoReferences) ? item.customerPoReferences : [])
+                ].join(' ');
+                const dcRef = item.dcNumber || item.dcReference || '';
+                const matchHeader =
+                    isSpaceFreeMatch(invNum, term) ||
+                    isSpaceFreeMatch(custName, term) ||
+                    isSpaceFreeMatch(poRef, term) ||
+                    isSpaceFreeMatch(dcRef, term);
+                const matchItems = !matchHeader && Array.isArray(item.items) && item.items.some((it: any) =>
+                    isSpaceFreeMatch(
+                        `${it.materialName || it.productName || it.name || ''} ${it.description || it.descriptions || ''} ${it.fgItem?.name || ''} ${it.poNumber || ''}`,
+                        term
+                    )
                 );
-                if (!invNum.includes(term) && !custName.includes(term) && !poRef.includes(term) && !dcRef.includes(term) && !matchItems) {
+                if (!matchHeader && !matchItems) {
                     return false;
                 }
             }
             return true;
         });
-    }, [data, selectedCustomerFilters, selectedMonth, selectedDay, searchTerm]);
+    }, [data, isPurchase, selectedInvoiceType, selectedCustomerFilters, dateFilterPreset, selectedMonth, selectedDay, customStartDate, customEndDate, debouncedSearch]);
+
+    // Reset to page 1 whenever filters or page size change
+    useEffect(() => {
+        setPage(1);
+    }, [selectedInvoiceType, selectedCustomerFilters, dateFilterPreset, selectedMonth, selectedDay, customStartDate, customEndDate, debouncedSearch, pageSize]);
+
+    const totalPages = useMemo(() => {
+        if (pageSize <= 0) return 1;
+        return Math.max(1, Math.ceil(filteredData.length / pageSize));
+    }, [filteredData.length, pageSize]);
+
+    const paginatedData = useMemo(() => {
+        if (pageSize <= 0) return filteredData;
+        const startIdx = (page - 1) * pageSize;
+        return filteredData.slice(startIdx, startIdx + pageSize);
+    }, [filteredData, page, pageSize]);
 
     const activeFilterCount = useMemo(() => {
         let count = 0;
+        if (!isPurchase && selectedInvoiceType !== 'all') count++;
         if (selectedCustomerFilters.length > 0 && !selectedCustomerFilters.includes('all') && !selectedCustomerFilters.includes('All')) count++;
-        if (selectedMonth !== currentMonthStr) count++;
-        if (selectedDay !== '') count++;
-        if (searchTerm.trim() !== '') count++;
+        if (dateFilterPreset !== 'last2months') count++;
+        if (debouncedSearch.trim() !== '') count++;
         return count;
-    }, [selectedCustomerFilters, selectedMonth, currentMonthStr, selectedDay, searchTerm]);
+    }, [isPurchase, selectedInvoiceType, selectedCustomerFilters, dateFilterPreset, debouncedSearch]);
 
     const hasActiveFilters = activeFilterCount > 0;
 
     const resetFilters = () => {
+        setSelectedInvoiceType('all');
         setSelectedCustomerFilters([]);
+        setDateFilterPreset('last2months');
         setSelectedMonth(currentMonthStr);
         setSelectedDay('');
+        setCustomStartDate('');
+        setCustomEndDate('');
         setSearchTerm('');
+        setDebouncedSearch('');
+        setPage(1);
     };
 
-    // Dynamic Invoice / Bill KPIs calculated on filtered dataset
+    // Lazy on-demand Invoice / Bill KPIs (zero computation while Dashboard is closed)
     const billingKPIs = useMemo(() => {
+        if (!showDashboard) return null;
         let totalInvoicedInr = 0;
+        let totalWithoutTaxInr = 0;
+        let totalTaxInr = 0;
         const totalCount = (filteredData || []).length;
         let currentMonthInr = 0;
+        let currentMonthWithoutTaxInr = 0;
+        let currentMonthTaxInr = 0;
         let currentMonthCount = 0;
         let within24hCount = 0;
         const customerSet = new Set<string>();
@@ -205,32 +352,56 @@ export default function BillingTable({ data = [], companyInfo, onEdit, onDelete,
 
         const now = Date.now();
         (filteredData || []).forEach((item: any) => {
-            const amt = Number(item.grandTotal || item.totalAmount || item.subtotal || 0);
+            const grandTotalRaw = Number(item.grandTotal ?? item.totalAmount ?? item.subtotal ?? 0);
+            const itemsSubtotal = Array.isArray(item.items)
+                ? item.items.reduce((acc: number, it: any) => acc + Number(it.amount ?? (Number(it.quantity || 0) * Number(it.rate || 0))), 0)
+                : 0;
+            const itemsTax = Array.isArray(item.items)
+                ? item.items.reduce((acc: number, it: any) => {
+                    const lineBase = Number(it.amount ?? (Number(it.quantity || 0) * Number(it.rate || 0)));
+                    return acc + Number(it.taxAmount ?? (lineBase * (Number(it.taxRate || 0) / 100)));
+                }, 0)
+                : 0;
+            const gstSum = Number(item.cgstAmount || 0) + Number(item.sgstAmount || 0) + Number(item.igstAmount || 0);
+            const taxRaw = item.taxAmount !== undefined && item.taxAmount !== null
+                ? Number(item.taxAmount)
+                : (gstSum > 0 ? gstSum : itemsTax);
+            const withoutTaxRaw = item.subtotal !== undefined && item.subtotal !== null && Number(item.subtotal) > 0
+                ? Number(item.subtotal)
+                : (itemsSubtotal > 0 ? itemsSubtotal : Math.max(0, grandTotalRaw - taxRaw));
+
             const curr = normalizeCurrencyCode(item.currency || 'INR');
-            const inrVal = convertToINR(amt, curr).inrAmount;
+            const inrVal = convertToINR(grandTotalRaw, curr).inrAmount;
+            const inrWithoutTax = convertToINR(withoutTaxRaw, curr).inrAmount;
+            const inrTax = convertToINR(taxRaw, curr).inrAmount;
 
             totalInvoicedInr += inrVal;
-            currencyTotals[curr] = (currencyTotals[curr] || 0) + amt;
+            totalWithoutTaxInr += inrWithoutTax;
+            totalTaxInr += inrTax;
+            currencyTotals[curr] = (currencyTotals[curr] || 0) + grandTotalRaw;
             currencyInrTotals[curr] = (currencyInrTotals[curr] || 0) + inrVal;
 
             const custId = typeof item.customer === 'object' ? item.customer?._id : item.customer;
             const custName = item.customerName || item.customer?.name || item.customer?.companyName || item.vendorName || item.vendor?.name || '';
             if (custId || custName) customerSet.add(custId || custName);
 
-            const rawDate = item.createdAt || item.date;
+            const rawDate = item.date || item.createdAt;
             if (rawDate) {
                 const d = new Date(rawDate);
                 if (!isNaN(d.getTime())) {
                     const itemMonth = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
                     if (itemMonth === currentMonthStr) {
                         currentMonthInr += inrVal;
+                        currentMonthWithoutTaxInr += inrWithoutTax;
+                        currentMonthTaxInr += inrTax;
                         currentMonthCount += 1;
                     }
+                    const createdTs = new Date(item.createdAt || item.date).getTime();
                     const policyHours = getPolicyHours('invoice');
                     if (policyHours === -1) {
                         within24hCount += 1;
-                    } else if (policyHours > 0) {
-                        const elapsedSecs = Math.floor((now - d.getTime()) / 1000);
+                    } else if (policyHours > 0 && !isNaN(createdTs)) {
+                        const elapsedSecs = Math.floor((now - createdTs) / 1000);
                         if (elapsedSecs < policyHours * 3600) {
                             within24hCount += 1;
                         }
@@ -239,12 +410,22 @@ export default function BillingTable({ data = [], companyInfo, onEdit, onDelete,
             }
         });
 
+        const fmtInr = (val: number) => `₹${val.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
         return {
             totalInvoicedInr,
-            formattedTotalInvoicedInr: `₹${totalInvoicedInr.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+            totalWithoutTaxInr,
+            totalTaxInr,
+            formattedTotalInvoicedInr: fmtInr(totalInvoicedInr),
+            formattedTotalWithoutTaxInr: fmtInr(totalWithoutTaxInr),
+            formattedTotalTaxInr: fmtInr(totalTaxInr),
             totalCount,
             currentMonthInr,
-            formattedCurrentMonthInr: `₹${currentMonthInr.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+            currentMonthWithoutTaxInr,
+            currentMonthTaxInr,
+            formattedCurrentMonthInr: fmtInr(currentMonthInr),
+            formattedCurrentMonthWithoutTaxInr: fmtInr(currentMonthWithoutTaxInr),
+            formattedCurrentMonthTaxInr: fmtInr(currentMonthTaxInr),
             currentMonthCount,
             within24hCount,
             customerCount: customerSet.size,
@@ -252,12 +433,12 @@ export default function BillingTable({ data = [], companyInfo, onEdit, onDelete,
             currencyInrTotals,
             hasForeign: Object.keys(currencyTotals).some(c => c !== 'INR' && currencyTotals[c] > 0)
         };
-    }, [filteredData, currentMonthStr, convertToINR]);
+    }, [showDashboard, filteredData, currentMonthStr, convertToINR]);
 
     return (
         <div className="w-full space-y-4 animate-in fade-in duration-300">
-            {/* Executive KPI Overview (Shown only on demand) */}
-            {showDashboard && (
+            {/* Executive KPI Overview (Lazy-computed only when opened) */}
+            {showDashboard && billingKPIs && (
                 <div className="space-y-3">
                     {/* Top Dashboard Header with Title and Accessible Hide / Collapse Button */}
                         <div className="flex items-center justify-between pb-1 px-1">
@@ -283,39 +464,51 @@ export default function BillingTable({ data = [], companyInfo, onEdit, onDelete,
                         </div>
 
                         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
-                            {/* Card 1: Total Invoiced Value */}
+                            {/* Card 1: Total Invoiced Value (With Tax & Without Tax Breakdown) */}
                             <div className="bg-gradient-to-br from-emerald-50/90 via-white to-slate-50 dark:from-emerald-950/30 dark:via-slate-900 dark:to-slate-900 p-4 rounded-2xl border border-emerald-100 dark:border-emerald-900/40 shadow-xs relative overflow-hidden">
-                                <div className="flex items-center justify-between text-emerald-600 dark:text-emerald-400 mb-2">
+                                <div className="flex items-center justify-between text-emerald-600 dark:text-emerald-400 mb-1.5">
                                     <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                                        {isPurchase ? "Total Bill Value (INR)" : "Total Invoiced Value (INR)"}
+                                        {isPurchase ? "Total Bill Value (With Tax)" : "Total Invoiced (With Tax)"}
                                     </span>
-                                    <div className="w-8 h-8 rounded-xl bg-emerald-100 dark:bg-emerald-900/50 flex items-center justify-center">
+                                    <div className="w-8 h-8 rounded-xl bg-emerald-100 dark:bg-emerald-900/50 flex items-center justify-center shrink-0">
                                         <IndianRupee size={16} />
                                     </div>
                                 </div>
                                 <div className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white font-mono tracking-tight truncate">
                                     {billingKPIs.formattedTotalInvoicedInr}
                                 </div>
-                                <div className="mt-1 flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
-                                    <span>Cumulative Gross</span>
-                                    <span className="font-bold text-emerald-600 dark:text-emerald-400">{billingKPIs.totalCount} Documents</span>
+                                <div className="mt-2 pt-2 border-t border-emerald-100/80 dark:border-emerald-900/40 space-y-1 text-[11px]">
+                                    <div className="flex items-center justify-between text-slate-600 dark:text-slate-300">
+                                        <span className="font-semibold">Without Tax:</span>
+                                        <span className="font-mono font-bold text-slate-800 dark:text-slate-100">{billingKPIs.formattedTotalWithoutTaxInr}</span>
+                                    </div>
+                                    <div className="flex items-center justify-between text-slate-500 dark:text-slate-400">
+                                        <span>Tax (GST): <span className="font-mono font-bold text-indigo-600 dark:text-indigo-400">{billingKPIs.formattedTotalTaxInr}</span></span>
+                                        <span className="font-bold text-emerald-600 dark:text-emerald-400">{billingKPIs.totalCount} Docs</span>
+                                    </div>
                                 </div>
                             </div>
 
-                            {/* Card 2: Current Month Invoiced */}
+                            {/* Card 2: Current Month Invoiced (With Tax & Without Tax Breakdown) */}
                             <div className="bg-gradient-to-br from-purple-50/90 via-white to-slate-50 dark:from-purple-950/30 dark:via-slate-900 dark:to-slate-900 p-4 rounded-2xl border border-purple-100 dark:border-purple-900/40 shadow-xs relative overflow-hidden">
-                                <div className="flex items-center justify-between text-purple-600 dark:text-purple-400 mb-2">
-                                    <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">This Month Invoiced</span>
-                                    <div className="w-8 h-8 rounded-xl bg-purple-100 dark:bg-purple-900/50 flex items-center justify-center">
+                                <div className="flex items-center justify-between text-purple-600 dark:text-purple-400 mb-1.5">
+                                    <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">This Month (With Tax)</span>
+                                    <div className="w-8 h-8 rounded-xl bg-purple-100 dark:bg-purple-900/50 flex items-center justify-center shrink-0">
                                         <Calendar size={16} />
                                     </div>
                                 </div>
                                 <div className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white font-mono tracking-tight truncate">
                                     {billingKPIs.formattedCurrentMonthInr}
                                 </div>
-                                <div className="mt-1 flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
-                                    <span>Current Cycle</span>
-                                    <span className="font-bold text-purple-600 dark:text-purple-400">{billingKPIs.currentMonthCount} Invoices</span>
+                                <div className="mt-2 pt-2 border-t border-purple-100/80 dark:border-purple-900/40 space-y-1 text-[11px]">
+                                    <div className="flex items-center justify-between text-slate-600 dark:text-slate-300">
+                                        <span className="font-semibold">Without Tax:</span>
+                                        <span className="font-mono font-bold text-slate-800 dark:text-slate-100">{billingKPIs.formattedCurrentMonthWithoutTaxInr}</span>
+                                    </div>
+                                    <div className="flex items-center justify-between text-slate-500 dark:text-slate-400">
+                                        <span>Tax (GST): <span className="font-mono font-bold text-indigo-600 dark:text-indigo-400">{billingKPIs.formattedCurrentMonthTaxInr}</span></span>
+                                        <span className="font-bold text-purple-600 dark:text-purple-400">{billingKPIs.currentMonthCount} Inv</span>
+                                    </div>
                                 </div>
                             </div>
 
@@ -402,18 +595,18 @@ export default function BillingTable({ data = [], companyInfo, onEdit, onDelete,
                 </div>
             )}
 
-            {/* Top Control & Filter Bar */}
-            <div className="bg-white dark:bg-slate-900 p-2.5 sm:p-3 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-2.5">
+            {/* Top Control & Filter Bar — Compact Single-Line Desktop Layout */}
+            <div className="bg-white dark:bg-slate-900 p-2.5 sm:p-3 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-2">
                 {/* Main Control Row - Fits in a SINGLE line on Desktop (`lg:flex`) */}
-                <div className="flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-2 sm:gap-2.5">
+                <div className="flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-2">
                     {/* Left & Center: Search + Desktop Inline Filters */}
                     <div className="flex items-center gap-2 flex-1 min-w-0">
-                        {/* Search Input: Compact on desktop so filters fit in the same line */}
-                        <div className="relative flex-1 lg:flex-initial lg:w-48 xl:w-56 shrink-0">
+                        {/* Search Input */}
+                        <div className="relative flex-1 lg:flex-initial lg:w-44 xl:w-52 shrink-0">
                             <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={14} />
                             <input
                                 type="text"
-                                placeholder={isPurchase ? "Search Bill No, Vendor, PO Ref..." : "Search Invoice No, Customer, PO Ref..."}
+                                placeholder={isPurchase ? "Search Bill No, Vendor, PO..." : "Search Invoice, Customer, PO..."}
                                 value={searchTerm}
                                 onChange={(e) => setSearchTerm(e.target.value)}
                                 className="w-full pl-8 pr-7 py-1.5 bg-slate-50/50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 rounded-xl text-xs dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
@@ -431,7 +624,22 @@ export default function BillingTable({ data = [], companyInfo, onEdit, onDelete,
                         </div>
 
                         {/* Inline Filters on Desktop (`lg:flex`) */}
-                        <div className="hidden lg:flex items-center gap-2 flex-wrap min-w-0">
+                        <div className="hidden lg:flex items-center gap-2 min-w-0 flex-wrap">
+                            {/* Invoice Type Dropdown (Default: All) */}
+                            {!isPurchase && (
+                                <select
+                                    value={selectedInvoiceType}
+                                    onChange={(e) => setSelectedInvoiceType(e.target.value as 'all' | 'sales' | 'jobwork' | 'service')}
+                                    className="px-2.5 py-1.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-bold text-slate-700 dark:text-slate-200 outline-none focus:ring-2 focus:ring-indigo-500/20 cursor-pointer shrink-0"
+                                    title="Filter by Invoice Type"
+                                >
+                                    <option value="all">All Invoices ({invoiceTypeCounts.all})</option>
+                                    <option value="sales">Sales Invoice ({invoiceTypeCounts.sales})</option>
+                                    <option value="jobwork">Job Work Invoice ({invoiceTypeCounts.jobwork})</option>
+                                    <option value="service">Service Invoice ({invoiceTypeCounts.service})</option>
+                                </select>
+                            )}
+
                             {/* Customer / Vendor Filter */}
                             <SearchableMultiSelect
                                 options={customerOptions}
@@ -439,52 +647,65 @@ export default function BillingTable({ data = [], companyInfo, onEdit, onDelete,
                                 onChange={setSelectedCustomerFilters}
                                 placeholder={isPurchase ? "All Vendors" : "All Customers"}
                                 searchPlaceholder={isPurchase ? "Search vendor..." : "Search customer..."}
-                                className="w-40 xl:w-52"
+                                className="w-36 xl:w-44"
                             />
 
-                            {/* Month Filter */}
-                            <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-800 px-2 py-1 rounded-xl border border-slate-200 dark:border-slate-700 text-xs">
-                                <Calendar size={13} className="text-purple-500 shrink-0" />
-                                <span className="font-bold text-slate-500 hidden xl:inline">Month:</span>
+                            {/* Unified Date Filter Dropdown (Default: Last 2 Months) */}
+                            <div className="flex items-center gap-1.5 bg-slate-50 dark:bg-slate-800 px-2 py-1 rounded-xl border border-slate-200 dark:border-slate-700 text-xs shrink-0">
+                                <Calendar size={13} className="text-indigo-500 shrink-0" />
+                                <select
+                                    value={dateFilterPreset}
+                                    onChange={(e) => setDateFilterPreset(e.target.value as DateFilterPreset)}
+                                    className="bg-transparent text-xs font-bold text-slate-700 dark:text-slate-200 outline-none cursor-pointer pr-1"
+                                    title="Filter by Date Period"
+                                >
+                                    <option value="last2months" className="dark:bg-slate-900">Last 2 Months</option>
+                                    <option value="thisMonth" className="dark:bg-slate-900">This Month</option>
+                                    <option value="lastMonth" className="dark:bg-slate-900">Last Month</option>
+                                    <option value="all" className="dark:bg-slate-900">All Time</option>
+                                    <option value="specificMonth" className="dark:bg-slate-900">Specific Month...</option>
+                                    <option value="specificDay" className="dark:bg-slate-900">Specific Day...</option>
+                                    <option value="custom" className="dark:bg-slate-900">Custom Range...</option>
+                                </select>
+                            </div>
+
+                            {dateFilterPreset === 'specificMonth' && (
                                 <input
                                     type="month"
                                     value={selectedMonth}
                                     onChange={(e) => setSelectedMonth(e.target.value)}
-                                    className="bg-white dark:bg-slate-900 px-1.5 py-0.5 rounded border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 outline-none focus:ring-1 focus:ring-indigo-500 cursor-pointer text-center"
+                                    className="bg-white dark:bg-slate-900 px-2 py-1 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 outline-none focus:ring-1 focus:ring-indigo-500 cursor-pointer"
                                 />
-                                {selectedMonth && (
-                                    <button
-                                        type="button"
-                                        onClick={() => setSelectedMonth("")}
-                                        className="p-0.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
-                                        title="Clear Month"
-                                    >
-                                        <X size={12} />
-                                    </button>
-                                )}
-                            </div>
+                            )}
 
-                            {/* Day Filter */}
-                            <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-800 px-2 py-1 rounded-xl border border-slate-200 dark:border-slate-700 text-xs">
-                                <Calendar size={13} className="text-emerald-500 shrink-0" />
-                                <span className="font-bold text-slate-500 hidden xl:inline">Day:</span>
+                            {dateFilterPreset === 'specificDay' && (
                                 <input
                                     type="date"
                                     value={selectedDay}
                                     onChange={(e) => setSelectedDay(e.target.value)}
-                                    className="bg-white dark:bg-slate-900 px-1.5 py-0.5 rounded border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 outline-none focus:ring-1 focus:ring-indigo-500 cursor-pointer"
+                                    className="bg-white dark:bg-slate-900 px-2 py-1 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 outline-none focus:ring-1 focus:ring-indigo-500 cursor-pointer"
                                 />
-                                {selectedDay && (
-                                    <button
-                                        type="button"
-                                        onClick={() => setSelectedDay("")}
-                                        className="p-0.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
-                                        title="Clear Day"
-                                    >
-                                        <X size={12} />
-                                    </button>
-                                )}
-                            </div>
+                            )}
+
+                            {dateFilterPreset === 'custom' && (
+                                <div className="flex items-center gap-1">
+                                    <input
+                                        type="date"
+                                        value={customStartDate}
+                                        onChange={(e) => setCustomStartDate(e.target.value)}
+                                        className="bg-white dark:bg-slate-900 px-2 py-1 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 outline-none focus:ring-1 focus:ring-indigo-500 cursor-pointer"
+                                        title="From Date"
+                                    />
+                                    <span className="text-[11px] font-bold text-slate-400">to</span>
+                                    <input
+                                        type="date"
+                                        value={customEndDate}
+                                        onChange={(e) => setCustomEndDate(e.target.value)}
+                                        className="bg-white dark:bg-slate-900 px-2 py-1 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 outline-none focus:ring-1 focus:ring-indigo-500 cursor-pointer"
+                                        title="To Date"
+                                    />
+                                </div>
+                            )}
 
                             {/* Reset Filters */}
                             {hasActiveFilters && (
@@ -569,6 +790,23 @@ export default function BillingTable({ data = [], companyInfo, onEdit, onDelete,
                         </div>
 
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            {/* Invoice Type Dropdown */}
+                            {!isPurchase && (
+                                <div className="flex flex-col gap-1">
+                                    <label className="text-[11px] font-bold text-slate-500">Invoice Type</label>
+                                    <select
+                                        value={selectedInvoiceType}
+                                        onChange={(e) => setSelectedInvoiceType(e.target.value as 'all' | 'sales' | 'jobwork' | 'service')}
+                                        className="w-full px-2.5 py-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-bold text-slate-700 dark:text-slate-200 outline-none"
+                                    >
+                                        <option value="all">All Invoices ({invoiceTypeCounts.all})</option>
+                                        <option value="sales">Sales Invoice ({invoiceTypeCounts.sales})</option>
+                                        <option value="jobwork">Job Work Invoice ({invoiceTypeCounts.jobwork})</option>
+                                        <option value="service">Service Invoice ({invoiceTypeCounts.service})</option>
+                                    </select>
+                                </div>
+                            )}
+
                             {/* Customer / Vendor Filter */}
                             <div className="flex flex-col gap-1">
                                 <label className="text-[11px] font-bold text-slate-500">{isPurchase ? "Vendor" : "Customer"}</label>
@@ -582,48 +820,56 @@ export default function BillingTable({ data = [], companyInfo, onEdit, onDelete,
                                 />
                             </div>
 
-                            {/* Month Filter */}
-                            <div className="flex flex-col gap-1">
-                                <label className="text-[11px] font-bold text-slate-500">Month</label>
-                                <div className="flex items-center gap-1.5 bg-slate-100 dark:bg-slate-800 px-2 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700">
-                                    <Calendar size={13} className="text-purple-500 shrink-0" />
-                                    <input
-                                        type="month"
-                                        value={selectedMonth}
-                                        onChange={(e) => setSelectedMonth(e.target.value)}
-                                        className="flex-1 bg-white dark:bg-slate-900 px-2 py-0.5 rounded border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 outline-none text-center"
-                                    />
-                                    {selectedMonth && (
-                                        <button
-                                            type="button"
-                                            onClick={() => setSelectedMonth("")}
-                                            className="p-0.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
-                                        >
-                                            <X size={12} />
-                                        </button>
-                                    )}
-                                </div>
-                            </div>
-
-                            {/* Day Filter */}
+                            {/* Unified Date Period Filter */}
                             <div className="flex flex-col gap-1 sm:col-span-2">
-                                <label className="text-[11px] font-bold text-slate-500">Day (Exact Date)</label>
-                                <div className="flex items-center gap-1.5 bg-slate-100 dark:bg-slate-800 px-2 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700">
-                                    <Calendar size={13} className="text-emerald-500 shrink-0" />
-                                    <input
-                                        type="date"
-                                        value={selectedDay}
-                                        onChange={(e) => setSelectedDay(e.target.value)}
-                                        className="flex-1 bg-white dark:bg-slate-900 px-2 py-0.5 rounded border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 outline-none"
-                                    />
-                                    {selectedDay && (
-                                        <button
-                                            type="button"
-                                            onClick={() => setSelectedDay("")}
-                                            className="p-0.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
-                                        >
-                                            <X size={12} />
-                                        </button>
+                                <label className="text-[11px] font-bold text-slate-500">Date Period</label>
+                                <div className="flex flex-wrap items-center gap-2">
+                                    <select
+                                        value={dateFilterPreset}
+                                        onChange={(e) => setDateFilterPreset(e.target.value as DateFilterPreset)}
+                                        className="flex-1 min-w-[140px] px-2.5 py-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-bold text-slate-700 dark:text-slate-200 outline-none"
+                                    >
+                                        <option value="last2months">Last 2 Months</option>
+                                        <option value="thisMonth">This Month</option>
+                                        <option value="lastMonth">Last Month</option>
+                                        <option value="all">All Time</option>
+                                        <option value="specificMonth">Specific Month...</option>
+                                        <option value="specificDay">Specific Day...</option>
+                                        <option value="custom">Custom Range...</option>
+                                    </select>
+
+                                    {dateFilterPreset === 'specificMonth' && (
+                                        <input
+                                            type="month"
+                                            value={selectedMonth}
+                                            onChange={(e) => setSelectedMonth(e.target.value)}
+                                            className="px-2 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-700 dark:text-slate-200"
+                                        />
+                                    )}
+                                    {dateFilterPreset === 'specificDay' && (
+                                        <input
+                                            type="date"
+                                            value={selectedDay}
+                                            onChange={(e) => setSelectedDay(e.target.value)}
+                                            className="px-2 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-700 dark:text-slate-200"
+                                        />
+                                    )}
+                                    {dateFilterPreset === 'custom' && (
+                                        <div className="flex items-center gap-1.5 w-full">
+                                            <input
+                                                type="date"
+                                                value={customStartDate}
+                                                onChange={(e) => setCustomStartDate(e.target.value)}
+                                                className="flex-1 px-2 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-700 dark:text-slate-200"
+                                            />
+                                            <span className="text-[11px] font-bold text-slate-400">to</span>
+                                            <input
+                                                type="date"
+                                                value={customEndDate}
+                                                onChange={(e) => setCustomEndDate(e.target.value)}
+                                                className="flex-1 px-2 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-700 dark:text-slate-200"
+                                            />
+                                        </div>
                                     )}
                                 </div>
                             </div>
@@ -675,6 +921,9 @@ export default function BillingTable({ data = [], companyInfo, onEdit, onDelete,
                                 <tr>
                                     <th className="px-6 py-3.5 text-left font-semibold text-indigo-900 dark:text-indigo-200 text-xs tracking-wider uppercase">S.No</th>
                                     <th className="px-6 py-3.5 text-left font-semibold text-indigo-900 dark:text-indigo-200 text-xs tracking-wider uppercase">{isPurchase ? "Bill / Invoice #" : "Invoice Number"}</th>
+                                    {!isPurchase && (
+                                        <th className="px-4 py-3.5 text-center font-semibold text-indigo-900 dark:text-indigo-200 text-xs tracking-wider uppercase">Invoice Type</th>
+                                    )}
                                     <th className="px-6 py-3.5 text-left font-semibold text-indigo-900 dark:text-indigo-200 text-xs tracking-wider uppercase">{isPurchase ? "Linked GRN / JW / PO" : "PO / DC Ref"}</th>
                                     <th className="px-6 py-3.5 text-left font-semibold text-indigo-900 dark:text-indigo-200 text-xs tracking-wider uppercase">{isPurchase ? "Vendor Name" : "Customer Name"}</th>
                                     <th className="px-6 py-3.5 text-left font-semibold text-indigo-900 dark:text-indigo-200 text-xs tracking-wider uppercase">Items</th>
@@ -685,9 +934,9 @@ export default function BillingTable({ data = [], companyInfo, onEdit, onDelete,
                                 </tr>
                             </thead>
                             <tbody className="divide-y divide-gray-200 dark:divide-slate-800 bg-white dark:bg-slate-900">
-                                {filteredData.map((item, idx) => (
+                                {paginatedData.map((item, idx) => (
                                     <tr key={item._id} className="hover:bg-indigo-50/50 dark:hover:bg-slate-800/40 transition-colors">
-                                        <td className="px-6 py-4 text-sm font-medium text-slate-500">{idx + 1}</td>
+                                        <td className="px-6 py-4 text-sm font-medium text-slate-500">{(pageSize > 0 ? (page - 1) * pageSize : 0) + idx + 1}</td>
                                         <td className="px-6 py-4 font-mono text-sm font-extrabold text-indigo-600 dark:text-indigo-400">
                                             <span 
                                                 onClick={() => setSelectedInvoicePreview(item)} 
@@ -696,6 +945,11 @@ export default function BillingTable({ data = [], companyInfo, onEdit, onDelete,
                                                 {item.invoiceNumber || `INV-00${idx + 1}`}
                                             </span>
                                         </td>
+                                        {!isPurchase && (
+                                            <td className="px-4 py-4 text-center">
+                                                {renderInvoiceTypeBadge(item)}
+                                            </td>
+                                        )}
                                         <td className="px-6 py-4 text-sm font-mono text-slate-600 dark:text-slate-300 font-semibold">
                                             {isPurchase ? (
                                                 <div className="space-y-0.5">
@@ -720,7 +974,25 @@ export default function BillingTable({ data = [], companyInfo, onEdit, onDelete,
                                                     )}
                                                 </div>
                                             ) : (
-                                                item.customerPoReference || item.dcNumber || "-"
+                                                (() => {
+                                                    const poList: string[] = Array.isArray(item.customerPoReferences) && item.customerPoReferences.length > 0
+                                                        ? item.customerPoReferences
+                                                        : (item.customerPoReference
+                                                            ? String(item.customerPoReference).split(",").map((s: string) => s.trim()).filter(Boolean)
+                                                            : []);
+                                                    if (poList.length > 1) {
+                                                        return (
+                                                            <div className="flex flex-wrap gap-1 max-w-[200px]">
+                                                                {poList.map((poNum, pIdx) => (
+                                                                    <span key={`${poNum}_${pIdx}`} className="inline-block px-1.5 py-0.5 text-[10.5px] font-bold rounded bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300 border border-indigo-200/80 dark:border-indigo-800 font-mono">
+                                                                        {poNum}
+                                                                    </span>
+                                                                ))}
+                                                            </div>
+                                                        );
+                                                    }
+                                                    return poList[0] || item.dcNumber || "-";
+                                                })()
                                             )}
                                         </td>
                                         <td className="px-6 py-4 text-sm font-bold text-slate-900 dark:text-white">
@@ -856,18 +1128,21 @@ export default function BillingTable({ data = [], companyInfo, onEdit, onDelete,
 
                     {/* Mobile Card View - Scrollable */}
                     <div className="md:hidden flex flex-col gap-3 p-2 pb-28 sm:pb-20 max-h-[calc(100vh-270px)] overflow-y-auto">
-                        {filteredData.map((item) => (
+                        {paginatedData.map((item) => (
                             <div key={item._id} className="bg-white dark:bg-slate-900 p-4 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-800 flex flex-col gap-3">
                                 <div className="flex justify-between items-start border-b border-slate-100 dark:border-slate-800 pb-2">
                                     <div>
                                         <span onClick={() => setSelectedInvoicePreview(item)} className="text-xs font-mono text-indigo-600 dark:text-indigo-400 font-bold block mb-0.5 cursor-pointer hover:underline">INV #{item.invoiceNumber}</span>
                                         <h4 className="font-bold text-slate-900 dark:text-white">{item.customerName || "Customer"}</h4>
                                     </div>
-                                    {item.customerPoReference && (
-                                        <span className="px-2 py-0.5 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 rounded text-[10px] font-mono font-semibold">
-                                            PO: {item.customerPoReference}
-                                        </span>
-                                    )}
+                                    <div className="flex flex-col items-end gap-1">
+                                        {!isPurchase && renderInvoiceTypeBadge(item)}
+                                        {item.customerPoReference && (
+                                            <span className="px-2 py-0.5 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 rounded text-[10px] font-mono font-semibold">
+                                                PO: {item.customerPoReference}
+                                            </span>
+                                        )}
+                                    </div>
                                 </div>
 
                                 <div className="text-xs space-y-1.5 text-slate-600 dark:text-slate-300">
@@ -966,6 +1241,55 @@ export default function BillingTable({ data = [], companyInfo, onEdit, onDelete,
                             </div>
                         ))}
                     </div>
+
+                    {/* Compact Pagination Footer */}
+                    {filteredData.length > 0 && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 bg-white dark:bg-slate-900 px-3.5 py-2 rounded-2xl border border-slate-200 dark:border-slate-800 text-xs text-slate-600 dark:text-slate-300">
+                            <div className="flex items-center gap-2">
+                                <span className="font-semibold">
+                                    Showing{' '}
+                                    <span className="font-bold text-slate-900 dark:text-white">
+                                        {pageSize > 0 ? (page - 1) * pageSize + 1 : 1}–{pageSize > 0 ? Math.min(page * pageSize, filteredData.length) : filteredData.length}
+                                    </span>{' '}
+                                    of <span className="font-bold text-slate-900 dark:text-white">{filteredData.length}</span>
+                                </span>
+                                <select
+                                    value={pageSize}
+                                    onChange={(e) => setPageSize(Number(e.target.value))}
+                                    className="px-2 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-xs font-bold text-slate-700 dark:text-slate-200 outline-none cursor-pointer"
+                                    title="Rows per page"
+                                >
+                                    <option value={50}>50 / page</option>
+                                    <option value={100}>100 / page</option>
+                                    <option value={200}>200 / page</option>
+                                    <option value={0}>All</option>
+                                </select>
+                            </div>
+                            {pageSize > 0 && totalPages > 1 && (
+                                <div className="flex items-center gap-1.5">
+                                    <button
+                                        type="button"
+                                        disabled={page <= 1}
+                                        onClick={() => setPage(p => Math.max(1, p - 1))}
+                                        className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 font-bold hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+                                    >
+                                        Prev
+                                    </button>
+                                    <span className="px-2 font-mono font-bold text-slate-700 dark:text-slate-200">
+                                        {page} / {totalPages}
+                                    </span>
+                                    <button
+                                        type="button"
+                                        disabled={page >= totalPages}
+                                        onClick={() => setPage(p => Math.min(totalPages, p + 1))}
+                                        className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 font-bold hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+                                    >
+                                        Next
+                                    </button>
+                                </div>
+                            )}
+                        </div>
+                    )}
                 </>
             )}
 

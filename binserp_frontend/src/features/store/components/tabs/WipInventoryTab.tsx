@@ -21,6 +21,8 @@ import {
   Download,
   ChevronDown,
   ChevronUp,
+  ChevronLeft,
+  ChevronRight,
   Crosshair,
   IndianRupee,
   LayoutGrid,
@@ -86,6 +88,7 @@ export default function WipInventoryTab({
 
     // Filter States
     const [searchTerm, setSearchTerm] = useState('');
+    const [debouncedSearch, setDebouncedSearch] = useState('');
     const [filterCategory, setFilterCategory] = useState('');
     const [filterMrp, setFilterMrp] = useState('');
     const [filterStatus, setFilterStatus] = useState<'All' | 'Active WIP Only' | 'WIP Zero' | 'Completed'>('All');
@@ -93,6 +96,18 @@ export default function WipInventoryTab({
     const [filterDatePreset, setFilterDatePreset] = useState<'all' | 'today' | 'this_month' | 'last_30_days' | 'custom'>('all');
     const [filterStartDate, setFilterStartDate] = useState('');
     const [filterEndDate, setFilterEndDate] = useState('');
+
+    // Client-side pagination state (keeps DOM lightweight & instant even with large catalogs/ledgers)
+    const [currentPage, setCurrentPage] = useState(1);
+    const [pageSize, setPageSize] = useState<number>(50);
+
+    // Debounce search by 150ms so typing stays instant
+    useEffect(() => {
+        const timer = setTimeout(() => {
+            setDebouncedSearch(searchTerm);
+        }, 150);
+        return () => clearTimeout(timer);
+    }, [searchTerm]);
 
     // Excel-style Column Filters & Sorting State
     const [columnFilters, setColumnFilters] = useState<Record<string, string[]>>({});
@@ -120,6 +135,11 @@ export default function WipInventoryTab({
     // Dashboard & Focus State (Hidden by default)
     const [showDashboard, setShowDashboard] = useState<boolean>(false);
     const [focusedItemId, setFocusedItemId] = useState<string | null>(null);
+
+    // Reset pagination to page 1 whenever filters, search, or subtab change
+    useEffect(() => {
+        setCurrentPage(1);
+    }, [wipType, debouncedSearch, filterCategory, filterStatus, filterMrp, columnFilters, numericConditions, sortConfig, filterDatePreset, filterStartDate, filterEndDate, pageSize]);
 
     // Reset filters and focused item when subtab changes
     useEffect(() => {
@@ -225,15 +245,18 @@ export default function WipInventoryTab({
 
     useEffect(() => {
         if (!token) return;
-        if ((!vendorPriceLists || vendorPriceLists.length === 0) && localVendorPriceLists.length === 0) {
-            apiGet('/api/purchase/price-list', token)
+        const needsVendorPrices = wipType === 'rm' || wipType === 'bo' || wipType === 'mrp' || wipType === 'mrp-buckets';
+        const needsSalesPrices = wipType === 'fg' || wipType === 'mrp' || wipType === 'mrp-buckets';
+
+        if (needsVendorPrices && (!vendorPriceLists || vendorPriceLists.length === 0) && localVendorPriceLists.length === 0) {
+            apiGet('/api/purchase/price-list?light=true', token)
                 .then(res => {
                     if (res && res.data) setLocalVendorPriceLists(res.data);
                     else if (Array.isArray(res)) setLocalVendorPriceLists(res);
                 })
                 .catch(() => {});
         }
-        if ((!priceLists || priceLists.length === 0) && localPriceLists.length === 0) {
+        if (needsSalesPrices && (!priceLists || priceLists.length === 0) && localPriceLists.length === 0) {
             apiGet('/api/sales/price-list', token)
                 .then(res => {
                     if (res && res.data) setLocalPriceLists(res.data);
@@ -241,7 +264,7 @@ export default function WipInventoryTab({
                 })
                 .catch(() => {});
         }
-    }, [token]);
+    }, [token, wipType]);
 
     const effectiveVendorPriceLists = (vendorPriceLists && vendorPriceLists.length > 0) ? vendorPriceLists : localVendorPriceLists;
     const effectivePriceLists = (priceLists && priceLists.length > 0) ? priceLists : localPriceLists;
@@ -515,12 +538,12 @@ export default function WipInventoryTab({
             const itemValuation = Number(item.pendingWipQty || 0) * priceInfo.unitPrice;
 
             // 1. Global Search Filter
-            if (searchTerm?.trim()) {
+            if (debouncedSearch?.trim()) {
                 const matches = 
-                    isSpaceFreeMatch(item.materialName, searchTerm) ||
-                    isSpaceFreeMatch(item.materialCode, searchTerm) ||
-                    isSpaceFreeMatch(item.materialDescription, searchTerm) ||
-                    isSpaceFreeMatch(item.categoryName, searchTerm);
+                    isSpaceFreeMatch(item.materialName, debouncedSearch) ||
+                    isSpaceFreeMatch(item.materialCode, debouncedSearch) ||
+                    isSpaceFreeMatch(item.materialDescription, debouncedSearch) ||
+                    isSpaceFreeMatch(item.categoryName, debouncedSearch);
                 if (!matches) return false;
             }
 
@@ -633,9 +656,11 @@ export default function WipInventoryTab({
         }
 
         return items;
-    }, [wipItems, searchTerm, filterCategory, filterStatus, columnFilters, numericConditions, sortConfig, isFg, vendorPriceMap, salesPriceMap]);
+    }, [wipItems, debouncedSearch, filterCategory, filterStatus, columnFilters, numericConditions, sortConfig, isFg, vendorPriceMap, salesPriceMap]);
 
+    // Lazy KPI Valuation calculation: runs ONLY when Valuation Dashboard is opened (showDashboard === true)
     const wipKpis = useMemo(() => {
+        if (!showDashboard) return null;
         const tabTitle = wipType === 'bo' 
             ? 'Bought Out (BO)' 
             : wipType === 'fg' 
@@ -782,7 +807,7 @@ export default function WipInventoryTab({
             mainStoreValuation: totalMainStoreValuation,
             formattedMainStoreValuation: `₹${totalMainStoreValuation.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
         };
-    }, [filteredItems, wipItems.length, wipType, isFg, vendorPriceMap, salesPriceMap, focusedItem]);
+    }, [showDashboard, filteredItems, wipItems.length, wipType, isFg, vendorPriceMap, salesPriceMap, focusedItem]);
 
     const handleOpenActionModal = (item: any, mode: 'return' | 'scrap' | 'convert' | 'consume') => {
         setActionModalItem(item);
@@ -862,15 +887,15 @@ export default function WipInventoryTab({
     // Filtered MRP Buckets for MRP WIP Inventory tab (Active by default)
     const filteredMrpBuckets = useMemo(() => {
         return mrpBuckets.filter(bucket => {
-            const matchSearch = !searchTerm?.trim() ||
-                isSpaceFreeMatch(bucket.mrpNumber, searchTerm) ||
-                isSpaceFreeMatch(bucket.customerName, searchTerm) ||
-                isSpaceFreeMatch(bucket.productName, searchTerm) ||
-                isSpaceFreeMatch(bucket.salesOrderNumber, searchTerm) ||
+            const matchSearch = !debouncedSearch?.trim() ||
+                isSpaceFreeMatch(bucket.mrpNumber, debouncedSearch) ||
+                isSpaceFreeMatch(bucket.customerName, debouncedSearch) ||
+                isSpaceFreeMatch(bucket.productName, debouncedSearch) ||
+                isSpaceFreeMatch(bucket.salesOrderNumber, debouncedSearch) ||
                 (bucket.items && bucket.items.some((it: any) => 
-                    isSpaceFreeMatch(it.materialName, searchTerm) || 
-                    isSpaceFreeMatch(it.description, searchTerm) || 
-                    isSpaceFreeMatch(it.materialDescription, searchTerm)
+                    isSpaceFreeMatch(it.materialName, debouncedSearch) || 
+                    isSpaceFreeMatch(it.description, debouncedSearch) || 
+                    isSpaceFreeMatch(it.materialDescription, debouncedSearch)
                 ));
 
             const matchMrp = !filterMrp || bucket.mrpNumber === filterMrp;
@@ -883,17 +908,17 @@ export default function WipInventoryTab({
 
             return matchSearch && matchMrp && matchStatus;
         });
-    }, [mrpBuckets, searchTerm, filterMrp, mrpFilterStatus]);
+    }, [mrpBuckets, debouncedSearch, filterMrp, mrpFilterStatus]);
 
     // Filtered Ledger Transactions with Date Filter
     const filteredLedger = useMemo(() => {
         let list = ledgerTransactions.filter(tx => {
-            const matchSearch = !searchTerm?.trim() ||
-                isSpaceFreeMatch(tx.materialName, searchTerm) ||
-                isSpaceFreeMatch(tx.docNumber, searchTerm) ||
-                isSpaceFreeMatch(tx.mrpNumber, searchTerm) ||
-                isSpaceFreeMatch(tx.type, searchTerm) ||
-                isSpaceFreeMatch(tx.processType, searchTerm);
+            const matchSearch = !debouncedSearch?.trim() ||
+                isSpaceFreeMatch(tx.materialName, debouncedSearch) ||
+                isSpaceFreeMatch(tx.docNumber, debouncedSearch) ||
+                isSpaceFreeMatch(tx.mrpNumber, debouncedSearch) ||
+                isSpaceFreeMatch(tx.type, debouncedSearch) ||
+                isSpaceFreeMatch(tx.processType, debouncedSearch);
 
             const matchMrp = !filterMrp || tx.mrpNumber === filterMrp;
             return matchSearch && matchMrp;
@@ -924,7 +949,24 @@ export default function WipInventoryTab({
         }
 
         return list;
-    }, [ledgerTransactions, searchTerm, filterMrp, filterDatePreset, filterStartDate, filterEndDate]);
+    }, [ledgerTransactions, debouncedSearch, filterMrp, filterDatePreset, filterStartDate, filterEndDate]);
+
+    // Paginated slices for fast DOM rendering (Excel Export continues exporting all filtered rows)
+    const activeTotalCount = wipType === 'ledger' ? filteredLedger.length : filteredItems.length;
+    const totalPages = pageSize === 0 ? 1 : Math.max(1, Math.ceil(activeTotalCount / pageSize));
+    const safePage = Math.min(currentPage, totalPages);
+
+    const paginatedItems = useMemo(() => {
+        if (pageSize === 0) return filteredItems;
+        const start = (safePage - 1) * pageSize;
+        return filteredItems.slice(start, start + pageSize);
+    }, [filteredItems, safePage, pageSize]);
+
+    const paginatedLedger = useMemo(() => {
+        if (pageSize === 0) return filteredLedger;
+        const start = (safePage - 1) * pageSize;
+        return filteredLedger.slice(start, start + pageSize);
+    }, [filteredLedger, safePage, pageSize]);
 
     const openLedger = (item: any) => {
         setSelectedWipItem(item);
@@ -1012,8 +1054,8 @@ export default function WipInventoryTab({
             
             {/* Sticky Header Section: Valuation Dashboard + Filter & Action Toolbar + Active Filters */}
             <div className="shrink-0 sticky top-0 z-20 bg-slate-50/95 dark:bg-slate-950/95 backdrop-blur-md space-y-2.5">
-            {/* Executive WIP Pricing & Valuation Dashboard Header & Cards (Shown only on demand) */}
-            {showDashboard && (
+            {/* Executive WIP Pricing & Valuation Dashboard Header & Cards (Lazy: calculated only on demand) */}
+            {showDashboard && wipKpis && (
                 <div className="border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 rounded-2xl p-3 sm:p-4 shadow-xs">
                     <div className="space-y-3.5">
                         {/* Dynamic Dashboard Control Bar (Item Focus Selector & Mode Badges) */}
@@ -1703,7 +1745,7 @@ export default function WipInventoryTab({
                                     </tr>
                                 </thead>
                                 <tbody className="divide-y divide-slate-200 dark:divide-slate-800 text-xs">
-                                    {filteredLedger.map((tx: any, idx: number) => {
+                                    {paginatedLedger.map((tx: any, idx: number) => {
                                         const isRejection = tx.isRejection || tx.status === 'Rejected' || tx.rejectedQty > 0 || tx.type.toLowerCase().includes('rejection');
                                         return (
                                             <tr key={idx} className={`transition-colors ${
@@ -1765,6 +1807,33 @@ export default function WipInventoryTab({
                                 </tbody>
                             </table>
                         </div>
+                        {/* Ledger Pagination Footer */}
+                        {filteredLedger.length > 0 && (
+                            <div className="px-4 py-2.5 bg-slate-50/80 dark:bg-slate-800/50 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs">
+                                <div className="text-slate-500 dark:text-slate-400 font-medium">
+                                    Showing <span className="font-bold text-slate-900 dark:text-white">{pageSize === 0 ? 1 : (safePage - 1) * pageSize + 1}</span>–<span className="font-bold text-slate-900 dark:text-white">{pageSize === 0 ? filteredLedger.length : Math.min(safePage * pageSize, filteredLedger.length)}</span> of <span className="font-bold text-slate-900 dark:text-white">{filteredLedger.length}</span> entries
+                                </div>
+                                <div className="flex items-center gap-2">
+                                    <select
+                                        value={pageSize}
+                                        onChange={(e) => setPageSize(Number(e.target.value))}
+                                        className="px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-700 dark:text-slate-200 outline-none cursor-pointer"
+                                    >
+                                        <option value={50}>50 / page</option>
+                                        <option value={100}>100 / page</option>
+                                        <option value={200}>200 / page</option>
+                                        <option value={0}>All ({filteredLedger.length})</option>
+                                    </select>
+                                    {pageSize !== 0 && totalPages > 1 && (
+                                        <div className="flex items-center gap-1">
+                                            <button type="button" disabled={safePage <= 1} onClick={() => setCurrentPage(p => Math.max(1, p - 1))} className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"><ChevronLeft size={14} /></button>
+                                            <span className="px-2 font-bold text-slate-700 dark:text-slate-300 whitespace-nowrap">{safePage} / {totalPages}</span>
+                                            <button type="button" disabled={safePage >= totalPages} onClick={() => setCurrentPage(p => Math.min(totalPages, p + 1))} className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"><ChevronRight size={14} /></button>
+                                        </div>
+                                    )}
+                                </div>
+                            </div>
+                        )}
                     </div>
                 )
             ) : (
@@ -1937,7 +2006,7 @@ export default function WipInventoryTab({
                                     </tr>
                                 </thead>
                                 <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-                                    {filteredItems.map((item) => {
+                                    {paginatedItems.map((item) => {
                                         const isFg = wipType === 'fg';
                                         const priceInfo = getItemPriceDetails(item, isFg);
                                         const itemWipValuation = (item.pendingWipQty || 0) * priceInfo.unitPrice;
@@ -2099,7 +2168,7 @@ export default function WipInventoryTab({
 
                         {/* Responsive Mobile / Tablet Card View */}
                         <div className="lg:hidden flex flex-col divide-y divide-slate-100 dark:divide-slate-800 max-h-[calc(100vh-280px)] overflow-y-auto overscroll-contain pb-20">
-                            {filteredItems.map((item) => {
+                            {paginatedItems.map((item) => {
                                 const isFg = wipType === 'fg';
                                 const priceInfo = getItemPriceDetails(item, isFg);
                                 const itemWipValuation = (item.pendingWipQty || 0) * priceInfo.unitPrice;
@@ -2229,6 +2298,34 @@ export default function WipInventoryTab({
                             );
                         })}
                         </div>
+
+                        {/* Stock Table Pagination Footer */}
+                        {filteredItems.length > 0 && (
+                            <div className="px-4 py-2.5 bg-slate-50/80 dark:bg-slate-800/50 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
+                                <div className="text-slate-500 dark:text-slate-400 font-medium">
+                                    Showing <span className="font-bold text-slate-900 dark:text-white">{pageSize === 0 ? 1 : (safePage - 1) * pageSize + 1}</span>–<span className="font-bold text-slate-900 dark:text-white">{pageSize === 0 ? filteredItems.length : Math.min(safePage * pageSize, filteredItems.length)}</span> of <span className="font-bold text-slate-900 dark:text-white">{filteredItems.length}</span> items
+                                </div>
+                                <div className="flex items-center gap-2">
+                                    <select
+                                        value={pageSize}
+                                        onChange={(e) => setPageSize(Number(e.target.value))}
+                                        className="px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-700 dark:text-slate-200 outline-none cursor-pointer"
+                                    >
+                                        <option value={50}>50 / page</option>
+                                        <option value={100}>100 / page</option>
+                                        <option value={200}>200 / page</option>
+                                        <option value={0}>All ({filteredItems.length})</option>
+                                    </select>
+                                    {pageSize !== 0 && totalPages > 1 && (
+                                        <div className="flex items-center gap-1">
+                                            <button type="button" disabled={safePage <= 1} onClick={() => setCurrentPage(p => Math.max(1, p - 1))} className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"><ChevronLeft size={14} /></button>
+                                            <span className="px-2 font-bold text-slate-700 dark:text-slate-300 whitespace-nowrap">{safePage} / {totalPages}</span>
+                                            <button type="button" disabled={safePage >= totalPages} onClick={() => setCurrentPage(p => Math.min(totalPages, p + 1))} className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"><ChevronRight size={14} /></button>
+                                        </div>
+                                    )}
+                                </div>
+                            </div>
+                        )}
                     </div>
                 )
             )}

@@ -240,6 +240,32 @@ export const purchaseBillSchema = new mongoose.Schema(
       index: true,
     },
 
+    // Immutable Approval Snapshot
+    approvalStatus: {
+      type: String,
+      enum: ["Pending", "Approved", "Rejected"],
+      default: "Pending",
+    },
+    isApproved: {
+      type: Boolean,
+      default: false,
+    },
+    approvedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+    },
+    approvedByName: {
+      type: String,
+      default: "",
+    },
+    approvedByEmail: {
+      type: String,
+      default: "",
+    },
+    approvedAt: {
+      type: Date,
+    },
+
     // Payment Status & Tracking
     paymentStatus: {
       type: String,

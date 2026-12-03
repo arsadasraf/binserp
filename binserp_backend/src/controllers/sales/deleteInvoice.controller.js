@@ -24,11 +24,12 @@ export const deleteInvoice = async (req, res) => {
       return res.status(403).json({ message: lockCheck.message });
     }
 
-    // Check if invoice was a direct standalone invoice (not created from DC)
+    // Check if invoice was a direct standalone sales invoice (not created from DC, and not Job Work / Service)
     const isLinkedToDC = !!(invoice.deliveryChallan || invoice.dcNumber || invoice.isLinkedToDC || invoice.deliveryChallanId);
+    const isNonInventory = invoice.invoiceType === "jobwork" || invoice.invoiceType === "service";
 
-    // If direct invoice had deducted stock, reverse stock across FG, RM, BO, and Consumables (including Monthly Flow & Issue History)
-    if (!isLinkedToDC && invoice.status !== "Cancelled" && Array.isArray(invoice.items) && invoice.items.length > 0) {
+    // If direct sales invoice had deducted stock, reverse stock across FG, RM, BO, and Consumables (including Monthly Flow & Issue History)
+    if (!isNonInventory && !isLinkedToDC && invoice.status !== "Cancelled" && Array.isArray(invoice.items) && invoice.items.length > 0) {
       await reverseSalesItemsStock(req, invoice.items, {
         companyId,
         refDocType: "Invoice",
@@ -41,51 +42,86 @@ export const deleteInvoice = async (req, res) => {
       });
     }
 
-    // If invoice had customerPoReference or incomingPO, reverse PO billedQuantity & dispatchedQuantity
-    if (invoice.customerPoReference || invoice.incomingPO) {
-      const po = await IncomingPO.findOne({
-        company: companyId,
-        $or: [
-          { _id: invoice.incomingPO },
-          { _id: mongoose.Types.ObjectId.isValid(invoice.customerPoReference) ? invoice.customerPoReference : null },
-          { poNumber: invoice.customerPoReference }
-        ]
+    // If invoice had single or multiple linked Customer POs, reverse billedQuantity & dispatchedQuantity across ALL linked POs
+    const poTokens = [];
+    if (Array.isArray(invoice.incomingPOs)) {
+      invoice.incomingPOs.forEach((pid) => { if (pid) poTokens.push(String(pid)); });
+    }
+    if (invoice.incomingPO) poTokens.push(String(invoice.incomingPO));
+    if (Array.isArray(invoice.customerPoReferences)) {
+      invoice.customerPoReferences.forEach((r) => { if (r && String(r).trim()) poTokens.push(String(r).trim()); });
+    }
+    if (invoice.customerPoReference && String(invoice.customerPoReference).trim()) {
+      String(invoice.customerPoReference)
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .forEach((r) => poTokens.push(r));
+    }
+    if (Array.isArray(invoice.items)) {
+      invoice.items.forEach((it) => {
+        if (it?.poId) poTokens.push(String(it.poId));
+        if (it?.poNumber && String(it.poNumber).trim()) poTokens.push(String(it.poNumber).trim());
       });
-      if (po && Array.isArray(po.items) && Array.isArray(invoice.items)) {
-        for (const invItem of invoice.items) {
-          const poItem = po.items.find(i =>
-            (invItem.poItemId && i._id && i._id.toString() === invItem.poItemId.toString()) ||
-            (i.productName && invItem.materialName && i.productName.trim().toLowerCase() === invItem.materialName.trim().toLowerCase()) ||
-            (invItem.fgItem && i.fgItem && i.fgItem.toString() === invItem.fgItem.toString()) ||
-            (invItem.material && i.material && i.material.toString() === invItem.material.toString())
-          );
-          if (poItem) {
-            poItem.billedQuantity = Math.max(0, (poItem.billedQuantity || 0) - Number(invItem.quantity || 0));
-            poItem.dispatchedQuantity = Math.max(0, (poItem.dispatchedQuantity || 0) - Number(invItem.quantity || 0));
-          }
-        }
-        const totalOrdered = po.items.reduce((acc, item) => acc + (Number(item.quantity) || 0), 0);
-        const totalFulfilled = po.items.reduce((acc, item) => acc + Math.max(Number(item.dispatchedQuantity || 0), Number(item.billedQuantity || 0)), 0);
-        
-        let newStatus = po.status;
-        if (totalFulfilled <= 0) {
-          newStatus = po.salesOrderGenerated ? "Sales Order Generated" : "Received";
-        } else if (totalFulfilled < totalOrdered) {
-          newStatus = "Partially Dispatched";
-        } else {
-          newStatus = "Completed";
-        }
+    }
+    const uniqueTokens = [...new Set(poTokens)];
 
-        if (po.status !== newStatus) {
-          po.status = newStatus;
-          po.statusHistory = po.statusHistory || [];
-          po.statusHistory.push({
-            status: newStatus,
-            updatedBy: req.user?.id || req.user?._id,
-            updatedAt: new Date()
-          });
+    if (uniqueTokens.length > 0) {
+      const validIds = uniqueTokens.filter((t) => mongoose.Types.ObjectId.isValid(t));
+      const poNums = uniqueTokens.filter((t) => !mongoose.Types.ObjectId.isValid(t));
+      const orClauses = [];
+      if (validIds.length > 0) orClauses.push({ _id: { $in: validIds } });
+      if (poNums.length > 0) orClauses.push({ poNumber: { $in: poNums } });
+
+      const linkedPOs = orClauses.length > 0
+        ? await IncomingPO.find({ company: companyId, $or: orClauses })
+        : [];
+
+      for (const po of linkedPOs) {
+        if (Array.isArray(po.items) && Array.isArray(invoice.items)) {
+          const poIdStr = po._id.toString();
+          const poNumStr = (po.poNumber || "").trim().toLowerCase();
+          for (const invItem of invoice.items) {
+            const itemPoId = invItem.poId ? String(invItem.poId) : "";
+            const itemPoNum = invItem.poNumber ? String(invItem.poNumber).trim().toLowerCase() : "";
+            if (itemPoId && itemPoId !== poIdStr) continue;
+            if (!itemPoId && itemPoNum && poNumStr && itemPoNum !== poNumStr) continue;
+            if (!itemPoId && !itemPoNum && linkedPOs.length > 1 && !invItem.poItemId) continue;
+
+            const poItem = po.items.find((i) =>
+              (invItem.poItemId && i._id && i._id.toString() === invItem.poItemId.toString()) ||
+              (i.productName && invItem.materialName && i.productName.trim().toLowerCase() === invItem.materialName.trim().toLowerCase()) ||
+              (invItem.fgItem && i.fgItem && i.fgItem.toString() === invItem.fgItem.toString()) ||
+              (invItem.material && i.material && i.material.toString() === invItem.material.toString())
+            );
+            if (poItem) {
+              poItem.billedQuantity = Math.max(0, (poItem.billedQuantity || 0) - Number(invItem.quantity || 0));
+              poItem.dispatchedQuantity = Math.max(0, (poItem.dispatchedQuantity || 0) - Number(invItem.quantity || 0));
+            }
+          }
+          const totalOrdered = po.items.reduce((acc, item) => acc + (Number(item.quantity) || 0), 0);
+          const totalFulfilled = po.items.reduce((acc, item) => acc + Math.max(Number(item.dispatchedQuantity || 0), Number(item.billedQuantity || 0)), 0);
+
+          let newStatus = po.status;
+          if (totalFulfilled <= 0) {
+            newStatus = po.salesOrderGenerated ? "Sales Order Generated" : "Received";
+          } else if (totalFulfilled < totalOrdered) {
+            newStatus = "Partially Dispatched";
+          } else {
+            newStatus = "Completed";
+          }
+
+          if (po.status !== newStatus) {
+            po.status = newStatus;
+            po.statusHistory = po.statusHistory || [];
+            po.statusHistory.push({
+              status: newStatus,
+              updatedBy: req.user?.id || req.user?._id,
+              updatedAt: new Date()
+            });
+          }
+          await po.save();
         }
-        await po.save();
       }
     }
 

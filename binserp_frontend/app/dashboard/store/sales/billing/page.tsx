@@ -1,52 +1,89 @@
 "use client";
 
-import React, { useState } from 'react';
+import React, { useState, useMemo } from 'react';
 import BillingTable from "../../components/tables/BillingTable";
 import BillingModal from "../../components/modals/BillingModal";
-import { useStoreData } from "../../components/hooks/useStoreData";
+import {
+  useGetStoreDataQuery,
+  useCreateStoreRecordMutation,
+  useUpdateStoreRecordMutation,
+  useDeleteStoreRecordMutation,
+} from "@/src/store/services/storeService";
+import { showSuccessToast } from "@/src/features/store/utils/storeDialogHelper";
 import LoadingSpinner from "@/src/components/LoadingSpinner";
-import { Plus } from "lucide-react";
 import Swal from "sweetalert2";
 
 export default function SalesBillingPage() {
   const token = typeof window !== "undefined" ? localStorage.getItem("token") || "" : "";
-  const { data: bills, loading, refetch, handleBillingSubmit, handleBillingUpdate, handleDelete, customers, fgItems, companyInfo } = useStoreData("billing", "customer", token);
-
   const [showModal, setShowModal] = useState(false);
   const [editingBilling, setEditingBilling] = useState<any>(null);
 
-  if (loading) return <LoadingSpinner />;
+  // Targeted lightweight queries: only 2 API calls on initial page load instead of 23 via useStoreData
+  const { data: billsRaw, isLoading: billsLoading, refetch: refetchBills } = useGetStoreDataQuery("billing", { skip: !token });
+  const { data: companyInfo } = useGetStoreDataQuery("company-info", { skip: !token });
+
+  // Lazy master queries: only fetched when the Create / Edit Invoice modal is opened
+  const { data: customersRaw } = useGetStoreDataQuery("customer", { skip: !token || !showModal });
+  const { data: fgItemsRaw } = useGetStoreDataQuery("fg-item", { skip: !token || !showModal });
+
+  const [createRecord] = useCreateStoreRecordMutation();
+  const [updateRecord] = useUpdateStoreRecordMutation();
+  const [deleteRecord] = useDeleteStoreRecordMutation();
+
+  const bills = useMemo(() => (Array.isArray(billsRaw) ? billsRaw : []), [billsRaw]);
+  const customers = useMemo(() => (Array.isArray(customersRaw) ? customersRaw : []), [customersRaw]);
+  const fgItems = useMemo(() => (Array.isArray(fgItemsRaw) ? fgItemsRaw : []), [fgItemsRaw]);
+
+  const handleDeleteInvoice = async (id: string) => {
+    try {
+      await deleteRecord({ tab: "billing" as any, id }).unwrap();
+      showSuccessToast("Tax Invoice deleted successfully");
+      refetchBills();
+    } catch (err: any) {
+      const errorMsg = err?.data?.message || err?.message || "Failed to delete Tax Invoice";
+      Swal.fire({
+        icon: "error",
+        title: "Cannot Delete Tax Invoice",
+        text: errorMsg,
+        confirmButtonColor: "#4f46e5"
+      });
+    }
+  };
+
+  if (billsLoading) return <LoadingSpinner />;
 
   return (
     <div className="space-y-4">
       <BillingTable
-        data={bills || []}
+        data={bills}
         companyInfo={companyInfo}
         onAddBill={() => { setEditingBilling(null); setShowModal(true); }}
         addLabel="Create Invoice"
         onEdit={(b) => { setEditingBilling(b); setShowModal(true); }}
-        onDelete={(id) => handleDelete(id)}
+        onDelete={handleDeleteInvoice}
       />
 
       {showModal && (
         <BillingModal
           isOpen={showModal}
-          loading={loading}
-          customers={customers || []}
-          fgItems={fgItems || []}
-          inHouseItems={fgItems || []}
+          loading={billsLoading}
+          customers={customers}
+          fgItems={fgItems}
+          inHouseItems={fgItems}
           companyInfo={companyInfo}
           onClose={() => { setShowModal(false); setEditingBilling(null); }}
           onSubmit={async (formData) => {
             try {
               if (editingBilling) {
-                await handleBillingUpdate(editingBilling._id, formData);
+                await updateRecord({ tab: "billing" as any, id: editingBilling._id, body: formData }).unwrap();
+                showSuccessToast("Tax Invoice updated successfully");
               } else {
-                await handleBillingSubmit(formData);
+                await createRecord({ tab: "billing" as any, body: formData }).unwrap();
+                showSuccessToast("Tax Invoice created successfully");
               }
               setShowModal(false);
               setEditingBilling(null);
-              refetch();
+              refetchBills();
               return { ok: true };
             } catch (error: any) {
               const rawMsg = error?.data?.message || error?.response?.data?.message || error?.error || error?.message || (typeof error === 'string' ? error : "Failed to save Tax Invoice.");
@@ -62,6 +99,7 @@ export default function SalesBillingPage() {
             }
           }}
           initialData={editingBilling}
+          isEditing={Boolean(editingBilling)}
         />
       )}
     </div>

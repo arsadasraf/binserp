@@ -11,6 +11,7 @@ export interface DocumentApprovalPolicy {
 export interface StoreApprovalSettings {
   materialRequest: DocumentApprovalPolicy;
   outwardPo: DocumentApprovalPolicy;
+  purchaseBill?: DocumentApprovalPolicy;
   jobWorkPo?: DocumentApprovalPolicy;
   jobWorkChallan?: DocumentApprovalPolicy;
   jobWorkBill?: DocumentApprovalPolicy;
@@ -24,6 +25,12 @@ export const DEFAULT_APPROVAL_SETTINGS: StoreApprovalSettings = {
     approverNames: []
   },
   outwardPo: {
+    enabled: false,
+    allowAllUsers: true,
+    approvers: [],
+    approverNames: []
+  },
+  purchaseBill: {
     enabled: false,
     allowAllUsers: true,
     approvers: [],
@@ -59,6 +66,7 @@ export function setGlobalApprovalSettings(newSettings: Partial<StoreApprovalSett
   globalApprovalSettings = {
     materialRequest: { ...DEFAULT_APPROVAL_SETTINGS.materialRequest, ...(newSettings.materialRequest || {}) },
     outwardPo: { ...DEFAULT_APPROVAL_SETTINGS.outwardPo, ...(newSettings.outwardPo || {}) },
+    purchaseBill: { ...(DEFAULT_APPROVAL_SETTINGS.purchaseBill || { enabled: false, allowAllUsers: true, approvers: [], approverNames: [] }), ...(newSettings.purchaseBill || {}) },
     jobWorkPo: { ...(DEFAULT_APPROVAL_SETTINGS.jobWorkPo || { enabled: false, allowAllUsers: true, approvers: [], approverNames: [] }), ...(newSettings.jobWorkPo || {}) },
     jobWorkChallan: { ...(DEFAULT_APPROVAL_SETTINGS.jobWorkChallan || { enabled: false, allowAllUsers: true, approvers: [], approverNames: [] }), ...(newSettings.jobWorkChallan || {}) },
     jobWorkBill: { ...(DEFAULT_APPROVAL_SETTINGS.jobWorkBill || { enabled: false, allowAllUsers: true, approvers: [], approverNames: [] }), ...(newSettings.jobWorkBill || {}) }
@@ -99,6 +107,7 @@ export function useStoreApprovalSettings(token?: string | null) {
           setSettings({
             materialRequest: { ...DEFAULT_APPROVAL_SETTINGS.materialRequest, ...(data.settings.approvalSettings.materialRequest || {}) },
             outwardPo: { ...DEFAULT_APPROVAL_SETTINGS.outwardPo, ...(data.settings.approvalSettings.outwardPo || {}) },
+            purchaseBill: { ...(DEFAULT_APPROVAL_SETTINGS.purchaseBill || { enabled: false, allowAllUsers: true, approvers: [], approverNames: [] }), ...(data.settings.approvalSettings.purchaseBill || {}) },
             jobWorkPo: { ...(DEFAULT_APPROVAL_SETTINGS.jobWorkPo || { enabled: false, allowAllUsers: true, approvers: [], approverNames: [] }), ...(data.settings.approvalSettings.jobWorkPo || {}) },
             jobWorkChallan: { ...(DEFAULT_APPROVAL_SETTINGS.jobWorkChallan || { enabled: false, allowAllUsers: true, approvers: [], approverNames: [] }), ...(data.settings.approvalSettings.jobWorkChallan || {}) },
             jobWorkBill: { ...(DEFAULT_APPROVAL_SETTINGS.jobWorkBill || { enabled: false, allowAllUsers: true, approvers: [], approverNames: [] }), ...(data.settings.approvalSettings.jobWorkBill || {}) }
@@ -116,7 +125,7 @@ export function useStoreApprovalSettings(token?: string | null) {
     fetchSettings();
   }, [fetchSettings]);
 
-  type ApprovalDocType = 'materialRequest' | 'outwardPo' | 'jobWorkPo' | 'jobWorkChallan' | 'jobWorkBill';
+  type ApprovalDocType = 'materialRequest' | 'outwardPo' | 'purchaseBill' | 'jobWorkPo' | 'jobWorkChallan' | 'jobWorkBill';
 
   const isApprovalRequired = useCallback((docType: ApprovalDocType): boolean => {
     return Boolean(settings[docType]?.enabled);

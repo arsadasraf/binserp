@@ -15,7 +15,16 @@ import { computeDualUomLinePricing, syncQuantities, switchRateUnit, computePOTax
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000';
 
-export type POItemCategoryType = 'rm' | 'bo' | 'consumable';
+export type POItemCategoryType = 'rm' | 'bo' | 'consumable' | 'service';
+
+const SERVICE_UOM_OPTIONS = [
+    'Nos', 'PCS', 'SET', 'JOB', 'LOT', 'UNIT', 'SERVICE',
+    'HRS', 'DAYS', 'WEEKS', 'MONTHS', 'YEARS', 'VISIT', 'TRIP',
+    'KG', 'GM', 'TON', 'MT', 'QTL',
+    'MTR', 'CM', 'MM', 'FT', 'INCH', 'KM',
+    'SQM', 'SQFT', 'CBM', 'CFT',
+    'LTR', 'ML', 'BOX', 'PKT', 'BAG', 'ROLL', 'DRUM', 'BTL', 'CAN', 'PAIR', 'DOZ'
+];
 
 export interface POLineItemEntry {
     itemType: POItemCategoryType;
@@ -307,16 +316,20 @@ export default function POModal({
                 setMrpNumber((initialData as any).mrpNumber || (initialData as any).planNumber || '');
                 setMrpPlanId((initialData as any).mrpPlanId || '');
 
-                // Detect PO Category from items or category field
+                // Detect PO Category from poType, items, or category field
                 let detectedCategory: POItemCategoryType = 'rm';
-                if (initialData.items && initialData.items.length > 0) {
+                if (String((initialData as any).poType || '').toLowerCase() === 'service') {
+                    detectedCategory = 'service';
+                } else if (initialData.items && initialData.items.length > 0) {
                     const first = initialData.items[0];
                     const firstType = (first.itemType || first.category || '').toLowerCase();
-                    if (firstType.includes('bo') || firstType.includes('bought')) detectedCategory = 'bo';
+                    if (firstType.includes('service')) detectedCategory = 'service';
+                    else if (firstType.includes('bo') || firstType.includes('bought')) detectedCategory = 'bo';
                     else if (firstType.includes('consumable')) detectedCategory = 'consumable';
                 } else if ((initialData as any).category) {
                     const cat = String((initialData as any).category).toLowerCase();
-                    if (cat.includes('bo') || cat.includes('bought')) detectedCategory = 'bo';
+                    if (cat.includes('service')) detectedCategory = 'service';
+                    else if (cat.includes('bo') || cat.includes('bought')) detectedCategory = 'bo';
                     else if (cat.includes('consumable')) detectedCategory = 'consumable';
                 }
                 setPoCategory(detectedCategory);
@@ -440,7 +453,12 @@ export default function POModal({
         setMaterialEntries(prev => prev.map(entry => ({
             ...entry,
             itemType: newCategory,
-            unit: entry.unit || (newCategory === 'rm' ? 'KG' : 'PCS'),
+            material: newCategory === 'service' ? '' : entry.material,
+            hasSecondaryUnit: newCategory === 'service' ? false : entry.hasSecondaryUnit,
+            secondaryUnit: newCategory === 'service' ? '' : entry.secondaryUnit,
+            unit: newCategory === 'service'
+                ? (!entry.unit || entry.unit === 'KG' || entry.unit === 'PCS' || entry.unit === 'NOS' ? 'Nos' : entry.unit)
+                : (entry.unit || (newCategory === 'rm' ? 'KG' : 'PCS')),
         })));
     };
 
@@ -476,15 +494,26 @@ export default function POModal({
         return list;
     }, [allVendors]);
 
-    // MRP Plan Dropdown Options
+    // MRP Plan Dropdown Options (Only Active MRPs; preserves currently linked MRP when editing historical POs)
     const mrpPlanOptions = useMemo(() => {
-        return mrpPlanList.map((p: any) => ({
-            value: p.mrpNumber || String(p._id),
-            label: `${p.mrpNumber} — ${p.customerName || 'Internal Demand'} (${p.status || 'Active'})`,
-            planId: String(p._id),
-            mrpNumber: p.mrpNumber
-        }));
-    }, [mrpPlanList]);
+        const inactiveStatuses = new Set(['completed', 'cancelled', 'closed']);
+        return mrpPlanList
+            .filter((p: any) => {
+                const st = (p.status || '').trim().toLowerCase();
+                if (!inactiveStatuses.has(st)) return true;
+                // Keep currently linked MRP visible when editing an existing PO
+                const isCurrentLink =
+                    (mrpPlanId && String(p._id) === String(mrpPlanId)) ||
+                    (mrpNumber && p.mrpNumber && String(p.mrpNumber).trim().toLowerCase() === String(mrpNumber).trim().toLowerCase());
+                return Boolean(isCurrentLink);
+            })
+            .map((p: any) => ({
+                value: p.mrpNumber || String(p._id),
+                label: `${p.mrpNumber} — ${p.customerName || 'Internal Demand'} (${p.status || 'Active'})`,
+                planId: String(p._id),
+                mrpNumber: p.mrpNumber
+            }));
+    }, [mrpPlanList, mrpPlanId, mrpNumber]);
 
     // Open Quick Vendor Master Modal
     const handleOpenQuickVendorModal = (initialName: string = '') => {
@@ -822,7 +851,7 @@ export default function POModal({
             hsnCode: '',
             pieceCount: 0,
             quantity: 0,
-            unit: poCategory === 'rm' ? 'KG' : 'PCS',
+            unit: poCategory === 'service' ? 'Nos' : poCategory === 'rm' ? 'KG' : 'PCS',
             rate: 0,
             amount: 0,
             category: '',
@@ -839,7 +868,7 @@ export default function POModal({
             hsnCode: '',
             pieceCount: 0,
             quantity: 0,
-            unit: poCategory === 'rm' ? 'KG' : 'PCS',
+            unit: poCategory === 'service' ? 'Nos' : poCategory === 'rm' ? 'KG' : 'PCS',
             rate: 0,
             amount: 0,
             category: '',
@@ -882,7 +911,7 @@ export default function POModal({
                 hsnCode: '',
                 pieceCount: 0,
                 quantity: 0,
-                unit: poCategory === 'rm' ? 'KG' : 'PCS',
+                unit: poCategory === 'service' ? 'Nos' : poCategory === 'rm' ? 'KG' : 'PCS',
                 rate: 0,
                 amount: 0,
                 category: '',
@@ -1164,12 +1193,13 @@ export default function POModal({
 
         const payload = {
             poNumber,
+            poType: poCategory === 'service' ? 'service' : ((initialData as any)?.poType || 'standard'),
             date,
             vendor,
             vendorName: selectedVendorObj?.name || vendorName,
             mrpNumber: mrpNumber ? mrpNumber.trim() : "",
             mrpPlanId: mrpPlanId || null,
-            category: poCategory === 'rm' ? 'Raw Material' : poCategory === 'bo' ? 'Bought Out' : 'Consumable',
+            category: poCategory === 'rm' ? 'Raw Material' : poCategory === 'bo' ? 'Bought Out' : poCategory === 'service' ? 'Services' : 'Consumable',
             status,
             remarks,
             gstType,
@@ -1345,6 +1375,17 @@ export default function POModal({
                                 >
                                     <span>Consumable</span>
                                 </button>
+                                <button
+                                    type="button"
+                                    onClick={() => handlePoCategoryChange('service')}
+                                    className={`flex-1 sm:flex-initial px-2.5 sm:px-3.5 py-1.5 rounded-lg text-[11px] sm:text-xs font-bold transition-all cursor-pointer flex items-center justify-center whitespace-nowrap ${
+                                        poCategory === 'service'
+                                            ? 'bg-violet-600 text-white shadow-sm'
+                                            : 'text-slate-600 dark:text-slate-300 hover:text-violet-600 dark:hover:text-violet-400'
+                                    }`}
+                                >
+                                    <span>Services</span>
+                                </button>
                             </div>
                         </div>
 
@@ -1474,7 +1515,7 @@ export default function POModal({
                                     <Layers className="w-4 h-4" />
                                 </div>
                                 <h3 className="text-xs sm:text-sm font-extrabold uppercase tracking-wider text-slate-800 dark:text-slate-200">
-                                    {poCategory === 'rm' ? 'Raw Material (RM)' : poCategory === 'bo' ? 'Bought Out (BO)' : 'Consumable'} Line Items
+                                    {poCategory === 'rm' ? 'Raw Material (RM)' : poCategory === 'bo' ? 'Bought Out (BO)' : poCategory === 'service' ? 'Services (Custom)' : 'Consumable'} Line Items
                                 </h3>
                                 <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-cyan-100 text-cyan-800 dark:bg-cyan-950 dark:text-cyan-300">
                                     {materialEntries.length}
@@ -1794,14 +1835,28 @@ export default function POModal({
                                                 {/* Material Selection / Name with Description - Reduced by 40%, Truncated with Mouse Hover Full Text */}
                                                 <td className="py-2 px-2.5 min-w-0 max-w-0 space-y-1.5 group relative">
                                                     <div className="min-w-0 max-w-full overflow-hidden">
-                                                        <SearchableSelect
-                                                            options={currentOptionsToUse}
-                                                            value={entry.material || ''}
-                                                            displayLabel={fullItemLabel || undefined}
-                                                            onChange={(val: any) => handleMaterialSelect(index, val)}
-                                                            hasError={Boolean(rowErrors.materialName || isDuplicate)}
-                                                            placeholder={`Select ${poCategory === 'rm' ? 'Raw Material' : poCategory === 'bo' ? 'Bought Out' : 'Consumable'}...`}
-                                                        />
+                                                        {poCategory === 'service' ? (
+                                                            <input
+                                                                type="text"
+                                                                value={entry.materialName || ''}
+                                                                onChange={(e) => updateEntry(index, 'materialName', e.target.value)}
+                                                                placeholder="Enter custom service name (e.g., Machine Calibration, AMC)..."
+                                                                className={`w-full px-2.5 py-1.5 bg-white dark:bg-slate-800 border rounded-lg text-xs font-bold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-violet-500 ${
+                                                                    rowErrors.materialName || isDuplicate
+                                                                        ? 'border-rose-400 dark:border-rose-600'
+                                                                        : 'border-slate-300 dark:border-slate-700'
+                                                                }`}
+                                                            />
+                                                        ) : (
+                                                            <SearchableSelect
+                                                                options={currentOptionsToUse}
+                                                                value={entry.material || ''}
+                                                                displayLabel={fullItemLabel || undefined}
+                                                                onChange={(val: any) => handleMaterialSelect(index, val)}
+                                                                hasError={Boolean(rowErrors.materialName || isDuplicate)}
+                                                                placeholder={`Select ${poCategory === 'rm' ? 'Raw Material' : poCategory === 'bo' ? 'Bought Out' : 'Consumable'}...`}
+                                                            />
+                                                        )}
                                                     </div>
 
                                                     {/* Duplicate Item Real-time Warning Badge */}
@@ -1872,7 +1927,23 @@ export default function POModal({
 
                                                 {/* Unit / Billing Unit Selection Column */}
                                                 <td className="py-2 px-2 text-center">
-                                                    {entry.hasSecondaryUnit && entry.secondaryUnit ? (
+                                                    {poCategory === 'service' ? (
+                                                        <select
+                                                            value={entry.unit || 'Nos'}
+                                                            onChange={(e) => updateEntry(index, 'unit', e.target.value)}
+                                                            className="w-full px-1.5 py-1.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-[11px] font-bold text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-violet-500 cursor-pointer text-center"
+                                                            title="Select Unit of Measure (UOM)"
+                                                        >
+                                                            {entry.unit && !SERVICE_UOM_OPTIONS.includes(entry.unit) && (
+                                                                <option value={entry.unit}>{entry.unit}</option>
+                                                            )}
+                                                            {SERVICE_UOM_OPTIONS.map((uom) => (
+                                                                <option key={uom} value={uom}>
+                                                                    {uom}
+                                                                </option>
+                                                            ))}
+                                                        </select>
+                                                    ) : entry.hasSecondaryUnit && entry.secondaryUnit ? (
                                                         <div className="space-y-0.5">
                                                             <div className="flex items-center p-0.5 bg-slate-100 dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700 shadow-2xs">
                                                                 <button
@@ -2079,19 +2150,33 @@ export default function POModal({
                                             </div>
                                         </div>
 
-                                        {/* Line 1: Material Name */}
+                                        {/* Line 1: Material / Service Name */}
                                         <div>
                                             <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
-                                                Material Name <span className="text-rose-500">*</span>
+                                                {poCategory === 'service' ? 'Service Name' : 'Material Name'} <span className="text-rose-500">*</span>
                                             </label>
-                                            <SearchableSelect
-                                                options={currentOptionsToUse}
-                                                value={entry.material || ''}
-                                                displayLabel={fullItemLabel || undefined}
-                                                onChange={(val: any) => handleMaterialSelect(index, val)}
-                                                hasError={Boolean(rowErrors.materialName || isDuplicate)}
-                                                placeholder={`Select ${poCategory.toUpperCase()}...`}
-                                            />
+                                            {poCategory === 'service' ? (
+                                                <input
+                                                    type="text"
+                                                    value={entry.materialName || ''}
+                                                    onChange={(e) => updateEntry(index, 'materialName', e.target.value)}
+                                                    placeholder="Enter custom service name..."
+                                                    className={`w-full px-3 py-2 bg-white dark:bg-slate-800 border rounded-xl text-xs font-bold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-violet-500 ${
+                                                        rowErrors.materialName || isDuplicate
+                                                            ? 'border-rose-400 dark:border-rose-600'
+                                                            : 'border-slate-300 dark:border-slate-700'
+                                                    }`}
+                                                />
+                                            ) : (
+                                                <SearchableSelect
+                                                    options={currentOptionsToUse}
+                                                    value={entry.material || ''}
+                                                    displayLabel={fullItemLabel || undefined}
+                                                    onChange={(val: any) => handleMaterialSelect(index, val)}
+                                                    hasError={Boolean(rowErrors.materialName || isDuplicate)}
+                                                    placeholder={`Select ${poCategory.toUpperCase()}...`}
+                                                />
+                                            )}
                                         </div>
 
                                         {/* Duplicate Warning in Mobile */}
@@ -2153,7 +2238,22 @@ export default function POModal({
                                             <label className="text-xs font-bold text-slate-600 dark:text-slate-300 shrink-0">
                                                 Unit / UOM <span className="text-rose-500">*</span>
                                             </label>
-                                            {entry.hasSecondaryUnit && entry.secondaryUnit ? (
+                                            {poCategory === 'service' ? (
+                                                <select
+                                                    value={entry.unit || 'Nos'}
+                                                    onChange={(e) => updateEntry(index, 'unit', e.target.value)}
+                                                    className="w-40 px-3 py-1.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-xs font-bold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-violet-500 cursor-pointer"
+                                                >
+                                                    {entry.unit && !SERVICE_UOM_OPTIONS.includes(entry.unit) && (
+                                                        <option value={entry.unit}>{entry.unit}</option>
+                                                    )}
+                                                    {SERVICE_UOM_OPTIONS.map((uom) => (
+                                                        <option key={uom} value={uom}>
+                                                            {uom}
+                                                        </option>
+                                                    ))}
+                                                </select>
+                                            ) : entry.hasSecondaryUnit && entry.secondaryUnit ? (
                                                 <div className="flex items-center p-0.5 bg-slate-100 dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700 w-40">
                                                     <button
                                                         type="button"

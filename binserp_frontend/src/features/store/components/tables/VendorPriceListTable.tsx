@@ -1,7 +1,6 @@
 "use client";
 import React, { useState, useMemo, useRef, useEffect, useCallback } from "react";
-import { Edit2, Trash2, Search, Tag, Info, Image as ImageIcon, Plus, Layers, Package, Cog, Wrench, Filter, Check, X, Star, User, Clock } from "lucide-react";
-import { motion, AnimatePresence } from "framer-motion";
+import { Edit2, Trash2, Search, Tag, Image as ImageIcon, Plus, Layers, Package, Cog, Wrench, Filter, Check, X, User, Clock, ChevronLeft, ChevronRight } from "lucide-react";
 import { getItemDescription, ItemNameAndDescription } from "@/src/utils/itemDisplayHelper";
 import { isSpaceFreeMatch } from "@/src/utils/spaceFreeSearchHelper";
 import ColumnFilter from "./ColumnFilter";
@@ -30,12 +29,28 @@ export default function VendorPriceListTable({
   onDelete,
 }: VendorPriceListTableProps) {
   const [searchTerm, setSearchTerm] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [selectedCategory, setSelectedCategory] = useState<'all' | 'rm' | 'bo' | 'consumable'>('all');
   const [vendorFilter, setVendorFilter] = useState<'all' | 'preferred_only' | 'unassigned' | string>('all');
   const [showVendorFilterMenu, setShowVendorFilterMenu] = useState(false);
   const [subCategoryFilters, setSubCategoryFilters] = useState<string[]>([]);
   const [sortConfig, setSortConfig] = useState<{ key: string; direction: 'asc' | 'desc' } | null>(null);
+  const [currentPage, setCurrentPage] = useState(1);
+  const [pageSize, setPageSize] = useState<number>(50);
   const vendorFilterRef = useRef<HTMLDivElement>(null);
+
+  // Debounce search input by 150ms so typing stays instant even with large catalogs
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSearch(searchTerm);
+    }, 150);
+    return () => clearTimeout(timer);
+  }, [searchTerm]);
+
+  // Reset pagination to page 1 whenever filters or search change
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [selectedCategory, vendorFilter, subCategoryFilters, debouncedSearch, pageSize]);
 
   const handleSortChange = (key: string, direction: 'asc' | 'desc') => {
     setSortConfig(prev => {
@@ -174,14 +189,17 @@ export default function VendorPriceListTable({
     }).length;
   }, [unifiedItems, priceListMap]);
 
-  // Counts for each category
+  // Single-pass counts for each category
   const counts = useMemo(() => {
-    return {
-      all: unifiedItems.length,
-      rm: unifiedItems.filter(i => i.itemCategory === 'rm').length,
-      bo: unifiedItems.filter(i => i.itemCategory === 'bo').length,
-      consumable: unifiedItems.filter(i => i.itemCategory === 'consumable').length,
-    };
+    let rm = 0;
+    let bo = 0;
+    let consumable = 0;
+    unifiedItems.forEach((i) => {
+      if (i.itemCategory === 'rm') rm++;
+      else if (i.itemCategory === 'bo') bo++;
+      else if (i.itemCategory === 'consumable') consumable++;
+    });
+    return { all: unifiedItems.length, rm, bo, consumable };
   }, [unifiedItems]);
 
   // Base filtered items before subCategory filter (used as options data for ColumnFilter)
@@ -209,7 +227,7 @@ export default function VendorPriceListTable({
         }
       }
 
-      if (!searchTerm.trim()) return true;
+      if (!debouncedSearch.trim()) return true;
 
       const configs = priceListMap[item._id?.toString()] || [];
       const vendorNames = configs
@@ -233,9 +251,9 @@ export default function VendorPriceListTable({
         vendorNames,
       ].join(' ');
 
-      return isSpaceFreeMatch(combinedSearchText, searchTerm);
+      return isSpaceFreeMatch(combinedSearchText, debouncedSearch);
     });
-  }, [unifiedItems, selectedCategory, vendorFilter, priceListMap, searchTerm, getSubCategoryName]);
+  }, [unifiedItems, selectedCategory, vendorFilter, priceListMap, debouncedSearch, getSubCategoryName]);
 
   // Final filtered items with subCategory filter and sortConfig applied
   const filteredItems = useMemo(() => {
@@ -276,6 +294,15 @@ export default function VendorPriceListTable({
 
     return result;
   }, [baseFilteredItems, subCategoryFilters, getSubCategoryName, sortConfig, priceListMap]);
+
+  // Paginated slice (keeps DOM light & rendering instant even for 1,000+ catalog items)
+  const totalPages = pageSize === 0 ? 1 : Math.max(1, Math.ceil(filteredItems.length / pageSize));
+  const safePage = Math.min(currentPage, totalPages);
+  const paginatedItems = useMemo(() => {
+    if (pageSize === 0) return filteredItems;
+    const start = (safePage - 1) * pageSize;
+    return filteredItems.slice(start, start + pageSize);
+  }, [filteredItems, safePage, pageSize]);
 
   const getCategoryBadge = (cat: 'rm' | 'bo' | 'consumable') => {
     switch (cat) {
@@ -662,23 +689,26 @@ export default function VendorPriceListTable({
                 </td>
               </tr>
             ) : (
-              filteredItems.map((item, index) => {
+              paginatedItems.map((item) => {
                 const assignedConfigs = priceListMap[item._id?.toString()] || [];
                 const config = assignedConfigs.find((c: any) => c.isPreferred) || assignedConfigs[0];
                 const hasPrice = !!config;
 
                 return (
-                  <motion.tr
-                    initial={{ opacity: 0, y: 6 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    transition={{ duration: 0.15, delay: Math.min(index * 0.015, 0.3) }}
+                  <tr
                     key={item._id}
                     onClick={() => onEdit(config ? { ...config, material: item, itemCategory: item.itemCategory } : { material: item, itemCategory: item.itemCategory, isNewAssignment: true })}
                     className="hover:bg-blue-50/40 dark:hover:bg-blue-900/10 transition-colors group cursor-pointer"
                   >
                     <td className="p-3.5 first:pl-6">
                       {item.photos && item.photos.length > 0 ? (
-                        <img src={item.photos[0]} alt={item.name} className="w-10 h-10 rounded-lg object-cover border border-gray-200 dark:border-gray-700" />
+                        <img
+                          src={item.photos[0]}
+                          alt={item.name}
+                          loading="lazy"
+                          decoding="async"
+                          className="w-10 h-10 rounded-lg object-cover border border-gray-200 dark:border-gray-700"
+                        />
                       ) : (
                         <div className="w-10 h-10 bg-gray-100 dark:bg-gray-800 rounded-lg flex items-center justify-center text-gray-400">
                           <ImageIcon size={18} />
@@ -812,7 +842,7 @@ export default function VendorPriceListTable({
                         )}
                       </div>
                     </td>
-                  </motion.tr>
+                  </tr>
                 );
               })
             )}
@@ -828,7 +858,7 @@ export default function VendorPriceListTable({
             <p className="text-xs font-semibold">No items found.</p>
           </div>
         ) : (
-          filteredItems.map((item) => {
+          paginatedItems.map((item) => {
             const assignedConfigs = priceListMap[item._id?.toString()] || [];
             const config = assignedConfigs.find((c: any) => c.isPreferred) || assignedConfigs[0];
             const hasPrice = !!config;
@@ -841,7 +871,13 @@ export default function VendorPriceListTable({
               >
                 <div className="flex items-center gap-3">
                   {item.photos && item.photos.length > 0 ? (
-                    <img src={item.photos[0]} alt={item.name} className="w-11 h-11 rounded-xl object-cover border border-gray-200 dark:border-gray-700 flex-shrink-0" />
+                    <img
+                      src={item.photos[0]}
+                      alt={item.name}
+                      loading="lazy"
+                      decoding="async"
+                      className="w-11 h-11 rounded-xl object-cover border border-gray-200 dark:border-gray-700 flex-shrink-0"
+                    />
                   ) : (
                     <div className="w-11 h-11 bg-gray-100 dark:bg-gray-800 rounded-xl flex items-center justify-center text-gray-400 flex-shrink-0">
                       <ImageIcon size={18} />
@@ -936,6 +972,63 @@ export default function VendorPriceListTable({
           })
         )}
       </div>
+
+      {/* Fast Pagination Footer */}
+      {filteredItems.length > 0 && (
+        <div className="px-4 py-2.5 bg-gray-50/80 dark:bg-gray-800/50 border-t border-gray-100 dark:border-gray-800 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="text-gray-500 dark:text-gray-400 font-medium">
+            Showing{" "}
+            <span className="font-bold text-gray-900 dark:text-white">
+              {pageSize === 0 ? 1 : (safePage - 1) * pageSize + 1}
+            </span>
+            –
+            <span className="font-bold text-gray-900 dark:text-white">
+              {pageSize === 0 ? filteredItems.length : Math.min(safePage * pageSize, filteredItems.length)}
+            </span>{" "}
+            of <span className="font-bold text-gray-900 dark:text-white">{filteredItems.length}</span> items
+          </div>
+
+          <div className="flex items-center gap-2">
+            <select
+              value={pageSize}
+              onChange={(e) => setPageSize(Number(e.target.value))}
+              className="px-2 py-1 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 text-xs font-semibold text-gray-700 dark:text-gray-200 outline-none cursor-pointer"
+              title="Items per page"
+            >
+              <option value={50}>50 / page</option>
+              <option value={100}>100 / page</option>
+              <option value={200}>200 / page</option>
+              <option value={0}>All ({filteredItems.length})</option>
+            </select>
+
+            {pageSize !== 0 && totalPages > 1 && (
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  disabled={safePage <= 1}
+                  onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                  className="p-1.5 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-800 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+                  title="Previous page"
+                >
+                  <ChevronLeft size={14} />
+                </button>
+                <span className="px-2 font-bold text-gray-700 dark:text-gray-300 whitespace-nowrap">
+                  {safePage} / {totalPages}
+                </span>
+                <button
+                  type="button"
+                  disabled={safePage >= totalPages}
+                  onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                  className="p-1.5 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-800 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+                  title="Next page"
+                >
+                  <ChevronRight size={14} />
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

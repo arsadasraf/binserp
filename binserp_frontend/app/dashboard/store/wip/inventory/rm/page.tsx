@@ -4,7 +4,7 @@ import React, { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import WipInventoryTab from '@/src/features/store/components/tabs/WipInventoryTab';
 import LoadingSpinner from '@/src/components/LoadingSpinner';
-import { useStoreData } from '@/src/features/store/components/hooks/useStoreData';
+import { useGetStoreDataQuery } from '@/src/store/services/storeService';
 
 export default function RmWipInventoryPage() {
   const router = useRouter();
@@ -22,7 +22,9 @@ export default function RmWipInventoryPage() {
     }
   }, [router]);
 
-  const storeData = useStoreData("wip", "vendor", token);
+  const { data: companyInfoRaw } = useGetStoreDataQuery("company-info", { skip: !token });
+  const { data: vendorPriceLists = [] } = useGetStoreDataQuery("vendor-price-list", { skip: !token });
+  const companyInfo = Array.isArray(companyInfoRaw) ? companyInfoRaw[0] : companyInfoRaw;
 
   if (!token) return <LoadingSpinner />;
 
@@ -45,12 +47,11 @@ export default function RmWipInventoryPage() {
       )}
       <WipInventoryTab
         token={token}
-        companyInfo={storeData.companyInfo}
+        companyInfo={companyInfo}
         activeSubTab="rm"
         title="Raw Materials (RM) WIP Inventory"
         description="Perpetual Work-in-Progress inventory for all Raw Materials issued to shop floor & job work"
-        vendorPriceLists={storeData.vendorPriceLists}
-        priceLists={storeData.priceLists}
+        vendorPriceLists={vendorPriceLists}
         onError={handleError}
         onSuccess={handleSuccess}
       />

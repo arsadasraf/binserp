@@ -36,6 +36,7 @@ export const storePrefixSchema = new mongoose.Schema(
             customerPo: { type: Number, default: 24 },
             deliveryChallan: { type: Number, default: 24 },
             invoice: { type: Number, default: 24 },
+            purchaseBill: { type: Number, default: 24 },
             purchasePo: { type: Number, default: 24 },
             jobWorkChallan: { type: Number, default: 24 },
             jobWorkReturn: { type: Number, default: 1 },
@@ -52,6 +53,7 @@ export const storePrefixSchema = new mongoose.Schema(
             customerPo: { type: Number, default: 24 },
             deliveryChallan: { type: Number, default: 24 },
             invoice: { type: Number, default: 24 },
+            purchaseBill: { type: Number, default: 24 },
             purchasePo: { type: Number, default: 24 },
             jobWorkChallan: { type: Number, default: 24 },
             jobWorkReturn: { type: Number, default: 1 },
@@ -71,6 +73,12 @@ export const storePrefixSchema = new mongoose.Schema(
                 approverNames: [{ type: String }],
             },
             outwardPo: {
+                enabled: { type: Boolean, default: false },
+                allowAllUsers: { type: Boolean, default: true },
+                approvers: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }],
+                approverNames: [{ type: String }],
+            },
+            purchaseBill: {
                 enabled: { type: Boolean, default: false },
                 allowAllUsers: { type: Boolean, default: true },
                 approvers: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }],

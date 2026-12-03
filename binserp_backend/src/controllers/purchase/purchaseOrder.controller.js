@@ -496,6 +496,8 @@ export const getAllPOs = asyncHandler(async (req, res) => {
   if (req.query.poType) {
     if (req.query.poType === 'jobwork') {
       filter.poType = 'jobwork';
+    } else if (req.query.poType === 'service') {
+      filter.poType = 'service';
     } else if (req.query.poType === 'standard') {
       filter.poType = { $in: ['standard', null, undefined] };
     }
@@ -507,7 +509,8 @@ export const getAllPOs = asyncHandler(async (req, res) => {
     .populate("createdBy", "name username email")
     .populate("updatedBy", "name username email")
     .populate("followUps.authorId", "name username email")
-    .sort({ createdAt: -1 });
+    .sort({ createdAt: -1 })
+    .lean();
 
   // Fetch all GRNs linked to these POs
   const poIds = pos.map(p => p._id);
@@ -521,12 +524,12 @@ export const getAllPOs = asyncHandler(async (req, res) => {
     ]
   })
     .populate("receivedBy", "name username email")
-    .sort({ date: -1, createdAt: -1 });
+    .sort({ date: -1, createdAt: -1 })
+    .lean();
 
   // Build lookup map of GRNs by PO ID and poNumber
   const grnMap = {};
-  grns.forEach(g => {
-    const gObj = g.toObject();
+  grns.forEach(gObj => {
     const keyId = gObj.purchaseOrder?.toString();
     const keyNum = gObj.poNumber;
 
@@ -540,8 +543,7 @@ export const getAllPOs = asyncHandler(async (req, res) => {
     }
   });
 
-  const posWithVendorName = pos.map(po => {
-    const poObj = po.toObject();
+  const posWithVendorName = pos.map(poObj => {
     if (poObj.vendor) {
       poObj.vendorName = poObj.vendor.name;
     }

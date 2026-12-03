@@ -1,5 +1,5 @@
 import { purchaseBillSchema } from "../../models/purchase/index.js";
-import { grnSchema, jobWorkSchema } from "../../models/store/index.js";
+import { grnSchema, jobWorkSchema, vendorSchema, rmBoItemSchema, storePrefixSchema } from "../../models/store/index.js";
 import { checkTimeLockGovernance } from "../../utils/timeLockGovernance.js";
 import { asyncHandler } from "../../utils/asyncHandler.js";
 import { ApiError } from "../../utils/ApiError.js";
@@ -197,6 +197,10 @@ export const createPurchaseBill = asyncHandler(async (req, res) => {
 
 export const getPurchaseBills = asyncHandler(async (req, res) => {
   const PurchaseBill = req.getModel("PurchaseBill", purchaseBillSchema);
+  // Register referenced models on the tenant connection before .populate()
+  req.getModel("Vendor", vendorSchema);
+  req.getModel("GRN", grnSchema);
+  req.getModel("JobWorkChallan", jobWorkSchema);
   const companyId = getCompanyId(req);
 
   const {
@@ -206,21 +210,41 @@ export const getPurchaseBills = asyncHandler(async (req, res) => {
     paymentStatus,
     grnCategory,
     billType,
-    search
+    search,
+    skipMetrics
   } = req.query;
+  const shouldSkipMetrics = String(skipMetrics || "").toLowerCase() === "true";
 
   const filter = { company: companyId };
+  const andConditions = [];
 
-  // Bill Type Filter
-  if (billType && billType !== "all") {
-    if (billType === "job-work-service" || billType === "jobwork") {
-      filter.$or = [
-        { billType: { $in: ["job-work-service", "jobwork"] } },
-        { jobWorkChallan: { $exists: true, $ne: null } },
-        { jobWorkChallanNumber: { $exists: true, $ne: "" } }
-      ];
-    } else {
-      filter.billType = billType;
+  const parseMultiParam = (val) => {
+    if (!val) return [];
+    const list = Array.isArray(val) ? val : String(val).split(",");
+    return list
+      .map((s) => String(s || "").trim())
+      .filter((s) => s.length > 0 && s.toLowerCase() !== "all");
+  };
+
+  // Bill Type Filter (supports single or comma-separated multi-select)
+  const billTypeList = parseMultiParam(billType);
+  if (billTypeList.length > 0) {
+    const typeOr = [];
+    billTypeList.forEach((bt) => {
+      if (bt === "job-work-service" || bt === "jobwork") {
+        typeOr.push(
+          { billType: { $in: ["job-work-service", "jobwork"] } },
+          { jobWorkChallan: { $exists: true, $ne: null } },
+          { jobWorkChallanNumber: { $exists: true, $ne: "" } }
+        );
+      } else {
+        typeOr.push({ billType: bt });
+      }
+    });
+    if (typeOr.length === 1) {
+      Object.assign(filter, typeOr[0]);
+    } else if (typeOr.length > 1) {
+      andConditions.push({ $or: typeOr });
     }
   }
 
@@ -239,23 +263,40 @@ export const getPurchaseBills = asyncHandler(async (req, res) => {
     }
   }
 
-  // Vendor Filter
-  if (vendorId && vendorId !== "all") {
-    if (isValidObjectId(vendorId.toString())) {
-      filter.vendor = vendorId;
-    } else {
-      filter.vendorName = { $regex: vendorId, $options: "i" };
+  // Vendor Filter (supports single or comma-separated multi-select)
+  const vendorList = parseMultiParam(vendorId);
+  if (vendorList.length > 0) {
+    const validIds = vendorList.filter((v) => isValidObjectId(v));
+    const nameTokens = vendorList.filter((v) => !isValidObjectId(v));
+    const vendorOr = [];
+    if (validIds.length > 0) {
+      vendorOr.push({ vendor: { $in: validIds } });
+    }
+    nameTokens.forEach((tok) => {
+      const escaped = tok.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      vendorOr.push({ vendorName: { $regex: escaped, $options: "i" } });
+    });
+    if (vendorOr.length === 1) {
+      Object.assign(filter, vendorOr[0]);
+    } else if (vendorOr.length > 1) {
+      andConditions.push({ $or: vendorOr });
     }
   }
 
-  // GRN Category Filter
-  if (grnCategory && grnCategory !== "all") {
+  // GRN Category Filter (supports single or comma-separated multi-select)
+  const categoryList = parseMultiParam(grnCategory);
+  if (categoryList.length > 0) {
     const catMap = {
       rm: ["rm", "raw-material"],
       bo: ["bo", "bought-out"],
       consumable: ["consumable", "consumables"]
     };
-    filter.grnCategory = { $in: catMap[grnCategory] || [grnCategory] };
+    const expandedCats = [];
+    categoryList.forEach((c) => {
+      const mapped = catMap[c.toLowerCase()] || [c];
+      expandedCats.push(...mapped);
+    });
+    filter.grnCategory = { $in: [...new Set(expandedCats)] };
   }
 
   // Search Filter (Space-free, separator-agnostic across bill number, invoice, vendor, and items)
@@ -267,32 +308,31 @@ export const getPurchaseBills = asyncHandler(async (req, res) => {
       'poNumber',
       'vendorName',
       'items.itemName',
+      'items.materialName',
+      'items.serviceName',
       'items.description',
       'items.materialCode'
     ];
     const searchCondition = buildMultiFieldSearchFilter(search, fields);
     if (searchCondition) {
-      if (filter.$or) {
-        const existingOr = filter.$or;
-        delete filter.$or;
-        filter.$and = [{ $or: existingOr }, searchCondition];
-      } else if (searchCondition.$or) {
-        filter.$or = searchCondition.$or;
-      } else if (searchCondition.$and) {
-        filter.$and = searchCondition.$and;
-      }
+      andConditions.push(searchCondition);
     }
+  }
+
+  if (andConditions.length > 0) {
+    filter.$and = andConditions;
   }
 
   const bills = await PurchaseBill.find(filter)
     .populate("vendor", "name vendorName email phone address gstNumber gstin")
     .populate("grn", "grnNumber date totalAmount billingStatus qcStatus")
     .populate("jobWorkChallan", "challanNumber date totalAmount totalJobWorkCharges billingStatus status items receiveHistory")
-    .sort({ date: -1, createdAt: -1 });
+    .sort({ date: -1, createdAt: -1 })
+    .lean();
 
   const now = new Date();
 
-  // Evaluate dynamic overdue status and compute KPI metrics
+  // Evaluate dynamic overdue status (and optionally compute KPI metrics unless skipped for fast page loads)
   let totalBillAmount = 0;
   let totalPaidAmount = 0;
   let totalOutstandingAmount = 0;
@@ -300,9 +340,7 @@ export const getPurchaseBills = asyncHandler(async (req, res) => {
   let unpaidCount = 0;
   let paidCount = 0;
 
-  const processedBills = bills.map((bill) => {
-    const billObj = bill.toObject();
-
+  const processedBills = bills.map((billObj) => {
     // Check dynamic overdue
     const isOverdue =
       billObj.paymentStatus !== "Paid" &&
@@ -314,26 +352,29 @@ export const getPurchaseBills = asyncHandler(async (req, res) => {
       billObj.paymentStatus = "Overdue";
     }
 
-    const bTotal = Number(billObj.grandTotal) || 0;
-    const bPaid = Number(billObj.paidAmount) || 0;
-    const bBalance = Number(billObj.balanceAmount !== undefined ? billObj.balanceAmount : bTotal - bPaid);
+    if (!shouldSkipMetrics) {
+      const bTotal = Number(billObj.grandTotal) || 0;
+      const bPaid = Number(billObj.paidAmount) || 0;
+      const bBalance = Number(billObj.balanceAmount !== undefined ? billObj.balanceAmount : bTotal - bPaid);
 
-    totalBillAmount += bTotal;
-    totalPaidAmount += bPaid;
-    totalOutstandingAmount += bBalance;
+      totalBillAmount += bTotal;
+      totalPaidAmount += bPaid;
+      totalOutstandingAmount += bBalance;
 
-    if (billObj.paymentStatus === "Overdue") overdueCount++;
-    else if (billObj.paymentStatus === "Paid") paidCount++;
-    else unpaidCount++;
+      if (billObj.paymentStatus === "Overdue") overdueCount++;
+      else if (billObj.paymentStatus === "Paid") paidCount++;
+      else unpaidCount++;
+    }
 
     return billObj;
   });
 
-  // If specific paymentStatus filter was requested, filter post-eval
+  // If specific paymentStatus filter(s) were requested, filter post-eval (supports comma-separated multi-select)
   let finalBills = processedBills;
-  if (paymentStatus && paymentStatus !== "all") {
+  const statusList = parseMultiParam(paymentStatus).map((s) => s.toLowerCase());
+  if (statusList.length > 0) {
     finalBills = processedBills.filter(
-      (b) => b.paymentStatus?.toLowerCase() === paymentStatus.toLowerCase()
+      (b) => statusList.includes((b.paymentStatus || "").toLowerCase())
     );
   }
 
@@ -342,15 +383,17 @@ export const getPurchaseBills = asyncHandler(async (req, res) => {
       200,
       {
         bills: finalBills,
-        metrics: {
-          totalBillsCount: processedBills.length,
-          totalBillAmount: Number(totalBillAmount.toFixed(2)),
-          totalPaidAmount: Number(totalPaidAmount.toFixed(2)),
-          totalOutstandingAmount: Number(totalOutstandingAmount.toFixed(2)),
-          overdueCount,
-          unpaidCount,
-          paidCount,
-        },
+        metrics: shouldSkipMetrics
+          ? null
+          : {
+              totalBillsCount: processedBills.length,
+              totalBillAmount: Number(totalBillAmount.toFixed(2)),
+              totalPaidAmount: Number(totalPaidAmount.toFixed(2)),
+              totalOutstandingAmount: Number(totalOutstandingAmount.toFixed(2)),
+              overdueCount,
+              unpaidCount,
+              paidCount,
+            },
       },
       "Purchase Bills fetched successfully"
     )
@@ -359,6 +402,11 @@ export const getPurchaseBills = asyncHandler(async (req, res) => {
 
 export const getPurchaseBillById = asyncHandler(async (req, res) => {
   const PurchaseBill = req.getModel("PurchaseBill", purchaseBillSchema);
+  // Register referenced models on the tenant connection before .populate()
+  req.getModel("Vendor", vendorSchema);
+  req.getModel("GRN", grnSchema);
+  req.getModel("JobWorkChallan", jobWorkSchema);
+  req.getModel("RmBoItem", rmBoItemSchema);
   const companyId = getCompanyId(req);
   const { id } = req.params;
 
@@ -393,6 +441,40 @@ export const recordBillPayment = asyncHandler(async (req, res) => {
   const bill = await PurchaseBill.findOne({ _id: id, company: companyId });
   if (!bill) {
     throw new ApiError(404, "Purchase Bill not found");
+  }
+
+  // Approval governance check: block recording payment on unapproved bills when Master Approval Policy is active
+  if (Number(amountPaid) > 0) {
+    const alreadyApproved = Boolean(
+      bill.isApproved ||
+      bill.approvalStatus === "Approved" ||
+      bill.approvedBy ||
+      bill.approvedByName ||
+      bill.approvedAt
+    );
+    if (!alreadyApproved) {
+      try {
+        const StorePrefix = req.getModel("StorePrefix", storePrefixSchema);
+        const prefixDoc = await StorePrefix.findOne({ company: companyId }).lean();
+        const billApproval =
+          bill.billType === "job-work-service"
+            ? (prefixDoc?.approvalSettings?.jobWorkBill?.enabled
+                ? prefixDoc.approvalSettings.jobWorkBill
+                : prefixDoc?.approvalSettings?.purchaseBill)
+            : prefixDoc?.approvalSettings?.purchaseBill;
+        if (billApproval?.enabled) {
+          const approverNames = Array.isArray(billApproval.approverNames) ? billApproval.approverNames : [];
+          const approverLabel = approverNames.length > 0 ? approverNames.join(", ") : "the designated approver";
+          throw new ApiError(
+            403,
+            `Bill ${bill.billNumber} must be approved before recording payment. Please ask ${approverLabel} to approve it first.`
+          );
+        }
+      } catch (err) {
+        if (err instanceof ApiError) throw err;
+        console.warn("Approval governance check error in recordBillPayment:", err);
+      }
+    }
   }
 
   // Update payment terms and credit days if supplied
@@ -492,15 +574,114 @@ export const updatePurchaseBill = asyncHandler(async (req, res) => {
   }
 
   // Check dynamic timeLock governance from Prefix Settings
-  const entityKey = existingBill.billType === 'job-work-service' ? 'jobWorkBill' : 'invoice';
+  const entityKey = existingBill.billType === 'job-work-service' ? 'jobWorkBill' : 'purchaseBill';
   const governance = await checkTimeLockGovernance(req, entityKey, existingBill.createdAt || existingBill.date, 'edit');
   if (!governance.allowed) {
     throw new ApiError(403, governance.message || "Purchase Bill cannot be edited due to prefix policy time lock.");
   }
 
+  const updatePayload = { ...req.body };
+  delete updatePayload._id;
+  delete updatePayload.company;
+  // Never allow client edit payloads to overwrite an immutable approval snapshot
+  delete updatePayload.isApproved;
+  delete updatePayload.approvalStatus;
+  delete updatePayload.approvedBy;
+  delete updatePayload.approvedByName;
+  delete updatePayload.approvedByEmail;
+  delete updatePayload.approvedAt;
+
+  // Safely recalculate totals, net payable, balance, and paymentStatus if financial fields or items were edited
+  const hasFinancialEdit =
+    Array.isArray(updatePayload.items) ||
+    updatePayload.subtotal !== undefined ||
+    updatePayload.taxAmount !== undefined ||
+    updatePayload.totalTax !== undefined ||
+    updatePayload.transportationCharges !== undefined ||
+    updatePayload.packingCharges !== undefined ||
+    updatePayload.grandTotal !== undefined ||
+    updatePayload.tdsApplicable !== undefined ||
+    updatePayload.tdsRate !== undefined ||
+    updatePayload.tdsAmount !== undefined;
+
+  if (hasFinancialEdit) {
+    let nextSubtotal = Number(updatePayload.subtotal ?? existingBill.subtotal ?? 0);
+    let nextTax = Number(updatePayload.taxAmount ?? updatePayload.totalTax ?? existingBill.taxAmount ?? 0);
+
+    if (Array.isArray(updatePayload.items) && updatePayload.items.length > 0) {
+      let itemsSub = 0;
+      let itemsTax = 0;
+      updatePayload.items = updatePayload.items.map((it) => {
+        const qty = Number(it.quantity) || 0;
+        const rate = Number(it.rate) || 0;
+        const amt = it.amount !== undefined ? Number(it.amount) : Number((qty * rate).toFixed(2));
+        const tRate = Number(it.taxRate ?? updatePayload.taxRate ?? existingBill.taxRate ?? 0);
+        const tAmt = it.taxAmount !== undefined ? Number(it.taxAmount) : Number(((amt * tRate) / 100).toFixed(2));
+        itemsSub += amt;
+        itemsTax += tAmt;
+        return {
+          ...it,
+          quantity: qty,
+          rate,
+          amount: Number(amt.toFixed(2)),
+          taxRate: tRate,
+          taxAmount: Number(tAmt.toFixed(2)),
+        };
+      });
+      if (updatePayload.subtotal === undefined) nextSubtotal = Number(itemsSub.toFixed(2));
+      if (updatePayload.taxAmount === undefined && updatePayload.totalTax === undefined) {
+        nextTax = Number(itemsTax.toFixed(2));
+      }
+    }
+
+    const nextTransport = Number(updatePayload.transportationCharges ?? existingBill.transportationCharges ?? 0);
+    const nextPacking = Number(updatePayload.packingCharges ?? existingBill.packingCharges ?? 0);
+    const nextGrandTotal =
+      updatePayload.grandTotal !== undefined
+        ? Number(updatePayload.grandTotal)
+        : Number((nextSubtotal + nextTax + nextTransport + nextPacking).toFixed(2));
+
+    const isTds =
+      updatePayload.tdsApplicable !== undefined
+        ? Boolean(updatePayload.tdsApplicable === true || updatePayload.tdsApplicable === "true")
+        : Boolean(existingBill.tdsApplicable);
+    const nextTdsRate = Number(updatePayload.tdsRate ?? existingBill.tdsRate ?? 0);
+    const nextTdsAmount = isTds
+      ? (updatePayload.tdsAmount !== undefined
+          ? Number(updatePayload.tdsAmount)
+          : Number(((nextSubtotal * nextTdsRate) / 100).toFixed(2)))
+      : 0;
+    const nextNetPayable = Math.max(0, Number((nextGrandTotal - nextTdsAmount).toFixed(2)));
+    const existingPaid = Number(existingBill.paidAmount || 0);
+    const nextBalance = Math.max(0, Number((nextNetPayable - existingPaid).toFixed(2)));
+
+    updatePayload.subtotal = nextSubtotal;
+    updatePayload.taxAmount = nextTax;
+    updatePayload.totalTax = nextTax;
+    updatePayload.transportationCharges = nextTransport;
+    updatePayload.packingCharges = nextPacking;
+    updatePayload.grandTotal = nextGrandTotal;
+    updatePayload.tdsApplicable = isTds;
+    updatePayload.tdsRate = isTds ? nextTdsRate : 0;
+    updatePayload.tdsAmount = nextTdsAmount;
+    updatePayload.netPayableAmount = nextNetPayable;
+    updatePayload.balanceAmount = nextBalance;
+
+    if (nextBalance <= 0 && nextNetPayable > 0) {
+      updatePayload.paymentStatus = "Paid";
+    } else if (existingPaid > 0 && nextBalance > 0) {
+      updatePayload.paymentStatus = "Partially Paid";
+    } else if (updatePayload.dueDate || existingBill.dueDate) {
+      const due = new Date(updatePayload.dueDate || existingBill.dueDate);
+      updatePayload.paymentStatus = due < new Date() ? "Overdue" : "Unpaid";
+    } else {
+      updatePayload.paymentStatus = "Unpaid";
+    }
+  }
+
   const updatedBill = await PurchaseBill.findOneAndUpdate(
     { _id: id, company: companyId },
-    req.body,
+    updatePayload,
     { new: true, runValidators: true }
   );
 
@@ -520,7 +701,7 @@ export const deletePurchaseBill = asyncHandler(async (req, res) => {
   }
 
   // Check dynamic timeLock governance from Prefix Settings
-  const entityKey = billToDelete.billType === 'job-work-service' ? 'jobWorkBill' : 'invoice';
+  const entityKey = billToDelete.billType === 'job-work-service' ? 'jobWorkBill' : 'purchaseBill';
   const governance = await checkTimeLockGovernance(req, entityKey, billToDelete.createdAt || billToDelete.date, 'delete');
   if (!governance.allowed) {
     throw new ApiError(403, governance.message || "Purchase Bill cannot be deleted due to prefix policy time lock.");
@@ -565,6 +746,83 @@ export const deletePurchaseBill = asyncHandler(async (req, res) => {
   await PurchaseBill.findOneAndDelete({ _id: id, company: companyId });
 
   return res.status(200).json(new ApiResponse(200, {}, "Purchase Bill deleted successfully"));
+});
+
+/**
+ * Approve a Purchase Bill (Purchase, Job Work, or Service Bill)
+ * Enforces Master Approval Policy & locks an immutable write-once approval snapshot.
+ */
+export const approvePurchaseBill = asyncHandler(async (req, res) => {
+  const PurchaseBill = req.getModel("PurchaseBill", purchaseBillSchema);
+  const companyId = getCompanyId(req);
+  const { id } = req.params;
+
+  const bill = await PurchaseBill.findOne({ _id: id, company: companyId });
+  if (!bill) {
+    throw new ApiError(404, "Purchase Bill not found");
+  }
+
+  const alreadyApproved = Boolean(
+    bill.isApproved ||
+    bill.approvalStatus === "Approved" ||
+    bill.approvedBy ||
+    bill.approvedByName ||
+    bill.approvedAt
+  );
+
+  if (alreadyApproved) {
+    return res.status(200).json(
+      new ApiResponse(200, bill, `Bill ${bill.billNumber} is already approved by ${bill.approvedByName || "Authorized Approver"}`)
+    );
+  }
+
+  // Check Master Approval Governance from Store Settings
+  try {
+    const StorePrefix = req.getModel("StorePrefix", storePrefixSchema);
+    const prefixDoc = await StorePrefix.findOne({ company: companyId }).lean();
+    const billApproval =
+      bill.billType === "job-work-service"
+        ? (prefixDoc?.approvalSettings?.jobWorkBill?.enabled
+            ? prefixDoc.approvalSettings.jobWorkBill
+            : prefixDoc?.approvalSettings?.purchaseBill)
+        : prefixDoc?.approvalSettings?.purchaseBill;
+
+    if (billApproval?.enabled && !billApproval.allowAllUsers) {
+      const approvers = Array.isArray(billApproval.approvers) ? billApproval.approvers.map(String) : [];
+      const approverNames = Array.isArray(billApproval.approverNames) ? billApproval.approverNames : [];
+      const currentUserId = String(req.user?.id || req.user?._id || "");
+      const currentUserName = (req.user?.name || req.user?.username || "").trim().toLowerCase();
+      const currentUserEmail = (req.user?.email || "").trim().toLowerCase();
+
+      const isIdMatch = approvers.includes(currentUserId);
+      const isNameMatch = approverNames.some((n) => {
+        const low = String(n || "").trim().toLowerCase();
+        return low && (low === currentUserName || low === currentUserEmail);
+      });
+
+      if (!isIdMatch && !isNameMatch) {
+        const approverLabel = approverNames.length > 0 ? approverNames.join(", ") : "the designated approver";
+        throw new ApiError(
+          403,
+          `Only ${approverLabel} can approve this Purchase Bill. Please ask ${approverLabel} to approve it.`
+        );
+      }
+    }
+  } catch (err) {
+    if (err instanceof ApiError) throw err;
+    console.warn("Approval governance check error in approvePurchaseBill:", err);
+  }
+
+  const approverName = req.user?.name || req.user?.username || req.user?.email || "Authorized Approver";
+  bill.approvalStatus = "Approved";
+  bill.isApproved = true;
+  bill.approvedBy = req.user?.id || req.user?._id;
+  bill.approvedByName = approverName;
+  bill.approvedByEmail = req.user?.email || "";
+  bill.approvedAt = new Date();
+  await bill.save();
+
+  return res.status(200).json(new ApiResponse(200, bill, `Purchase Bill ${bill.billNumber} approved successfully`));
 });
 
 export const getUnbilledDocs = asyncHandler(async (req, res) => {

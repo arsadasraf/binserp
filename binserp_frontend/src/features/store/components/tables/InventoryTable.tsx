@@ -1986,7 +1986,7 @@ export default function InventoryTable({
                                             data={inHouseData}
                                             currentFilters={filters['quantity'] || []}
                                             onFilterChange={(vals) => handleFilterChange('quantity', vals)}
-                                            getValue={(item) => String(item.quantity || 0)}
+                                            getValue={getPrimaryStockValue}
                                             sortConfig={sortConfig}
                                             onSortChange={handleSortChange}
                                         />

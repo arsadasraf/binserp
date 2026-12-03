@@ -28,10 +28,19 @@ export const updateInvoice = async (req, res) => {
       return res.status(403).json({ message: lockCheck.message });
     }
 
+    const existingType = ["sales", "jobwork", "service"].includes(String(existingInvoice.invoiceType || "").toLowerCase())
+      ? String(existingInvoice.invoiceType).toLowerCase()
+      : "sales";
+    const nextInvoiceType = ["sales", "jobwork", "service"].includes(String(req.body.invoiceType || "").toLowerCase())
+      ? String(req.body.invoiceType).toLowerCase()
+      : existingType;
+    const wasNonInventory = existingType === "jobwork" || existingType === "service";
+    const isNextNonInventory = nextInvoiceType === "jobwork" || nextInvoiceType === "service";
+
     const isLinkedToDC = !!(existingInvoice.deliveryChallan || existingInvoice.dcNumber || existingInvoice.isLinkedToDC || existingInvoice.deliveryChallanId);
-    const wasStockDeducted = !isLinkedToDC && existingInvoice.status !== "Cancelled";
+    const wasStockDeducted = !wasNonInventory && !isLinkedToDC && existingInvoice.status !== "Cancelled";
     const nextStatus = req.body.status || existingInvoice.status || "Draft";
-    const shouldDeductNext = !isLinkedToDC && nextStatus !== "Cancelled";
+    const shouldDeductNext = !isNextNonInventory && !isLinkedToDC && nextStatus !== "Cancelled";
     const itemsToDeduct = Array.isArray(req.body.items) ? req.body.items : existingInvoice.items;
 
     // 1. Stock Adjustment for direct invoices (with Monthly Flow & Stock Transaction History sync)
@@ -81,24 +90,57 @@ export const updateInvoice = async (req, res) => {
       }
     }
 
-    // 2. Customer PO Sync
-    const oldPoRef = existingInvoice.customerPoReference || existingInvoice.incomingPO;
-    const newPoRef = req.body.customerPoReference || req.body.incomingPO;
+    // 2. Multi-PO Customer PO Sync (rollback all previously linked POs, then apply across all newly linked POs)
+    const collectPoTokens = (sourceObj) => {
+      const tokens = [];
+      if (Array.isArray(sourceObj.incomingPOs)) {
+        sourceObj.incomingPOs.forEach((id) => { if (id) tokens.push(String(id)); });
+      }
+      if (sourceObj.incomingPO) tokens.push(String(sourceObj.incomingPO));
+      if (Array.isArray(sourceObj.customerPoReferences)) {
+        sourceObj.customerPoReferences.forEach((r) => { if (r && String(r).trim()) tokens.push(String(r).trim()); });
+      }
+      if (sourceObj.customerPoReference && String(sourceObj.customerPoReference).trim()) {
+        String(sourceObj.customerPoReference)
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean)
+          .forEach((r) => tokens.push(r));
+      }
+      if (Array.isArray(sourceObj.items)) {
+        sourceObj.items.forEach((it) => {
+          if (it?.poId) tokens.push(String(it.poId));
+          if (it?.poNumber && String(it.poNumber).trim()) tokens.push(String(it.poNumber).trim());
+        });
+      }
+      return [...new Set(tokens)];
+    };
 
-    // Rollback old PO billed quantities
-    if (oldPoRef) {
-      const oldPO = await IncomingPO.findOne({
-        company: companyId,
-        $or: [
-          { _id: existingInvoice.incomingPO },
-          { _id: mongoose.Types.ObjectId.isValid(oldPoRef) ? oldPoRef : null },
-          { poNumber: oldPoRef }
-        ]
-      });
+    const findMatchedPOs = async (tokens) => {
+      if (!tokens || tokens.length === 0) return [];
+      const ids = tokens.filter((t) => mongoose.Types.ObjectId.isValid(t));
+      const nums = tokens.filter((t) => !mongoose.Types.ObjectId.isValid(t));
+      const orClauses = [];
+      if (ids.length > 0) orClauses.push({ _id: { $in: ids } });
+      if (nums.length > 0) orClauses.push({ poNumber: { $in: nums } });
+      return orClauses.length > 0 ? IncomingPO.find({ company: companyId, $or: orClauses }) : [];
+    };
 
-      if (oldPO && Array.isArray(oldPO.items) && Array.isArray(existingInvoice.items)) {
+    // Rollback old PO billed & dispatched quantities across all previously linked POs
+    const oldTokens = collectPoTokens(existingInvoice);
+    const oldPOs = await findMatchedPOs(oldTokens);
+    for (const oldPO of oldPOs) {
+      if (Array.isArray(oldPO.items) && Array.isArray(existingInvoice.items)) {
+        const poIdStr = oldPO._id.toString();
+        const poNumStr = (oldPO.poNumber || "").trim().toLowerCase();
         for (const invItem of existingInvoice.items) {
-          const poItem = oldPO.items.find(i =>
+          const itemPoId = invItem.poId ? String(invItem.poId) : "";
+          const itemPoNum = invItem.poNumber ? String(invItem.poNumber).trim().toLowerCase() : "";
+          if (itemPoId && itemPoId !== poIdStr) continue;
+          if (!itemPoId && itemPoNum && poNumStr && itemPoNum !== poNumStr) continue;
+          if (!itemPoId && !itemPoNum && oldPOs.length > 1 && !invItem.poItemId) continue;
+
+          const poItem = oldPO.items.find((i) =>
             (invItem.poItemId && i._id && i._id.toString() === invItem.poItemId.toString()) ||
             (i.productName && invItem.materialName && i.productName.trim().toLowerCase() === invItem.materialName.trim().toLowerCase()) ||
             (invItem.fgItem && i.fgItem && i.fgItem.toString() === invItem.fgItem.toString()) ||
@@ -134,60 +176,69 @@ export const updateInvoice = async (req, res) => {
       }
     }
 
-    // Apply new PO billed quantities
-    let incomingPoDocId = null;
-    let finalPoReference = newPoRef || "";
-    if (newPoRef) {
-      const newPO = await IncomingPO.findOne({
-        company: companyId,
-        $or: [
-          { _id: mongoose.Types.ObjectId.isValid(newPoRef) ? newPoRef : null },
-          { poNumber: newPoRef }
-        ]
-      });
+    // Apply new PO billed & dispatched quantities across all newly linked POs
+    const newTokens = collectPoTokens(req.body);
+    const newPOs = await findMatchedPOs(newTokens);
+    const resolvedNewPoIds = [];
+    const resolvedNewPoNumbers = [];
 
-      if (newPO) {
-        incomingPoDocId = newPO._id;
-        finalPoReference = newPO.poNumber || newPoRef;
+    for (const newPO of newPOs) {
+      const poIdStr = newPO._id.toString();
+      const poNumStr = (newPO.poNumber || "").trim();
+      resolvedNewPoIds.push(newPO._id);
+      if (poNumStr) resolvedNewPoNumbers.push(poNumStr);
 
-        if (Array.isArray(req.body.items)) {
-          for (const invItem of req.body.items) {
-            const poItem = newPO.items.find(i =>
-              (invItem.poItemId && i._id && i._id.toString() === invItem.poItemId.toString()) ||
-              (i.productName && invItem.materialName && i.productName.trim().toLowerCase() === invItem.materialName.trim().toLowerCase()) ||
-              (invItem.fgItem && i.fgItem && i.fgItem.toString() === invItem.fgItem.toString()) ||
-              (invItem.material && i.material && i.material.toString() === invItem.material.toString())
-            );
-            if (poItem) {
-              poItem.billedQuantity = (poItem.billedQuantity || 0) + Number(invItem.quantity || 0);
-              poItem.dispatchedQuantity = (poItem.dispatchedQuantity || 0) + Number(invItem.quantity || 0);
-            }
+      if (Array.isArray(req.body.items) && Array.isArray(newPO.items)) {
+        for (const invItem of req.body.items) {
+          const itemPoId = invItem.poId ? String(invItem.poId) : "";
+          const itemPoNum = invItem.poNumber ? String(invItem.poNumber).trim().toLowerCase() : "";
+          if (itemPoId && itemPoId !== poIdStr) continue;
+          if (!itemPoId && itemPoNum && poNumStr && itemPoNum !== poNumStr.toLowerCase()) continue;
+          if (!itemPoId && !itemPoNum && newPOs.length > 1 && !invItem.poItemId) continue;
+
+          const poItem = newPO.items.find((i) =>
+            (invItem.poItemId && i._id && i._id.toString() === invItem.poItemId.toString()) ||
+            (i.productName && invItem.materialName && i.productName.trim().toLowerCase() === invItem.materialName.trim().toLowerCase()) ||
+            (invItem.fgItem && i.fgItem && i.fgItem.toString() === invItem.fgItem.toString()) ||
+            (invItem.material && i.material && i.material.toString() === invItem.material.toString())
+          );
+          if (poItem) {
+            poItem.billedQuantity = (poItem.billedQuantity || 0) + Number(invItem.quantity || 0);
+            poItem.dispatchedQuantity = (poItem.dispatchedQuantity || 0) + Number(invItem.quantity || 0);
           }
-          const totalOrdered = newPO.items.reduce((acc, item) => acc + (Number(item.quantity) || 0), 0);
-          const totalFulfilled = newPO.items.reduce((acc, item) => acc + Math.max(Number(item.dispatchedQuantity || 0), Number(item.billedQuantity || 0)), 0);
-
-          let newStatus = newPO.status;
-          if (totalOrdered > 0) {
-            if (totalFulfilled >= totalOrdered) {
-              newStatus = "Completed";
-            } else if (totalFulfilled > 0) {
-              newStatus = "Partially Dispatched";
-            }
-          }
-
-          if (newPO.status !== newStatus) {
-            newPO.status = newStatus;
-            newPO.statusHistory = newPO.statusHistory || [];
-            newPO.statusHistory.push({
-              status: newStatus,
-              updatedBy: userId,
-              updatedAt: new Date()
-            });
-          }
-          await newPO.save();
         }
+        const totalOrdered = newPO.items.reduce((acc, item) => acc + (Number(item.quantity) || 0), 0);
+        const totalFulfilled = newPO.items.reduce((acc, item) => acc + Math.max(Number(item.dispatchedQuantity || 0), Number(item.billedQuantity || 0)), 0);
+
+        let newStatus = newPO.status;
+        if (totalOrdered > 0) {
+          if (totalFulfilled >= totalOrdered) {
+            newStatus = "Completed";
+          } else if (totalFulfilled > 0) {
+            newStatus = "Partially Dispatched";
+          }
+        }
+
+        if (newPO.status !== newStatus) {
+          newPO.status = newStatus;
+          newPO.statusHistory = newPO.statusHistory || [];
+          newPO.statusHistory.push({
+            status: newStatus,
+            updatedBy: userId,
+            updatedAt: new Date()
+          });
+        }
+        await newPO.save();
       }
     }
+
+    const finalPoNumbersArray = resolvedNewPoNumbers.length > 0
+      ? [...new Set(resolvedNewPoNumbers)]
+      : newTokens.filter((t) => !mongoose.Types.ObjectId.isValid(t));
+    const finalPoReference = finalPoNumbersArray.length > 0
+      ? finalPoNumbersArray.join(", ")
+      : (req.body.customerPoReference || "");
+    const incomingPoDocId = resolvedNewPoIds[0] || null;
 
     const isRoundOffEnabled = req.body.isRoundOff !== undefined 
       ? Boolean(req.body.isRoundOff) 
@@ -228,6 +279,7 @@ export const updateInvoice = async (req, res) => {
       id,
       {
         ...req.body,
+        invoiceType: nextInvoiceType,
         subtotal,
         taxAmount,
         gstSupplyType,
@@ -246,7 +298,9 @@ export const updateInvoice = async (req, res) => {
         roundingMode: rounding.roundingMode,
         totalAmount: rounding.roundedGrandTotal,
         customerPoReference: finalPoReference,
+        customerPoReferences: finalPoNumbersArray,
         incomingPO: incomingPoDocId,
+        incomingPOs: resolvedNewPoIds,
         updatedBy: userId
       },
       { new: true }

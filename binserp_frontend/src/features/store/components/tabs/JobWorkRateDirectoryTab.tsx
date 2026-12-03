@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useMemo } from "react";
+import React, { useState, useMemo, useEffect } from "react";
 import {
   BookOpen,
   Plus,
@@ -94,8 +94,16 @@ export default function JobWorkRateDirectoryTab({
   onRefresh,
 }: JobWorkRateDirectoryTabProps) {
   const [searchTerm, setSearchTerm] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [vendorFilter, setVendorFilter] = useState("all");
   const [processFilter, setProcessFilter] = useState("all");
+  const [currentPage, setCurrentPage] = useState(1);
+  const [pageSize, setPageSize] = useState(50);
+
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedSearch(searchTerm), 150);
+    return () => clearTimeout(t);
+  }, [searchTerm]);
 
   // Modal state
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -156,12 +164,12 @@ export default function JobWorkRateDirectoryTab({
     return Array.from(set).sort((a, b) => a.localeCompare(b));
   }, [entries]);
 
-  // Filtered entries using space-free multi-keyword search
+  // Filtered entries using space-free multi-keyword search (debounced)
   const filteredEntries = useMemo(() => {
     return entries.filter((entry) => {
       if (vendorFilter !== "all" && entry.vendorName !== vendorFilter) return false;
       if (processFilter !== "all" && entry.processName !== processFilter) return false;
-      if (searchTerm.trim()) {
+      if (debouncedSearch.trim()) {
         return matchesAnyField(
           entry,
           [
@@ -177,12 +185,24 @@ export default function JobWorkRateDirectoryTab({
             "createdByDisplay",
             "updatedByDisplay",
           ],
-          searchTerm
+          debouncedSearch
         );
       }
       return true;
     });
-  }, [entries, vendorFilter, processFilter, searchTerm]);
+  }, [entries, vendorFilter, processFilter, debouncedSearch]);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [vendorFilter, processFilter, debouncedSearch, pageSize]);
+
+  const totalPages = pageSize === 0 ? 1 : Math.max(1, Math.ceil(filteredEntries.length / pageSize));
+  const safePage = Math.min(currentPage, totalPages);
+  const paginatedEntries = useMemo(() => {
+    if (pageSize === 0) return filteredEntries;
+    const start = (safePage - 1) * pageSize;
+    return filteredEntries.slice(start, start + pageSize);
+  }, [filteredEntries, safePage, pageSize]);
 
   const resetForm = () => {
     setComponentName("");
@@ -474,7 +494,7 @@ export default function JobWorkRateDirectoryTab({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80 text-xs">
-                  {filteredEntries.map((entry, idx) => {
+                  {paginatedEntries.map((entry, idx) => {
                     const createdByLabel =
                       entry.createdByDisplay ||
                       entry.createdBy?.name ||
@@ -659,10 +679,36 @@ export default function JobWorkRateDirectoryTab({
                 </tbody>
               </table>
             </div>
+            {filteredEntries.length > 0 && (
+              <div className="px-4 py-2.5 bg-slate-50/80 dark:bg-slate-800/50 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="text-slate-500 dark:text-slate-400 font-medium">
+                  Showing <span className="font-bold text-slate-900 dark:text-white">{pageSize === 0 ? 1 : (safePage - 1) * pageSize + 1}</span>–<span className="font-bold text-slate-900 dark:text-white">{pageSize === 0 ? filteredEntries.length : Math.min(safePage * pageSize, filteredEntries.length)}</span> of <span className="font-bold text-slate-900 dark:text-white">{filteredEntries.length}</span> entries
+                </div>
+                <div className="flex items-center gap-2">
+                  <select
+                    value={pageSize}
+                    onChange={(e) => setPageSize(Number(e.target.value))}
+                    className="px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-700 dark:text-slate-200 outline-none cursor-pointer"
+                  >
+                    <option value={50}>50 / page</option>
+                    <option value={100}>100 / page</option>
+                    <option value={200}>200 / page</option>
+                    <option value={0}>All ({filteredEntries.length})</option>
+                  </select>
+                  {pageSize !== 0 && totalPages > 1 && (
+                    <div className="flex items-center gap-1">
+                      <button type="button" disabled={safePage <= 1} onClick={() => setCurrentPage((p) => Math.max(1, p - 1))} className="px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed font-bold">Prev</button>
+                      <span className="px-2 font-bold text-slate-700 dark:text-slate-300">{safePage} / {totalPages}</span>
+                      <button type="button" disabled={safePage >= totalPages} onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))} className="px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed font-bold">Next</button>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
 
             {/* Mobile / Tablet Card View */}
             <div className="lg:hidden divide-y divide-slate-100 dark:divide-slate-800">
-              {filteredEntries.map((entry) => {
+              {paginatedEntries.map((entry) => {
                 const createdByLabel =
                   entry.createdByDisplay ||
                   entry.createdBy?.name ||

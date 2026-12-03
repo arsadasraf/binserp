@@ -704,7 +704,13 @@ export const download4CopyPDF = (type: "dc" | "invoice", { doc, companyInfo, cop
     const custAddress = custAddressRaw !== "-" && custCityState ? `${custAddressRaw}, ${custCityState}` : custAddressRaw;
     const custGst = doc.customerGST || custObj?.gstin || custObj?.gstNumber || custObj?.gst || "-";
     const custPhone = doc.customerPhone || custObj?.phone || custObj?.contactNumber || "-";
-    const custPoRef = doc.customerPoReference || doc.poNumber || "-";
+    const custPoList: string[] = Array.isArray(doc.customerPoReferences) && doc.customerPoReferences.length > 0
+      ? doc.customerPoReferences.map((s: any) => String(s).trim()).filter(Boolean)
+      : (doc.customerPoReference
+          ? String(doc.customerPoReference).split(",").map((s: string) => s.trim()).filter(Boolean)
+          : []);
+    const custPoRef = custPoList.length > 0 ? custPoList.join(", ") : (doc.poNumber || "-");
+    const hasMultiplePOs = custPoList.length > 1;
     const custPoDate = doc.poDate ? new Date(doc.poDate).toLocaleDateString("en-IN") : "-";
 
     // 3. Document Logistics Metadata
@@ -813,7 +819,9 @@ export const download4CopyPDF = (type: "dc" | "invoice", { doc, companyInfo, cop
       if (custPoRef && custPoRef !== "-") {
         pdf.setFont("helvetica", "bold");
         pdf.setTextColor(15, 23, 42);
-        pdf.text(`PO Ref: ${custPoRef} ${custPoDate !== "-" ? `(Date: ${custPoDate})` : ""}`, 12, custY);
+        const poLineStr = `PO Ref: ${custPoRef}${custPoDate !== "-" ? ` (Date: ${custPoDate})` : ""}`;
+        const poWrappedLines = pdf.splitTextToSize(poLineStr, 88);
+        pdf.text(poWrappedLines, 12, custY);
       }
 
       // Document & Logistics Details (Right Panel)
@@ -890,9 +898,13 @@ function drawRupeeSymbol(pdf: jsPDF, x: number, y: number, size: number = 2.4) {
         const total = amount + taxAmt;
 
         if (isInvoice) {
+          const itemTitle = item.materialName || item.productName || item.itemName || item.name || "Item";
+          const itemDesc = item.description || item.descriptions || "";
+          const poTag = hasMultiplePOs && item.poNumber ? `[PO: ${item.poNumber}]` : "";
+          const itemDisplay = [itemTitle, itemDesc, poTag].filter(Boolean).join("\n");
           return [
             idx + 1,
-            item.materialName || item.productName || item.itemName || item.name || "Item",
+            itemDisplay,
             item.hsnCode || item.hsn || "-",
             qty,
             item.unit || item.uom || "PCS",

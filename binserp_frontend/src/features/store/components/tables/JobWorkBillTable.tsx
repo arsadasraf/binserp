@@ -1,10 +1,10 @@
 "use client";
 
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { 
   Search, Plus, Filter, Calendar, Download, Eye, CreditCard, 
   Trash2, RefreshCw, AlertCircle, CheckCircle2, Clock, IndianRupee,
-  FileCheck2, Truck, Receipt, MessageSquare, LayoutDashboard, ChevronDown, ChevronUp
+  FileCheck2, Truck, Receipt, MessageSquare, LayoutDashboard, ChevronDown, ChevronUp, ChevronLeft, ChevronRight
 } from 'lucide-react';
 import { PurchaseBill, PurchaseBillMetrics } from '@/src/features/purchase/types/purchaseBill.types';
 import { useTimeLockPolicy } from '@/src/hooks/useTimeLockPolicy';
@@ -45,12 +45,60 @@ export default function JobWorkBillTable({
   const token = typeof window !== 'undefined' ? localStorage.getItem('token') || '' : '';
   const { isTimeLockExpired, formatRemainingTime } = useTimeLockPolicy(token);
 
-  // Filter States
+  const formatLocalYMD = (d: Date) => {
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  };
+
+  const getLastTwoMonthsRange = () => {
+    const now = new Date();
+    return {
+      start: formatLocalYMD(new Date(now.getFullYear(), now.getMonth() - 1, 1)),
+      end: formatLocalYMD(new Date(now.getFullYear(), now.getMonth() + 1, 0)),
+    };
+  };
+
+  // Filter States (Default: Last 2 Months)
   const [searchTerm, setSearchTerm] = useState<string>('');
+  const [debouncedSearch, setDebouncedSearch] = useState<string>('');
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [vendorFilter, setVendorFilter] = useState<string>('all');
-  const [dateFilter, setDateFilter] = useState<string>('');
+  const [datePreset, setDatePreset] = useState<'last_2_months' | 'this_month' | 'last_month' | 'all' | 'custom'>('last_2_months');
+  const [startDate, setStartDate] = useState<string>(() => getLastTwoMonthsRange().start);
+  const [endDate, setEndDate] = useState<string>(() => getLastTwoMonthsRange().end);
   const [showDashboard, setShowDashboard] = useState<boolean>(false);
+  const [currentPage, setCurrentPage] = useState<number>(1);
+  const [pageSize, setPageSize] = useState<number>(50);
+
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedSearch(searchTerm), 150);
+    return () => clearTimeout(t);
+  }, [searchTerm]);
+
+  const handleDatePresetChange = (preset: 'last_2_months' | 'this_month' | 'last_month' | 'all' | 'custom') => {
+    setDatePreset(preset);
+    const now = new Date();
+    if (preset === 'all') {
+      setStartDate('');
+      setEndDate('');
+    } else if (preset === 'last_2_months') {
+      const r = getLastTwoMonthsRange();
+      setStartDate(r.start);
+      setEndDate(r.end);
+    } else if (preset === 'this_month') {
+      setStartDate(formatLocalYMD(new Date(now.getFullYear(), now.getMonth(), 1)));
+      setEndDate(formatLocalYMD(new Date(now.getFullYear(), now.getMonth() + 1, 0)));
+    } else if (preset === 'last_month') {
+      setStartDate(formatLocalYMD(new Date(now.getFullYear(), now.getMonth() - 1, 1)));
+      setEndDate(formatLocalYMD(new Date(now.getFullYear(), now.getMonth(), 0)));
+    } else if (preset === 'custom' && !startDate && !endDate) {
+      const today = formatLocalYMD(now);
+      setStartDate(today);
+      setEndDate(today);
+    }
+  };
 
   // Modals
   const [isCreateModalOpen, setIsCreateModalOpen] = useState<boolean>(false);
@@ -71,48 +119,95 @@ export default function JobWorkBillTable({
         if (vId !== vendorFilter) return false;
       }
 
-      // Date Filter
-      if (dateFilter) {
-        const bDate = bill.date ? new Date(bill.date).toISOString().slice(0, 10) : '';
-        if (bDate !== dateFilter) return false;
+      // Date Range Filter (Default: Last 2 Months)
+      if (startDate || endDate) {
+        const rawDate = bill.date || bill.createdAt;
+        if (!rawDate) return false;
+        const bYmd = formatLocalYMD(new Date(rawDate));
+        if (startDate && bYmd < startDate) return false;
+        if (endDate && bYmd > endDate) return false;
       }
 
-      // Search (Space-free across billNumber, invoice, vendor, items, challan, po)
-      if (searchTerm.trim()) {
+      // Search (Debounced, Space-free across billNumber, invoice, vendor, items, challan, po)
+      if (debouncedSearch.trim()) {
         const vendorName = bill.vendorName || bill.vendor?.name || '';
         const itemsText = (bill.items || []).map((it: any) => `${it.materialName || ''} ${it.serviceName || ''} ${it.description || ''}`).join(' ');
         const combined = `${bill.billNumber || ''} ${bill.supplierInvoiceNumber || ''} ${vendorName} ${bill.jobWorkChallanNumber || ''} ${bill.poNumber || ''} ${itemsText}`;
-        if (!isSpaceFreeMatch(combined, searchTerm)) {
+        if (!isSpaceFreeMatch(combined, debouncedSearch)) {
           return false;
         }
       }
 
       return true;
     });
-  }, [bills, statusFilter, vendorFilter, dateFilter, searchTerm]);
+  }, [bills, statusFilter, vendorFilter, startDate, endDate, debouncedSearch]);
 
-  // Financial Metrics
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [statusFilter, vendorFilter, startDate, endDate, debouncedSearch, pageSize]);
+
+  const totalPages = pageSize === 0 ? 1 : Math.max(1, Math.ceil(filteredBills.length / pageSize));
+  const safePage = Math.min(currentPage, totalPages);
+  const paginatedBills = useMemo(() => {
+    if (pageSize === 0) return filteredBills;
+    const start = (safePage - 1) * pageSize;
+    return filteredBills.slice(start, start + pageSize);
+  }, [filteredBills, safePage, pageSize]);
+
+  // Lazy Financial Metrics (calculated ONLY when Dashboard is opened, with Actual / Tax / Total breakdown over filteredBills)
   const calculatedMetrics = useMemo(() => {
+    if (!showDashboard) return null;
+    let totalActual = 0;
+    let totalTax = 0;
     let totalBilled = 0;
+    let paidActual = 0;
+    let paidTax = 0;
     let totalPaid = 0;
+    let balanceActual = 0;
+    let balanceTax = 0;
     let totalOutstanding = 0;
+    let overdueActual = 0;
+    let overdueTax = 0;
     let overdueCount = 0;
     let overdueAmount = 0;
     let unpaidCount = 0;
     let paidCount = 0;
 
-    bills.forEach(b => {
+    filteredBills.forEach(b => {
       const gTotal = Number(b.netPayableAmount || b.grandTotal || 0);
+      const tax = Number(b.taxAmount || 0);
+      const actual = Math.max(0, gTotal - tax);
       const paid = Number(b.paidAmount || 0);
-      const balance = Number(b.balanceAmount !== undefined ? b.balanceAmount : gTotal - paid);
+      const balance = Number(b.balanceAmount !== undefined ? b.balanceAmount : Math.max(0, gTotal - paid));
 
+      let balAct = 0;
+      let balTx = 0;
+      if (balance > 0) {
+        if (gTotal > 0 && Math.abs(balance - gTotal) > 0.005) {
+          const ratio = Math.min(1, Math.max(0, balance / gTotal));
+          balAct = actual * ratio;
+          balTx = tax * ratio;
+        } else {
+          balAct = actual;
+          balTx = tax;
+        }
+      }
+
+      totalActual += actual;
+      totalTax += tax;
       totalBilled += gTotal;
+      paidActual += Math.max(0, actual - balAct);
+      paidTax += Math.max(0, tax - balTx);
       totalPaid += paid;
+      balanceActual += balAct;
+      balanceTax += balTx;
       totalOutstanding += balance;
 
       const st = (b.paymentStatus || 'Unpaid').toLowerCase();
       if (st === 'overdue') {
         overdueCount++;
+        overdueActual += balAct;
+        overdueTax += balTx;
         overdueAmount += balance;
       } else if (st === 'paid') {
         paidCount++;
@@ -121,17 +216,26 @@ export default function JobWorkBillTable({
       }
     });
 
+    const round2 = (v: number) => Number(v.toFixed(2));
     return {
-      totalBills: bills.length,
-      totalBilled,
-      totalPaid,
-      totalOutstanding,
+      totalBills: filteredBills.length,
+      totalActual: round2(totalActual),
+      totalTax: round2(totalTax),
+      totalBilled: round2(totalBilled),
+      paidActual: round2(paidActual),
+      paidTax: round2(paidTax),
+      totalPaid: round2(totalPaid),
+      balanceActual: round2(balanceActual),
+      balanceTax: round2(balanceTax),
+      totalOutstanding: round2(totalOutstanding),
+      overdueActual: round2(overdueActual),
+      overdueTax: round2(overdueTax),
       overdueCount,
-      overdueAmount,
+      overdueAmount: round2(overdueAmount),
       unpaidCount,
       paidCount
     };
-  }, [bills]);
+  }, [showDashboard, filteredBills]);
 
   // Delete Bill
   const handleDeleteBill = async (bill: PurchaseBill) => {
@@ -157,53 +261,56 @@ export default function JobWorkBillTable({
   return (
     <div className="space-y-4">
       
-      {/* Financial KPI Cards (Collapsible, hidden by default) */}
-      {showDashboard && (
-        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-5 gap-2.5 animate-in fade-in slide-in-from-top-2 duration-200">
+      {/* Financial KPI Cards (Lazy: calculated only when Dashboard is opened) */}
+      {showDashboard && calculatedMetrics && (
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 animate-in fade-in slide-in-from-top-2 duration-200">
           
-          {/* Total Billed */}
+          {/* Total Billed (Actual + Tax + Total) */}
           <div className="p-3.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xs">
             <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400">Total Billed</div>
-            <div className="text-xl font-black text-slate-900 dark:text-white mt-1">
-              ₹{calculatedMetrics.totalBilled.toLocaleString('en-IN', { maximumFractionDigits: 0 })}
+            <div className="text-xl font-black text-slate-900 dark:text-white mt-1 font-mono">
+              ₹{calculatedMetrics.totalBilled.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
             </div>
             <div className="text-[10px] text-slate-400 mt-0.5">{calculatedMetrics.totalBills} Job Work Invoices</div>
+            <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-1.5 pt-1.5 border-t border-slate-100 dark:border-slate-800 font-mono">
+              Act: ₹{calculatedMetrics.totalActual.toLocaleString('en-IN', { maximumFractionDigits: 2 })} • Tax: ₹{calculatedMetrics.totalTax.toLocaleString('en-IN', { maximumFractionDigits: 2 })}
+            </div>
           </div>
 
-          {/* Paid Amount */}
+          {/* Paid Amount (Actual + Tax + Total) */}
           <div className="p-3.5 rounded-2xl bg-white dark:bg-slate-900 border border-emerald-100 dark:border-emerald-950/60 shadow-2xs">
             <div className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400">Paid Amount</div>
-            <div className="text-xl font-black text-emerald-700 dark:text-emerald-300 mt-1">
-              ₹{calculatedMetrics.totalPaid.toLocaleString('en-IN', { maximumFractionDigits: 0 })}
+            <div className="text-xl font-black text-emerald-700 dark:text-emerald-300 mt-1 font-mono">
+              ₹{calculatedMetrics.totalPaid.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
             </div>
             <div className="text-[10px] text-emerald-500/70 mt-0.5">{calculatedMetrics.paidCount} Fully Paid</div>
+            <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-1.5 pt-1.5 border-t border-slate-100 dark:border-slate-800 font-mono">
+              Act: ₹{calculatedMetrics.paidActual.toLocaleString('en-IN', { maximumFractionDigits: 2 })} • Tax: ₹{calculatedMetrics.paidTax.toLocaleString('en-IN', { maximumFractionDigits: 2 })}
+            </div>
           </div>
 
-          {/* Outstanding Balance */}
+          {/* Outstanding Balance (Actual + Tax + Total) */}
           <div className="p-3.5 rounded-2xl bg-white dark:bg-slate-900 border border-amber-100 dark:border-amber-950/60 shadow-2xs">
             <div className="text-[11px] font-bold text-amber-600 dark:text-amber-400">Balance Payable</div>
-            <div className="text-xl font-black text-amber-700 dark:text-amber-300 mt-1">
-              ₹{calculatedMetrics.totalOutstanding.toLocaleString('en-IN', { maximumFractionDigits: 0 })}
+            <div className="text-xl font-black text-amber-700 dark:text-amber-300 mt-1 font-mono">
+              ₹{calculatedMetrics.totalOutstanding.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
             </div>
             <div className="text-[10px] text-amber-500/70 mt-0.5">{calculatedMetrics.unpaidCount} Pending Payments</div>
+            <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-1.5 pt-1.5 border-t border-slate-100 dark:border-slate-800 font-mono">
+              Act: ₹{calculatedMetrics.balanceActual.toLocaleString('en-IN', { maximumFractionDigits: 2 })} • Tax: ₹{calculatedMetrics.balanceTax.toLocaleString('en-IN', { maximumFractionDigits: 2 })}
+            </div>
           </div>
 
-          {/* Overdue Amount */}
+          {/* Overdue Amount (Actual + Tax + Total) */}
           <div className="p-3.5 rounded-2xl bg-white dark:bg-slate-900 border border-rose-100 dark:border-rose-950/60 shadow-2xs">
             <div className="text-[11px] font-bold text-rose-600 dark:text-rose-400">Overdue Liabilities</div>
-            <div className="text-xl font-black text-rose-700 dark:text-rose-300 mt-1">
-              ₹{calculatedMetrics.overdueAmount.toLocaleString('en-IN', { maximumFractionDigits: 0 })}
+            <div className="text-xl font-black text-rose-700 dark:text-rose-300 mt-1 font-mono">
+              ₹{calculatedMetrics.overdueAmount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
             </div>
             <div className="text-[10px] text-rose-500/70 mt-0.5">{calculatedMetrics.overdueCount} Overdue Bills</div>
-          </div>
-
-          {/* Total Bills Count */}
-          <div className="hidden lg:block p-3.5 rounded-2xl bg-white dark:bg-slate-900 border border-indigo-100 dark:border-indigo-950/60 shadow-2xs">
-            <div className="text-[11px] font-bold text-indigo-600 dark:text-indigo-400">Invoice Registry</div>
-            <div className="text-xl font-black text-indigo-700 dark:text-indigo-300 mt-1">
-              {calculatedMetrics.totalBills}
+            <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-1.5 pt-1.5 border-t border-slate-100 dark:border-slate-800 font-mono">
+              Act: ₹{calculatedMetrics.overdueActual.toLocaleString('en-IN', { maximumFractionDigits: 2 })} • Tax: ₹{calculatedMetrics.overdueTax.toLocaleString('en-IN', { maximumFractionDigits: 2 })}
             </div>
-            <div className="text-[10px] text-indigo-500/70 mt-0.5">TDS 194C Compliant</div>
           </div>
 
         </div>
@@ -254,22 +361,36 @@ export default function JobWorkBillTable({
             ))}
           </select>
 
-          {/* Date Picker */}
-          <div className="flex items-center gap-1">
-            <input
-              type="date"
-              value={dateFilter}
-              onChange={e => setDateFilter(e.target.value)}
-              className="px-2 py-1 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300"
-            />
-            {dateFilter && (
-              <button
-                onClick={() => setDateFilter('')}
-                className="p-1 text-slate-400 hover:text-slate-600 text-xs"
-                title="Clear date"
-              >
-                ✕
-              </button>
+          {/* Date Range Filter Dropdown (Default: Last 2 Months) */}
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <select
+              value={datePreset}
+              onChange={e => handleDatePresetChange(e.target.value as any)}
+              className="px-2.5 py-1.5 text-xs font-semibold rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 cursor-pointer"
+              title="Filter by Date Range"
+            >
+              <option value="last_2_months">Last 2 Months</option>
+              <option value="this_month">This Month</option>
+              <option value="last_month">Last Month</option>
+              <option value="all">All Time</option>
+              <option value="custom">Custom Range...</option>
+            </select>
+            {datePreset === 'custom' && (
+              <div className="flex items-center gap-1">
+                <input
+                  type="date"
+                  value={startDate}
+                  onChange={e => setStartDate(e.target.value)}
+                  className="px-2 py-1 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300"
+                />
+                <span className="text-[10px] text-slate-400">to</span>
+                <input
+                  type="date"
+                  value={endDate}
+                  onChange={e => setEndDate(e.target.value)}
+                  className="px-2 py-1 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300"
+                />
+              </div>
             )}
           </div>
 
@@ -341,7 +462,7 @@ export default function JobWorkBillTable({
                   </td>
                 </tr>
               ) : (
-                filteredBills.map(bill => {
+                paginatedBills.map(bill => {
                   const status = bill.paymentStatus || 'Unpaid';
                   const isPaid = status.toLowerCase() === 'paid';
                   const isPartially = status.toLowerCase() === 'partially paid';
@@ -538,6 +659,32 @@ export default function JobWorkBillTable({
             </tbody>
           </table>
         </div>
+        {filteredBills.length > 0 && (
+          <div className="px-4 py-2.5 bg-slate-50/80 dark:bg-slate-800/50 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="text-slate-500 dark:text-slate-400 font-medium">
+              Showing <span className="font-bold text-slate-900 dark:text-white">{pageSize === 0 ? 1 : (safePage - 1) * pageSize + 1}</span>–<span className="font-bold text-slate-900 dark:text-white">{pageSize === 0 ? filteredBills.length : Math.min(safePage * pageSize, filteredBills.length)}</span> of <span className="font-bold text-slate-900 dark:text-white">{filteredBills.length}</span> bills
+            </div>
+            <div className="flex items-center gap-2">
+              <select
+                value={pageSize}
+                onChange={e => setPageSize(Number(e.target.value))}
+                className="px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-700 dark:text-slate-200 outline-none cursor-pointer"
+              >
+                <option value={50}>50 / page</option>
+                <option value={100}>100 / page</option>
+                <option value={200}>200 / page</option>
+                <option value={0}>All ({filteredBills.length})</option>
+              </select>
+              {pageSize !== 0 && totalPages > 1 && (
+                <div className="flex items-center gap-1">
+                  <button type="button" disabled={safePage <= 1} onClick={() => setCurrentPage(p => Math.max(1, p - 1))} className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"><ChevronLeft size={14} /></button>
+                  <span className="px-2 font-bold text-slate-700 dark:text-slate-300">{safePage} / {totalPages}</span>
+                  <button type="button" disabled={safePage >= totalPages} onClick={() => setCurrentPage(p => Math.min(totalPages, p + 1))} className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"><ChevronRight size={14} /></button>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Record Job Work Bill Modal */}

@@ -9,6 +9,7 @@ export const DEFAULT_TIME_LOCK_HOURS: Record<string, number> = {
   deliveryChallan: 24,
   invoice: 24,
   purchasePo: 24,
+  purchaseBill: 24,
   jobWorkChallan: 24,
   jobWorkReturn: 1,
   jobWorkPo: 24,

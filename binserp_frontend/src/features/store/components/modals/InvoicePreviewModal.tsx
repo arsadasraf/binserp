@@ -110,7 +110,13 @@ export default function InvoicePreviewModal({
     const custGst = invoice.customerGST || custObj?.gstin || custObj?.gstNumber || custObj?.gst || "-";
     const custPhone = custObj?.phone || custObj?.contactNumber || "-";
     const custEmail = custObj?.email || "-";
-    const custPoRef = invoice.customerPoReference || invoice.poNumber || "-";
+    const custPoList: string[] = Array.isArray(invoice.customerPoReferences) && invoice.customerPoReferences.length > 0
+        ? invoice.customerPoReferences.map((s: any) => String(s).trim()).filter(Boolean)
+        : (invoice.customerPoReference
+            ? String(invoice.customerPoReference).split(",").map((s: string) => s.trim()).filter(Boolean)
+            : []);
+    const custPoRef = custPoList.length > 0 ? custPoList.join(", ") : (invoice.poNumber || "-");
+    const hasMultiplePOs = custPoList.length > 1;
 
     // Calculations
     const items = invoice.items || [];
@@ -441,6 +447,11 @@ export default function InvoicePreviewModal({
                                                                             {item.description || item.descriptions}
                                                                         </div>
                                                                     )}
+                                                                    {hasMultiplePOs && item.poNumber && (
+                                                                        <span className="inline-block mt-1 px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 font-mono font-bold text-[10px] border border-indigo-200/80 dark:border-indigo-800">
+                                                                            PO: {item.poNumber}
+                                                                        </span>
+                                                                    )}
                                                                 </td>
                                                                 <td className="p-3 text-center font-mono text-slate-500">{item.hsnCode || item.hsn || '-'}</td>
                                                                 <td className="p-3 text-center font-bold text-indigo-600 dark:text-indigo-400">{qty} {item.unit || 'PCS'}</td>
@@ -770,6 +781,11 @@ export default function InvoicePreviewModal({
                                                         {(item.description || item.descriptions) && (
                                                             <div className="text-[10px] text-slate-600 italic mt-0.5">
                                                                 {item.description || item.descriptions}
+                                                            </div>
+                                                        )}
+                                                        {hasMultiplePOs && item.poNumber && (
+                                                            <div className="text-[9.5px] font-mono font-bold text-slate-700 mt-0.5">
+                                                                [PO: {item.poNumber}]
                                                             </div>
                                                         )}
                                                     </td>

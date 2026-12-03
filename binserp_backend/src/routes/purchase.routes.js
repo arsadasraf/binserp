@@ -19,6 +19,7 @@ import {
   getUnbilledDocs,
   updatePurchaseBill,
   deletePurchaseBill,
+  approvePurchaseBill,
   createPO,
   getAllPOs,
   updatePO,
@@ -188,6 +189,9 @@ router.route(["/bill/:id", "/bills/:id"])
 
 router.route("/bill/:id/payment")
   .patch(recordBillPayment);
+
+router.route("/bill/:id/approve")
+  .patch(approvePurchaseBill);
 
 router.route("/bill/:id/comment")
   .post(addBillComment);

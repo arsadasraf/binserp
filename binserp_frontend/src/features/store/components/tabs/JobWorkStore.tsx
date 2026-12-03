@@ -92,9 +92,58 @@ export default function JobWorkStore({
     onError,
     onSuccess
 }: JobWorkStoreProps) {
+    const formatLocalYMD = (d: Date) => {
+        const y = d.getFullYear();
+        const m = String(d.getMonth() + 1).padStart(2, '0');
+        const day = String(d.getDate()).padStart(2, '0');
+        return `${y}-${m}-${day}`;
+    };
+
+    const getLastTwoMonthsRange = () => {
+        const now = new Date();
+        return {
+            start: formatLocalYMD(new Date(now.getFullYear(), now.getMonth() - 1, 1)),
+            end: formatLocalYMD(new Date(now.getFullYear(), now.getMonth() + 1, 0)),
+        };
+    };
+
     const [challans, setChallans] = useState<JobWorkChallan[]>([]);
     const [loading, setLoading] = useState(true);
     const [searchTerm, setSearchTerm] = useState('');
+    const [debouncedSearch, setDebouncedSearch] = useState('');
+    const [datePreset, setDatePreset] = useState<'last_2_months' | 'this_month' | 'last_month' | 'all' | 'custom'>('last_2_months');
+    const [rangeStartDate, setRangeStartDate] = useState<string>(() => getLastTwoMonthsRange().start);
+    const [rangeEndDate, setRangeEndDate] = useState<string>(() => getLastTwoMonthsRange().end);
+    const [currentPage, setCurrentPage] = useState<number>(1);
+    const [pageSize, setPageSize] = useState<number>(50);
+
+    useEffect(() => {
+        const t = setTimeout(() => setDebouncedSearch(searchTerm), 150);
+        return () => clearTimeout(t);
+    }, [searchTerm]);
+
+    const handleDatePresetChange = (preset: 'last_2_months' | 'this_month' | 'last_month' | 'all' | 'custom') => {
+        setDatePreset(preset);
+        const now = new Date();
+        if (preset === 'all') {
+            setRangeStartDate('');
+            setRangeEndDate('');
+        } else if (preset === 'last_2_months') {
+            const r = getLastTwoMonthsRange();
+            setRangeStartDate(r.start);
+            setRangeEndDate(r.end);
+        } else if (preset === 'this_month') {
+            setRangeStartDate(formatLocalYMD(new Date(now.getFullYear(), now.getMonth(), 1)));
+            setRangeEndDate(formatLocalYMD(new Date(now.getFullYear(), now.getMonth() + 1, 0)));
+        } else if (preset === 'last_month') {
+            setRangeStartDate(formatLocalYMD(new Date(now.getFullYear(), now.getMonth() - 1, 1)));
+            setRangeEndDate(formatLocalYMD(new Date(now.getFullYear(), now.getMonth(), 0)));
+        } else if (preset === 'custom' && !rangeStartDate && !rangeEndDate) {
+            const today = formatLocalYMD(now);
+            setRangeStartDate(today);
+            setRangeEndDate(today);
+        }
+    };
 
     // Two Main Tabs: 'challans' and 'rejections'
     const [mainTab, setMainTab] = useState<'challans' | 'rejections'>('challans');
@@ -267,7 +316,11 @@ export default function JobWorkStore({
         if (!token) return;
         try {
             setLoading(true);
-            const data = await apiGet('/api/store/jobwork/all', token);
+            const params = new URLSearchParams();
+            if (rangeStartDate) params.set('startDate', rangeStartDate);
+            if (rangeEndDate) params.set('endDate', rangeEndDate);
+            const qs = params.toString();
+            const data = await apiGet(`/api/store/jobwork/all${qs ? `?${qs}` : ''}`, token);
             setChallans(data.challans || []);
         } catch (error: any) {
             console.error(error);
@@ -281,7 +334,7 @@ export default function JobWorkStore({
         if (mainTab === 'challans') {
             fetchChallans();
         }
-    }, [token, mainTab]);
+    }, [token, mainTab, rangeStartDate, rangeEndDate]);
 
     const handleCreateSuccess = () => {
         setIsFormOpen(false);
@@ -393,7 +446,7 @@ export default function JobWorkStore({
     // Filter Logic
     const filteredChallans = useMemo(() => {
         return challans.filter(c => {
-            const term = searchTerm?.trim() || "";
+            const term = debouncedSearch?.trim() || "";
             const matchesSearch =
                 !term ||
                 isSpaceFreeMatch(c.challanNumber, term) ||
@@ -467,7 +520,19 @@ export default function JobWorkStore({
 
             return true;
         });
-    }, [challans, searchTerm, workflowFilter, selectedVendors, selectedPurposes, selectedCreators, filterDate, filterMode, selectedStatuses]);
+    }, [challans, debouncedSearch, workflowFilter, selectedVendors, selectedPurposes, selectedCreators, filterDate, filterMode, selectedStatuses]);
+
+    useEffect(() => {
+        setCurrentPage(1);
+    }, [debouncedSearch, workflowFilter, selectedVendors, selectedPurposes, selectedCreators, filterDate, filterMode, selectedStatuses, rangeStartDate, rangeEndDate, pageSize]);
+
+    const totalChallanPages = pageSize === 0 ? 1 : Math.max(1, Math.ceil(filteredChallans.length / pageSize));
+    const safeChallanPage = Math.min(currentPage, totalChallanPages);
+    const paginatedChallans = useMemo(() => {
+        if (pageSize === 0) return filteredChallans;
+        const start = (safeChallanPage - 1) * pageSize;
+        return filteredChallans.slice(start, start + pageSize);
+    }, [filteredChallans, safeChallanPage, pageSize]);
 
     const activeFilterCount = useMemo(() => {
         let count = 0;
@@ -1167,6 +1232,39 @@ export default function JobWorkStore({
                                 </>
                             )}
 
+                            {/* Date Range Filter Dropdown (Default: Last 2 Months) */}
+                            <div className="flex items-center gap-1.5 shrink-0">
+                                <select
+                                    value={datePreset}
+                                    onChange={(e) => handleDatePresetChange(e.target.value as any)}
+                                    className="h-9 px-2.5 rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800 text-xs font-bold text-gray-700 dark:text-gray-200 outline-none cursor-pointer"
+                                    title="Filter Challans by Date Range"
+                                >
+                                    <option value="last_2_months">Last 2 Months</option>
+                                    <option value="this_month">This Month</option>
+                                    <option value="last_month">Last Month</option>
+                                    <option value="all">All Time</option>
+                                    <option value="custom">Custom Range...</option>
+                                </select>
+                                {datePreset === 'custom' && (
+                                    <div className="flex items-center gap-1">
+                                        <input
+                                            type="date"
+                                            value={rangeStartDate}
+                                            onChange={(e) => setRangeStartDate(e.target.value)}
+                                            className="h-9 px-2 rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 text-xs text-gray-700 dark:text-gray-200"
+                                        />
+                                        <span className="text-[10px] text-gray-400">to</span>
+                                        <input
+                                            type="date"
+                                            value={rangeEndDate}
+                                            onChange={(e) => setRangeEndDate(e.target.value)}
+                                            className="h-9 px-2 rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 text-xs text-gray-700 dark:text-gray-200"
+                                        />
+                                    </div>
+                                )}
+                            </div>
+
                             {/* Status Multi-Select Dropdown (when in Challans mode) */}
                             {challanViewMode === 'challans' && (
                                 <div className="relative" ref={statusDropdownRef}>
@@ -1640,7 +1738,7 @@ export default function JobWorkStore({
                                     </tr>
                                 </thead>
                                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                                    {filteredChallans.map((challan, idx) => {
+                                    {paginatedChallans.map((challan, idx) => {
                                         const remainingSecs = getRemainingEditSeconds(challan.createdAt || challan.date);
                                         const isActionable = isEditAllowed(challan.createdAt || challan.date) && challan.status !== 'Closed';
                                         const isOverdue = challan.expectedReturnDate && new Date(challan.expectedReturnDate) < new Date() && challan.status !== 'Closed';
@@ -1969,11 +2067,37 @@ export default function JobWorkStore({
                                 </tbody>
                             </table>
                         </div>
+                        {filteredChallans.length > 0 && (
+                            <div className="px-4 py-2.5 bg-gray-50/80 dark:bg-gray-800/50 border-t border-gray-200 dark:border-gray-800 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
+                                <div className="text-gray-500 dark:text-gray-400 font-medium">
+                                    Showing <span className="font-bold text-gray-900 dark:text-white">{pageSize === 0 ? 1 : (safeChallanPage - 1) * pageSize + 1}</span>–<span className="font-bold text-gray-900 dark:text-white">{pageSize === 0 ? filteredChallans.length : Math.min(safeChallanPage * pageSize, filteredChallans.length)}</span> of <span className="font-bold text-gray-900 dark:text-white">{filteredChallans.length}</span> challans
+                                </div>
+                                <div className="flex items-center gap-2">
+                                    <select
+                                        value={pageSize}
+                                        onChange={(e) => setPageSize(Number(e.target.value))}
+                                        className="px-2 py-1 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 text-xs font-semibold text-gray-700 dark:text-gray-200 outline-none cursor-pointer"
+                                    >
+                                        <option value={50}>50 / page</option>
+                                        <option value={100}>100 / page</option>
+                                        <option value={200}>200 / page</option>
+                                        <option value={0}>All ({filteredChallans.length})</option>
+                                    </select>
+                                    {pageSize !== 0 && totalChallanPages > 1 && (
+                                        <div className="flex items-center gap-1">
+                                            <button type="button" disabled={safeChallanPage <= 1} onClick={() => setCurrentPage(p => Math.max(1, p - 1))} className="px-2 py-1 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-800 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed font-bold">Prev</button>
+                                            <span className="px-2 font-bold text-gray-700 dark:text-gray-300">{safeChallanPage} / {totalChallanPages}</span>
+                                            <button type="button" disabled={safeChallanPage >= totalChallanPages} onClick={() => setCurrentPage(p => Math.min(totalChallanPages, p + 1))} className="px-2 py-1 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-800 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed font-bold">Next</button>
+                                        </div>
+                                    )}
+                                </div>
+                            </div>
+                        )}
                     </div>
 
                     {/* Mobile Card View (Responsive for Phone/Tablet) */}
                     <div className="md:hidden flex-1 min-h-0 max-h-[calc(100vh-280px)] overflow-y-auto overscroll-contain flex flex-col gap-3 pb-28 sm:pb-20 pr-0.5">
-                        {filteredChallans.map((challan) => {
+                        {paginatedChallans.map((challan) => {
                             const remainingSecs = getRemainingEditSeconds(challan.createdAt || challan.date);
                             const isActionable = isEditAllowed(challan.createdAt || challan.date) && challan.status !== 'Closed';
                             const isOverdue = challan.expectedReturnDate && new Date(challan.expectedReturnDate) < new Date() && challan.status !== 'Closed';

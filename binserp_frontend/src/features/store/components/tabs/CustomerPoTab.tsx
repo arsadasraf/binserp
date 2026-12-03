@@ -6,7 +6,7 @@ import {
     History, ShieldCheck, Download, ShoppingBag, ShoppingCart, Truck, IndianRupee, 
     FileText, CheckCircle, PackageCheck, Lock, Upload, Paperclip, ExternalLink, Image as ImageIcon,
     AlertTriangle, Package, Layers, RotateCcw, Tag, Settings, SlidersHorizontal, CheckSquare, Square,
-    ChevronDown, ChevronUp
+    ChevronDown, ChevronUp, FileSpreadsheet
 } from 'lucide-react';
 import { apiGet, apiPost, apiPut, apiDelete } from '@/src/lib/api';
 import SearchableSelect from '../SearchableSelect';
@@ -20,6 +20,7 @@ import { getPoOaNumber } from '@/src/utils/oaHelper';
 import { useExchangeRates } from '@/src/hooks/useExchangeRates';
 import { useTimeLockPolicy } from '@/src/hooks/useTimeLockPolicy';
 import { showDestructiveConfirm, showWarningDialog, showErrorDialog, showSuccessToast } from '@/src/features/store/utils/storeDialogHelper';
+import { exportCustomerPOsToExcel } from '@/src/utils/customerPoExcelHelper';
 
 interface CustomerPoTabProps {
     token: string | null;
@@ -45,6 +46,7 @@ export default function CustomerPoTab({ token, onError, onSuccess }: CustomerPoT
     const [viewMode, setViewMode] = useState<'po' | 'items'>('po');
     const [showDashboard, setShowDashboard] = useState<boolean>(false);
     const [showFilters, setShowFilters] = useState<boolean>(false);
+    const [isExportingExcel, setIsExportingExcel] = useState<boolean>(false);
 
     const customerOptions = useMemo(() => {
         return (Array.isArray(customers) ? customers : []).map((c: any) => ({
@@ -893,6 +895,39 @@ export default function CustomerPoTab({ token, onError, onSuccess }: CustomerPoT
 
 
 
+    const handleExportFilteredExcel = async () => {
+        if (!filteredPoList || filteredPoList.length === 0) {
+            await showWarningDialog("No Customer POs to Export", "No Customer POs match your current filters.");
+            return;
+        }
+        try {
+            setIsExportingExcel(true);
+            const selectedCustomerNames = filterCustomers
+                .filter(id => id !== 'all' && id !== 'All')
+                .map(id => customerOptions.find(c => c.value === id)?.label || id);
+
+            await exportCustomerPOsToExcel({
+                pos: filteredPoList,
+                companyInfo,
+                convertToINR,
+                filters: {
+                    searchTerm,
+                    status: filterStatus,
+                    customerNames: selectedCustomerNames,
+                    month: filterMonth,
+                    dateType: filterDateType,
+                    excludeMrpDone,
+                },
+            });
+            showSuccessToast(`Exported ${filteredPoList.length} Customer PO(s) to Excel`);
+        } catch (err: any) {
+            console.error("Customer PO Excel export failed:", err);
+            await showErrorDialog("Export Failed", err?.message || "Could not export Customer POs to Excel.");
+        } finally {
+            setIsExportingExcel(false);
+        }
+    };
+
     return (
         <div className="space-y-4 pb-20 sm:pb-16 animate-in fade-in duration-300">
             {/* 1. EXECUTIVE CUSTOMER PO DASHBOARD - CONVERTED VALUATIONS & METRICS (Shown only on demand) */}
@@ -1267,6 +1302,19 @@ export default function CustomerPoTab({ token, onError, onSuccess }: CustomerPoT
                         </button>
 
 
+
+                        {/* Export Filtered Excel Button */}
+                        <button
+                            type="button"
+                            onClick={handleExportFilteredExcel}
+                            disabled={isExportingExcel || filteredPoList.length === 0}
+                            className="p-2 sm:px-2.5 sm:py-1.5 font-bold text-xs rounded-xl transition-all flex items-center justify-center gap-1.5 cursor-pointer border bg-emerald-50 hover:bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:hover:bg-emerald-900/60 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800 disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap"
+                            title={`Export ${filteredPoList.length} filtered Customer PO(s) to Excel (Summary + Item-Wise)`}
+                            aria-label="Export Customer POs to Excel"
+                        >
+                            <FileSpreadsheet size={15} />
+                            <span className="hidden sm:inline">{isExportingExcel ? "Exporting..." : "Excel"}</span>
+                        </button>
 
                         {/* Log Customer PO Button */}
                         <button

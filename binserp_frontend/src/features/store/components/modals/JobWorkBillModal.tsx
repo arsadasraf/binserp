@@ -76,11 +76,8 @@ export default function JobWorkBillModal({
   const [selectedPOId, setSelectedPOId] = useState<string>('');
   const [selectedPODoc, setSelectedPODoc] = useState<any | null>(null);
 
-  // Taxes & TDS
+  // Taxes
   const [gstRate, setGstRate] = useState<number>(18);
-  const [tdsApplicable, setTdsApplicable] = useState<boolean>(true);
-  const [tdsSection, setTdsSection] = useState<string>('194C');
-  const [tdsRate, setTdsRate] = useState<number>(2); // 2% for companies, 1% for individuals
 
   // Default Process & SAC Code
   const [defaultProcessType, setDefaultProcessType] = useState<string>(COMMON_PROCESSES[0]);
@@ -371,15 +368,7 @@ export default function JobWorkBillModal({
     return Number((subtotal + totalTax).toFixed(2));
   }, [subtotal, totalTax]);
 
-  const tdsAmount = useMemo(() => {
-    if (!tdsApplicable) return 0;
-    // TDS u/s 194C is calculated on the taxable subtotal (excluding GST)
-    return Number((subtotal * (tdsRate / 100)).toFixed(2));
-  }, [subtotal, tdsApplicable, tdsRate]);
-
-  const netPayableAmount = useMemo(() => {
-    return Number((grandTotal - tdsAmount).toFixed(2));
-  }, [grandTotal, tdsAmount]);
+  const netPayableAmount = grandTotal;
 
   // Submit Bill
   const handleSubmit = async (e: React.FormEvent) => {
@@ -428,10 +417,10 @@ export default function JobWorkBillModal({
       taxAmount: totalTax,
       totalTax,
       grandTotal,
-      tdsApplicable,
-      tdsSection: tdsApplicable ? tdsSection : '',
-      tdsRate: tdsApplicable ? tdsRate : 0,
-      tdsAmount: tdsApplicable ? tdsAmount : 0,
+      tdsApplicable: false,
+      tdsSection: '',
+      tdsRate: 0,
+      tdsAmount: 0,
       netPayableAmount,
       paymentTerms,
       creditDays,
@@ -475,7 +464,7 @@ export default function JobWorkBillModal({
               <h2 className="text-lg font-black text-slate-900 dark:text-white flex items-center gap-2">
                 <span>Record Job Work Service Bill</span>
                 <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-indigo-100 text-indigo-700 dark:bg-indigo-950 dark:text-indigo-300">
-                  Dual Linkage & TDS 194C
+                  Dual Linkage
                 </span>
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
@@ -872,58 +861,11 @@ export default function JobWorkBillModal({
             </div>
           </div>
 
-          {/* Bottom Grid: TDS u/s 194C, Payment Terms, and Summary */}
+          {/* Bottom Grid: Payment Terms and Summary */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-5 pt-2">
             
-            {/* Left Column: TDS 194C & Payment Terms */}
+            {/* Left Column: Payment Terms & Remarks */}
             <div className="space-y-4">
-              
-              {/* TDS Section 194C Card */}
-              <div className="p-4 rounded-2xl bg-amber-50/50 dark:bg-amber-950/20 border border-amber-200/80 dark:border-amber-900/40 space-y-3">
-                <div className="flex items-center justify-between">
-                  <label className="flex items-center gap-2 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={tdsApplicable}
-                      onChange={e => setTdsApplicable(e.target.checked)}
-                      className="w-4 h-4 text-amber-600 rounded"
-                    />
-                    <span className="text-xs font-black text-amber-950 dark:text-amber-200">
-                      Deduct TDS u/s 194C (Subcontract Work)
-                    </span>
-                  </label>
-                  <span className="text-[10px] font-bold text-amber-700 dark:text-amber-300 bg-amber-100 dark:bg-amber-900/60 px-2 py-0.5 rounded-full">
-                    Sec 194C
-                  </span>
-                </div>
-
-                {tdsApplicable && (
-                  <div className="grid grid-cols-2 gap-3 pt-1">
-                    <div>
-                      <span className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
-                        Subcontractor Type:
-                      </span>
-                      <select
-                        value={tdsRate}
-                        onChange={e => setTdsRate(Number(e.target.value))}
-                        className="w-full px-2.5 py-1.5 text-xs font-bold rounded-lg border border-amber-200 dark:border-amber-900 bg-white dark:bg-slate-800 text-slate-900 dark:text-white"
-                      >
-                        <option value={2}>Company / Firm (2%)</option>
-                        <option value={1}>Individual / HUF (1%)</option>
-                      </select>
-                    </div>
-
-                    <div>
-                      <span className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
-                        TDS Amount:
-                      </span>
-                      <div className="px-2.5 py-1.5 text-xs font-black text-rose-600 dark:text-rose-400 bg-white dark:bg-slate-800 rounded-lg border border-amber-200 dark:border-amber-900">
-                        - ₹{tdsAmount.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
-                      </div>
-                    </div>
-                  </div>
-                )}
-              </div>
 
               {/* Payment Terms & Credit Days */}
               <div className="grid grid-cols-2 gap-3">
@@ -1008,13 +950,6 @@ export default function JobWorkBillModal({
                   <span>Gross Invoice Total:</span>
                   <span>₹{grandTotal.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</span>
                 </div>
-
-                {tdsApplicable && (
-                  <div className="flex justify-between text-xs text-rose-600 dark:text-rose-400 font-bold">
-                    <span>Less: TDS u/s 194C ({tdsRate}%):</span>
-                    <span>- ₹{tdsAmount.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</span>
-                  </div>
-                )}
               </div>
 
               <div className="pt-3 border-t-2 border-slate-200 dark:border-slate-700 flex justify-between items-center">

@@ -83,6 +83,12 @@ export interface PurchaseBill {
   paymentHistory: PaymentHistoryRecord[];
   comments: BillComment[];
   status?: string;
+  approvalStatus?: 'Pending' | 'Approved' | 'Rejected';
+  isApproved?: boolean;
+  approvedBy?: any;
+  approvedByName?: string;
+  approvedByEmail?: string;
+  approvedAt?: string;
   remarks?: string;
   createdBy?: any;
   createdByName?: string;

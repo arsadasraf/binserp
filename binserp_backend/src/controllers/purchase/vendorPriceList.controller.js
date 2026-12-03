@@ -111,14 +111,19 @@ export const getVendorPriceLists = asyncHandler(async (req, res) => {
     if (resolvedCreatedName) pl.createdByName = resolvedCreatedName;
   });
 
+  // Optional light=true fast-path: skip re-querying all 4 material collections when caller already has RM/BO/Consumables loaded
+  const isLight = String(req.query?.light || "").toLowerCase() === "true";
+
   // Collect all unique material IDs
-  const materialIds = [
-    ...new Set(
-      priceLists
-        .map((pl) => (pl.material?._id || pl.material)?.toString())
-        .filter(Boolean)
-    )
-  ];
+  const materialIds = isLight
+    ? []
+    : [
+        ...new Set(
+          priceLists
+            .map((pl) => (pl.material?._id || pl.material)?.toString())
+            .filter(Boolean)
+        )
+      ];
 
   if (materialIds.length > 0) {
     const validObjectIds = materialIds.filter((id) => mongoose.Types.ObjectId.isValid(id));

@@ -5,6 +5,21 @@ import PurchaseBillTable from "@/src/features/store/components/tables/PurchaseBi
 import { PurchaseBill, PurchaseBillMetrics } from "@/src/features/purchase/types/purchaseBill.types";
 import { API_BASE_URL } from "@/src/utils/config";
 
+const formatLocalYMD = (d: Date) => {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+};
+
+const getCurrentMonthRange = () => {
+  const now = new Date();
+  return {
+    start: formatLocalYMD(new Date(now.getFullYear(), now.getMonth(), 1)),
+    end: formatLocalYMD(new Date(now.getFullYear(), now.getMonth() + 1, 0)),
+  };
+};
+
 export default function PurchaseBillPage() {
   const token = typeof window !== "undefined" ? localStorage.getItem("token") || "" : "";
 
@@ -13,10 +28,10 @@ export default function PurchaseBillPage() {
   const [loading, setLoading] = useState<boolean>(true);
   const [vendors, setVendors] = useState<any[]>([]);
 
-  // Filter States (Default: all bills)
+  // Filter States (Default: This Month)
   const [selectedBillType, setSelectedBillType] = useState<string>("all");
-  const [startDate, setStartDate] = useState<string>("");
-  const [endDate, setEndDate] = useState<string>("");
+  const [startDate, setStartDate] = useState<string>(() => getCurrentMonthRange().start);
+  const [endDate, setEndDate] = useState<string>(() => getCurrentMonthRange().end);
   const [selectedVendorId, setSelectedVendorId] = useState<string>("all");
   const [selectedStatus, setSelectedStatus] = useState<string>("all");
   const [selectedCategory, setSelectedCategory] = useState<string>("all");
@@ -49,6 +64,8 @@ export default function PurchaseBillPage() {
       if (selectedStatus && selectedStatus !== "all") params.set("paymentStatus", selectedStatus);
       if (selectedCategory && selectedCategory !== "all") params.set("grnCategory", selectedCategory);
       if (searchTerm && searchTerm.trim()) params.set("search", searchTerm.trim());
+      // Skip backend KPI aggregation during normal list load for faster page speed (KPIs calculate on-demand when opened)
+      params.set("skipMetrics", "true");
 
       const res = await fetch(`${API_BASE_URL}/api/purchase/bill?${params.toString()}`, {
         headers: { Authorization: `Bearer ${token}` }

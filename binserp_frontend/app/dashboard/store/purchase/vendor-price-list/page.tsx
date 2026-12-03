@@ -3,33 +3,39 @@
 import React, { useState } from 'react';
 import VendorPriceListTable from "../../components/tables/VendorPriceListTable";
 import VendorPriceListModal from "../../components/modals/VendorPriceListModal";
-import { useStoreData } from "../../components/hooks/useStoreData";
 import LoadingSpinner from "@/src/components/LoadingSpinner";
-import { Plus, Tag } from "lucide-react";
-import { useCreateStoreRecordMutation, useUpdateStoreRecordMutation, useDeleteStoreRecordMutation } from "@/src/store/services/storeService";
+import {
+  useGetStoreDataQuery,
+  useCreateStoreRecordMutation,
+  useUpdateStoreRecordMutation,
+  useDeleteStoreRecordMutation,
+} from "@/src/store/services/storeService";
 import { showDestructiveConfirm, showSuccessToast, showErrorDialog } from "@/src/features/store/utils/storeDialogHelper";
 
 export default function PurchaseVendorPriceListPage() {
   const token = typeof window !== "undefined" ? localStorage.getItem("token") || "" : "";
+
+  const [showModal, setShowModal] = useState(false);
+  const [editingItem, setEditingItem] = useState<any>(null);
+  const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+
+  // Targeted RTK Query hooks (5 essential endpoints instead of 23 in useStoreData; vendors load lazily on modal open)
   const {
-    vendorPriceLists,
-    rawMaterials,
-    boughtOuts,
-    consumables,
-    materials,
-    categories,
-    loading,
-    refetch,
-    vendors
-  } = useStoreData("vendor-price-list", "vendor", token);
+    data: vendorPriceLists = [],
+    isLoading: loadingPriceLists,
+    refetch: refetchPriceLists,
+  } = useGetStoreDataQuery("vendor-price-list", { skip: !token });
+  const { data: rawMaterials = [], isLoading: loadingRm } = useGetStoreDataQuery("raw-material", { skip: !token });
+  const { data: boughtOuts = [], isLoading: loadingBo } = useGetStoreDataQuery("bought-out", { skip: !token });
+  const { data: consumables = [], isLoading: loadingCons } = useGetStoreDataQuery("consumable-item", { skip: !token });
+  const { data: categories = [] } = useGetStoreDataQuery("category", { skip: !token });
+  const { data: vendors = [] } = useGetStoreDataQuery("vendor", { skip: !token || !showModal });
 
   const [createStoreRecord] = useCreateStoreRecordMutation();
   const [updateStoreRecord] = useUpdateStoreRecordMutation();
   const [deleteStoreRecord] = useDeleteStoreRecordMutation();
 
-  const [showModal, setShowModal] = useState(false);
-  const [editingItem, setEditingItem] = useState<any>(null);
-  const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+  const loading = loadingPriceLists && loadingRm && loadingBo && loadingCons;
 
   const showFeedback = (type: 'success' | 'error', message: string) => {
     setFeedback({ type, message });
@@ -66,7 +72,6 @@ export default function PurchaseVendorPriceListPage() {
         rawMaterials={rawMaterials || []}
         boughtOuts={boughtOuts || []}
         consumables={consumables || []}
-        materials={materials || []}
         categories={categories || []}
         onAddPriceSheet={() => { setEditingItem(null); setShowModal(true); }}
         onEdit={(item) => { setEditingItem(item); setShowModal(true); }}
@@ -81,7 +86,7 @@ export default function PurchaseVendorPriceListPage() {
               await deleteStoreRecord({ tab: "vendor-price-list", id }).unwrap();
               showSuccessToast('Price configuration deleted successfully.');
               showFeedback('success', 'Price configuration deleted successfully.');
-              refetch();
+              refetchPriceLists();
             } catch (err: any) {
               const errorMsg = err?.data?.message || err?.message || 'Failed to delete price configuration.';
               showFeedback('error', errorMsg);
@@ -96,7 +101,6 @@ export default function PurchaseVendorPriceListPage() {
         <VendorPriceListModal
           isOpen={showModal}
           vendorPriceLists={vendorPriceLists}
-          materials={materials}
           rawMaterials={rawMaterials}
           boughtOuts={boughtOuts}
           consumables={consumables}
@@ -112,7 +116,7 @@ export default function PurchaseVendorPriceListPage() {
               setShowModal(false);
               setEditingItem(null);
               showFeedback('success', 'Price list configuration saved successfully!');
-              refetch();
+              refetchPriceLists();
             } catch (err) {
               // Re-throw so the modal catches it, displays the error message, and does NOT close silently
               throw err;

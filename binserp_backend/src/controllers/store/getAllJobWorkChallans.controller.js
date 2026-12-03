@@ -58,9 +58,30 @@ export const getAllJobWorkChallans = async (req, res) => {
     req.getModel("User", userSchema);
 
     const companyId = getCompanyId(req);
+    const { startDate, endDate } = req.query;
 
-    const challans = await JobWorkChallan.find({ company: companyId })
-      .populate("vendor")
+    const filter = { company: companyId };
+    if (startDate || endDate) {
+      filter.date = {};
+      if (startDate) {
+        const sDate = new Date(startDate);
+        if (!isNaN(sDate.getTime())) {
+          sDate.setHours(0, 0, 0, 0);
+          filter.date.$gte = sDate;
+        }
+      }
+      if (endDate) {
+        const eDate = new Date(endDate);
+        if (!isNaN(eDate.getTime())) {
+          eDate.setHours(23, 59, 59, 999);
+          filter.date.$lte = eDate;
+        }
+      }
+      if (Object.keys(filter.date).length === 0) delete filter.date;
+    }
+
+    const challans = await JobWorkChallan.find(filter)
+      .populate("vendor", "name code email phone address gst gstin gstNumber")
       .populate("createdBy", "name userId email username")
       .populate("updatedBy", "name userId email username")
       .sort({ date: -1 })

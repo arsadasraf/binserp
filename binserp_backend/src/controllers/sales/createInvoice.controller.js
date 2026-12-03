@@ -55,6 +55,10 @@ export const createInvoice = async (req, res) => {
     console.log("Creating Invoice:", req.body.invoiceNumber);
 
     let { customerPoReference, items, customer } = req.body;
+    const invoiceType = ["sales", "jobwork", "service"].includes(String(req.body.invoiceType || "").toLowerCase())
+      ? String(req.body.invoiceType).toLowerCase()
+      : "sales";
+    const isNonInventoryInvoice = invoiceType === "jobwork" || invoiceType === "service";
 
     if (!customer || customer === "" || !mongoose.Types.ObjectId.isValid(customer)) {
       req.body.customer = undefined;
@@ -88,72 +92,120 @@ export const createInvoice = async (req, res) => {
       }
     }
 
-    // Validate inventory stock across FG, RM, BO, and Consumables BEFORE mutating Customer PO
-    if (!isStockAlreadyDeducted && req.body.status !== "Cancelled" && Array.isArray(req.body.items)) {
+    // Validate inventory stock across FG, RM, BO, and Consumables BEFORE mutating Customer PO (Sales invoices only; Job Work & Service invoices are non-inventory)
+    if (!isNonInventoryInvoice && !isStockAlreadyDeducted && req.body.status !== "Cancelled" && Array.isArray(req.body.items)) {
       const validation = await validateSalesItemsStock(req, req.body.items, companyId);
       if (!validation.valid) {
         return res.status(400).json({ message: validation.message });
       }
     }
 
-    let finalPoReference = customerPoReference || "";
-    let incomingPoDocId = null;
-
-    if (customerPoReference) {
-      const IncomingPO = req.getModel('IncomingPO', incomingPOSchema);
-      const po = await IncomingPO.findOne({
-        company: companyId,
-        $or: [
-          { _id: mongoose.Types.ObjectId.isValid(customerPoReference) ? customerPoReference : null },
-          { poNumber: customerPoReference }
-        ]
+    // Collect all linked Customer PO references/IDs (supports single PO & multi-PO invoicing)
+    const rawPoRefs = [];
+    if (Array.isArray(req.body.customerPoReferences)) {
+      req.body.customerPoReferences.forEach((r) => {
+        if (r && String(r).trim()) rawPoRefs.push(String(r).trim());
       });
-      
-      if (po) {
-        incomingPoDocId = po._id;
-        finalPoReference = po.poNumber || customerPoReference;
+    }
+    if (customerPoReference && String(customerPoReference).trim()) {
+      String(customerPoReference)
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .forEach((r) => rawPoRefs.push(r));
+    }
+    if (Array.isArray(req.body.incomingPOs)) {
+      req.body.incomingPOs.forEach((id) => {
+        if (id && String(id).trim()) rawPoRefs.push(String(id).trim());
+      });
+    }
+    if (Array.isArray(req.body.items)) {
+      req.body.items.forEach((it) => {
+        if (it?.poId && String(it.poId).trim()) rawPoRefs.push(String(it.poId).trim());
+        if (it?.poNumber && String(it.poNumber).trim()) rawPoRefs.push(String(it.poNumber).trim());
+      });
+    }
+    const uniquePoTokens = [...new Set(rawPoRefs)];
+    const validPoObjectIds = uniquePoTokens.filter((t) => mongoose.Types.ObjectId.isValid(t));
+    const poNumbersLookup = uniquePoTokens.filter((t) => !mongoose.Types.ObjectId.isValid(t));
 
-        if (Array.isArray(items)) {
-          // Validate and update quantities
-          for (const invoiceItem of items) {
-            const poItem = po.items.find(i => 
+    const resolvedPoNumbers = [];
+    const resolvedPoIds = [];
+
+    if (uniquePoTokens.length > 0) {
+      const IncomingPO = req.getModel('IncomingPO', incomingPOSchema);
+      const poOrClauses = [];
+      if (validPoObjectIds.length > 0) poOrClauses.push({ _id: { $in: validPoObjectIds } });
+      if (poNumbersLookup.length > 0) poOrClauses.push({ poNumber: { $in: poNumbersLookup } });
+
+      const matchedPOs = poOrClauses.length > 0
+        ? await IncomingPO.find({ company: companyId, $or: poOrClauses })
+        : [];
+
+      const matchedPoCount = matchedPOs.length;
+      for (const po of matchedPOs) {
+        const poIdStr = po._id.toString();
+        const poNumStr = (po.poNumber || "").trim();
+        resolvedPoIds.push(po._id);
+        if (poNumStr) resolvedPoNumbers.push(poNumStr);
+
+        if (Array.isArray(req.body.items) && Array.isArray(po.items)) {
+          let mutated = false;
+          for (const invoiceItem of req.body.items) {
+            // If invoiceItem explicitly specifies a PO, only apply it to that matching PO
+            const itemPoId = invoiceItem.poId ? String(invoiceItem.poId) : "";
+            const itemPoNum = invoiceItem.poNumber ? String(invoiceItem.poNumber).trim().toLowerCase() : "";
+            if (itemPoId && itemPoId !== poIdStr) continue;
+            if (!itemPoId && itemPoNum && poNumStr && itemPoNum !== poNumStr.toLowerCase()) continue;
+            if (!itemPoId && !itemPoNum && matchedPoCount > 1 && !invoiceItem.poItemId) continue;
+
+            const poItem = po.items.find((i) =>
               (invoiceItem.poItemId && i._id && i._id.toString() === invoiceItem.poItemId.toString()) ||
-              (i.productName && invoiceItem.materialName && i.productName.trim().toLowerCase() === invoiceItem.materialName.trim().toLowerCase()) || 
+              (i.productName && invoiceItem.materialName && i.productName.trim().toLowerCase() === invoiceItem.materialName.trim().toLowerCase()) ||
               (invoiceItem.fgItem && i.fgItem && i.fgItem.toString() === invoiceItem.fgItem.toString()) ||
               (invoiceItem.material && i.material && i.material.toString() === invoiceItem.material.toString())
             );
             if (poItem) {
               poItem.billedQuantity = (poItem.billedQuantity || 0) + Number(invoiceItem.quantity || 0);
               poItem.dispatchedQuantity = (poItem.dispatchedQuantity || 0) + Number(invoiceItem.quantity || 0);
+              mutated = true;
             }
           }
 
-          // Auto-update Customer PO fulfillment status and timeline history
-          const previousStatus = po.status;
-          const totalOrdered = po.items.reduce((acc, item) => acc + (Number(item.quantity) || 0), 0);
-          const totalFulfilled = po.items.reduce((acc, item) => acc + Math.max(Number(item.dispatchedQuantity || 0), Number(item.billedQuantity || 0)), 0);
-          
-          if (totalOrdered > 0) {
-            if (totalFulfilled >= totalOrdered) {
-              po.status = "Completed";
-            } else if (totalFulfilled > 0) {
-              po.status = "Partially Dispatched";
+          if (mutated) {
+            const previousStatus = po.status;
+            const totalOrdered = po.items.reduce((acc, item) => acc + (Number(item.quantity) || 0), 0);
+            const totalFulfilled = po.items.reduce((acc, item) => acc + Math.max(Number(item.dispatchedQuantity || 0), Number(item.billedQuantity || 0)), 0);
+
+            if (totalOrdered > 0) {
+              if (totalFulfilled >= totalOrdered) {
+                po.status = "Completed";
+              } else if (totalFulfilled > 0) {
+                po.status = "Partially Dispatched";
+              }
             }
-          }
 
-          if (po.status !== previousStatus) {
-            po.statusHistory = po.statusHistory || [];
-            po.statusHistory.push({
-              status: po.status,
-              updatedBy: req.user?.id || req.user?._id,
-              updatedAt: new Date()
-            });
+            if (po.status !== previousStatus) {
+              po.statusHistory = po.statusHistory || [];
+              po.statusHistory.push({
+                status: po.status,
+                updatedBy: req.user?.id || req.user?._id,
+                updatedAt: new Date()
+              });
+            }
+            await po.save();
           }
-
-          await po.save();
         }
       }
     }
+
+    const finalPoNumbersArray = resolvedPoNumbers.length > 0
+      ? [...new Set(resolvedPoNumbers)]
+      : poNumbersLookup;
+    const finalPoReference = finalPoNumbersArray.length > 0
+      ? finalPoNumbersArray.join(", ")
+      : (customerPoReference || "");
+    const incomingPoDocId = resolvedPoIds[0] || null;
 
     // Resolve Bank Details & Terms and Conditions from CompanyInfo if not provided
     let finalBankDetails = req.body.bankDetails;
@@ -216,6 +268,7 @@ export const createInvoice = async (req, res) => {
     const invoice = await Invoice.create({
       company: companyId,
       ...req.body,
+      invoiceType,
       subtotal,
       taxAmount,
       gstSupplyType,
@@ -237,13 +290,15 @@ export const createInvoice = async (req, res) => {
       termsAndConditions: finalTermsAndConditions,
       exchangeRateToINR: Number(req.body.exchangeRateToINR || 1),
       customerPoReference: finalPoReference,
+      customerPoReferences: finalPoNumbersArray,
       incomingPO: incomingPoDocId,
+      incomingPOs: resolvedPoIds,
       preparedBy: req.user?.id || req.user?._id,
       createdBy: req.user?.id || req.user?._id
     });
 
-    // Deduct stock across FG, RM, BO, and Consumables if not already deducted by DC
-    if (!isStockAlreadyDeducted && invoice.status !== "Cancelled" && (invoice.status === "Sent" || invoice.status === "Paid" || !invoice.status || invoice.status === "Draft")) {
+    // Deduct stock across FG, RM, BO, and Consumables if not already deducted by DC (Sales invoices only)
+    if (!isNonInventoryInvoice && !isStockAlreadyDeducted && invoice.status !== "Cancelled" && (invoice.status === "Sent" || invoice.status === "Paid" || !invoice.status || invoice.status === "Draft")) {
       await deductSalesItemsStock(req, items, {
         companyId,
         refDocType: "Invoice",

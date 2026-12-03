@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect, useCallback, Suspense } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { useStoreData } from '@/src/features/store/components/hooks/useStoreData';
+import { useGetStoreDataQuery } from '@/src/store/services/storeService';
 import JobWorkPOTable from '@/src/features/store/components/tables/JobWorkPOTable';
 import LoadingSpinner from '@/src/components/LoadingSpinner';
 import { apiGet } from '@/src/lib/api';
@@ -27,7 +27,16 @@ function JobWorkOutwardPOContent() {
     }
   }, [router]);
 
-  const storeData = useStoreData("wip", "vendor", token);
+  // Targeted RTK Query hooks only (eliminates 14+ unrelated module fetches from useStoreData)
+  const { data: vendors = [] } = useGetStoreDataQuery("vendor", { skip: !token });
+  const { data: materials = [] } = useGetStoreDataQuery("rm-bo-item", { skip: !token });
+  const { data: fgItems = [] } = useGetStoreDataQuery("fg-item", { skip: !token });
+  const { data: rawMaterials = [] } = useGetStoreDataQuery("raw-material", { skip: !token });
+  const { data: boughtOuts = [] } = useGetStoreDataQuery("bought-out", { skip: !token });
+  const { data: inventoryList = [] } = useGetStoreDataQuery("inventory", { skip: !token });
+  const { data: mrpPlans = [] } = useGetStoreDataQuery("mrp", { skip: !token });
+  const { data: companyInfoRaw } = useGetStoreDataQuery("company-info", { skip: !token });
+  const companyInfo = Array.isArray(companyInfoRaw) ? companyInfoRaw[0] : companyInfoRaw;
 
   const fetchJobWorkPOs = useCallback(async () => {
     if (!token) return;
@@ -54,14 +63,14 @@ function JobWorkOutwardPOContent() {
     <div className="animate-in fade-in slide-in-from-bottom-2 duration-300">
       <JobWorkPOTable
         data={jobWorkPOs}
-        vendors={storeData.vendors}
-        materials={storeData.materials}
-        inHouseItems={storeData.fgItems}
-        rawMaterials={storeData.rawMaterials}
-        boughtOuts={storeData.boughtOuts}
-        inventoryList={storeData.inventoryList}
-        mrpPlans={storeData.mrpPlans}
-        companyInfo={storeData.companyInfo}
+        vendors={vendors}
+        materials={materials}
+        inHouseItems={fgItems}
+        rawMaterials={rawMaterials}
+        boughtOuts={boughtOuts}
+        inventoryList={Array.isArray(inventoryList) ? inventoryList : []}
+        mrpPlans={mrpPlans}
+        companyInfo={companyInfo}
         loading={loadingPOs}
         onRefresh={fetchJobWorkPOs}
         initialPoNumber={initialPoNumber}
