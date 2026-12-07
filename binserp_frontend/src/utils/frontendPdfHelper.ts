@@ -592,6 +592,19 @@ export const generateFrontendRfqPDF = (data: { rfq: any; vendor?: any; companyIn
     const compGst = comp?.gstNumber || comp?.gstin || comp?.gst || 'N/A';
     const compPan = comp?.panNumber || comp?.pan || 'N/A';
 
+    const stripMrpTextFromLine = (raw?: string): string => {
+        if (!raw) return '';
+        return String(raw)
+            .replace(/Consolidated\s+MRP\s+Shortage\s*\([^)]*\)/gi, '')
+            .replace(/(?:Generated\s+)?From\s+MRP\s*:?\s*MRP[-/A-Za-z0-9_,\s]*/gi, '')
+            .replace(/(?:Generated\s+from\s+)?MRP\s*(?:Requirement\s+for|Consolidated:|Plan:?|Shortage:?)\s*MRP[-/A-Za-z0-9_,\s]*/gi, '')
+            .replace(/\(\s*MRP[-/A-Za-z0-9_,\s]*\)/gi, '')
+            .replace(/\bMRP[-/][A-Za-z0-9_-]+\b/gi, '')
+            .replace(/^[|,;\s-]+|[|,;\s-]+$/g, '')
+            .replace(/\s{2,}/g, ' ')
+            .trim();
+    };
+
     const items = rfq.items || [];
     let totalQty = 0;
     let itemsTableRowsHtml = '';
@@ -599,29 +612,37 @@ export const generateFrontendRfqPDF = (data: { rfq: any; vendor?: any; companyIn
     if (items.length > 0) {
         items.forEach((item: any, idx: number) => {
             const qty = Number(item.quantity || 0);
-            totalQty += qty;
-            const hasSec = Boolean(item.hasSecondaryUnit);
+            const hasSec = Boolean(item.hasSecondaryUnit && item.secondaryUnit);
             const secQty = Number(item.secondaryQuantity || 0);
             const secUnit = item.secondaryUnit || '';
             const rateUnit = item.rateUnit || 'primary';
             const unitLabel = item.unit || item.uom || 'PCS';
 
-            const qtyHtml = `${qty} ${unitLabel}${hasSec && secQty ? `<br><span style="font-size: 8.5px; color: #0284c7; font-weight: normal;">(${secQty} ${secUnit})</span>` : ''}`;
+            // Strictly display ONLY ONE unit per line item (based on user-selected UOM when dual UOM exists)
+            const useSecondary = rateUnit === 'secondary' && hasSec && secQty > 0;
+            const displayQty = useSecondary ? secQty : qty;
+            const displayUnit = useSecondary ? secUnit : unitLabel;
+            totalQty += displayQty;
+
+            const qtyHtml = `${displayQty} ${displayUnit}`;
 
             const targetPriceHtml = item.targetPrice 
-                ? `<div style="font-size: 8.5px; color: #0369a1; font-weight: bold; margin-top: 2px;">Target: ₹${Number(item.targetPrice).toLocaleString(undefined, { minimumFractionDigits: 2 })} / ${rateUnit === 'secondary' && secUnit ? secUnit : unitLabel}</div>`
+                ? `<div style="font-size: 8.5px; color: #0369a1; font-weight: bold; margin-top: 2px;">Target: ₹${Number(item.targetPrice).toLocaleString(undefined, { minimumFractionDigits: 2 })} / ${displayUnit}</div>`
                 : '';
+
+            const cleanDescription = stripMrpTextFromLine(item.description || item.descriptions || '');
+            const cleanRemarks = stripMrpTextFromLine(item.remarks || '');
 
             itemsTableRowsHtml += `
                 <tr>
                     <td style="text-align: center; padding: 6px;">${idx + 1}</td>
                     <td style="text-align: left; font-weight: bold; padding: 6px;">
                         ${item.materialName || item.itemName || ''}
-                        ${item.description ? `<div style="font-size: 9px; color: #475569; font-weight: normal; font-style: italic;">${item.description}</div>` : ''}
+                        ${cleanDescription ? `<div style="font-size: 9px; color: #475569; font-weight: normal; font-style: italic;">${cleanDescription}</div>` : ''}
                     </td>
                     <td style="text-align: center; font-weight: bold; padding: 6px;">${qtyHtml}</td>
                     <td style="text-align: left; padding: 6px;">
-                        ${item.remarks || ''}
+                        ${cleanRemarks}
                         ${targetPriceHtml}
                     </td>
                     <td style="text-align: center; padding: 6px; border-left: 2px solid #0284c7; background: #fafafa;">&nbsp;</td>

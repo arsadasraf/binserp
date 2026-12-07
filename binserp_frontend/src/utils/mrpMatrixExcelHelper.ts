@@ -1312,3 +1312,944 @@ export async function exportMrpPlanPreviewToExcel({
         poCount: allUniquePoNumbers.size,
     };
 }
+
+
+export interface MrpDemandPlansExcelExportOptions {
+    plans: any[];
+    totalActivePlansCount: number;
+    selectedCount: number;
+    fgCatalog?: any[];
+    activeFilters?: {
+        searchTerm?: string;
+        statuses?: string[];
+        planDateLabel?: string;
+        commitDateLabel?: string;
+    };
+    companyInfo?: any;
+}
+
+export async function exportMrpDemandPlansToExcel({
+    plans,
+    totalActivePlansCount,
+    selectedCount,
+    fgCatalog = [],
+    activeFilters = {},
+    companyInfo,
+}: MrpDemandPlansExcelExportOptions): Promise<{
+    planCount: number;
+    poLineCount: number;
+    fgItemCount: number;
+    materialItemCount: number;
+    fileName: string;
+} | null> {
+    if (!Array.isArray(plans) || plans.length === 0) {
+        return null;
+    }
+
+    const XLSX = await import("xlsx");
+    const companyName = resolveCompanyName(companyInfo);
+    const exportedAt = new Date().toLocaleString("en-IN", {
+        day: "2-digit",
+        month: "short",
+        year: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
+    });
+
+    // Build FG catalog lookup for technical description & HSN fallback
+    const fgLookupById = new Map<string, any>();
+    const fgLookupByName = new Map<string, any>();
+    (Array.isArray(fgCatalog) ? fgCatalog : []).forEach((item: any) => {
+        if (item?._id) fgLookupById.set(String(item._id), item);
+        if (item?.name) fgLookupByName.set(String(item.name).trim().toLowerCase(), item);
+    });
+
+    const resolveFgMeta = (fg: any) => {
+        const fgObj = fg?.fgItem && typeof fg.fgItem === "object" ? fg.fgItem : null;
+        const fgId = fgObj?._id ? String(fgObj._id) : fg?.fgItem ? String(fg.fgItem) : "";
+        const itemName = String(fg?.fgItemName || fgObj?.name || "FG Item").trim();
+        const catalogMatch =
+            (fgId ? fgLookupById.get(fgId) : null) ||
+            (itemName ? fgLookupByName.get(itemName.toLowerCase()) : null);
+        const description = String(
+            fg?.description ||
+            fg?.descriptions ||
+            fgObj?.description ||
+            fgObj?.descriptions ||
+            catalogMatch?.description ||
+            catalogMatch?.descriptions ||
+            ""
+        ).trim();
+        const hsnCode = String(fg?.hsnCode || fgObj?.hsnCode || catalogMatch?.hsnCode || "").trim();
+        const unit = String(fg?.unit || fgObj?.unit || catalogMatch?.unit || "PCS").toUpperCase();
+        return { fgId, itemName, description: description || "-", hsnCode: hsnCode || "-", unit };
+    };
+
+    const scopeLabel =
+        selectedCount > 0
+            ? `Selected ${plans.length} MRP Plan(s)`
+            : plans.length !== totalActivePlansCount
+            ? `Filtered (${plans.length} of ${totalActivePlansCount} Active Plans)`
+            : `All Active Plans (${plans.length})`;
+
+    const filterParts: string[] = [];
+    if (activeFilters.statuses && activeFilters.statuses.length > 0) {
+        filterParts.push(`Status: ${activeFilters.statuses.join(", ")}`);
+    }
+    if (activeFilters.planDateLabel && activeFilters.planDateLabel !== "All") {
+        filterParts.push(`Plan Date: ${activeFilters.planDateLabel}`);
+    }
+    if (activeFilters.commitDateLabel && activeFilters.commitDateLabel !== "All") {
+        filterParts.push(`Committed Date: ${activeFilters.commitDateLabel}`);
+    }
+    if (activeFilters.searchTerm && activeFilters.searchTerm.trim()) {
+        filterParts.push(`Search: "${activeFilters.searchTerm.trim()}"`);
+    }
+    const filterSummaryText = filterParts.length > 0 ? filterParts.join(" | ") : "None (All Active)";
+
+    // Accumulators across all sheets
+    let kpiTotalRevenue = 0;
+    let kpiTotalEstimatedCost = 0;
+    let kpiTotalCommittedPO = 0;
+    let kpiTotalTargetBudget = 0;
+    let kpiOverBudgetCount = 0;
+    let kpiTotalFgPlanned = 0;
+    let kpiTotalFgReceived = 0;
+    let kpiTotalMatLines = 0;
+    let kpiPoRaisedMatLines = 0;
+
+    // Sheet 1 rows accumulator (populated while iterating plans)
+    const planTableRows: any[][] = [];
+
+    // Sheet 2: PO-Wise Complete Details accumulator
+    const poWiseRows: Array<{
+        poNumber: string;
+        customerName: string;
+        poDate: any;
+        deliveryDate: any;
+        monthKey: string;
+        mrpNumber: string;
+        mrpStatus: string;
+        itemName: string;
+        description: string;
+        hsnCode: string;
+        bomNumber: string;
+        unit: string;
+        plannedQty: number;
+        receivedQty: number;
+        balanceQty: number;
+        unitPrice: number;
+        lineValue: number;
+    }> = [];
+
+    // Sheet 3: Item-Wise FG Summary accumulator
+    const fgItemAggMap = new Map<
+        string,
+        {
+            itemName: string;
+            description: string;
+            hsnCode: string;
+            unit: string;
+            mrpNumbers: Set<string>;
+            customers: Set<string>;
+            poNumbers: Set<string>;
+            totalPlannedQty: number;
+            totalReceivedQty: number;
+            totalValue: number;
+            earliestCommitDate: Date | null;
+        }
+    >();
+
+    // Sheet 4: RM & BO Item-Wise accumulator
+    const matItemAggMap = new Map<
+        string,
+        {
+            category: string;
+            itemName: string;
+            description: string;
+            unit: string;
+            mrpNumbers: Set<string>;
+            totalGrossRequired: number;
+            totalNetToOrder: number;
+            totalGrossCost: number;
+            poRaisedLines: number;
+            pendingLines: number;
+            linkedVendorPOs: Set<string>;
+        }
+    >();
+
+    // Sheet 5: MRP x Material Breakdown accumulator
+    const mrpMaterialRows: any[][] = [];
+    let sheet5SumGross = 0;
+    let sheet5SumStock = 0;
+    let sheet5SumNet = 0;
+    let sheet5SumCost = 0;
+
+    plans.forEach((plan: any, pIdx: number) => {
+        const mrpNumber = String(plan?.mrpNumber || "-").trim();
+        const planStatus = String(plan?.status || "Planned").trim();
+
+        // Collect plan customers & customer PO numbers
+        const planCustomers = new Set<string>();
+        const planPoNumbers = new Set<string>();
+        if (plan?.customerName) {
+            String(plan.customerName)
+                .split(",")
+                .map((s) => s.trim())
+                .filter(Boolean)
+                .forEach((c) => planCustomers.add(c));
+        }
+        if (plan?.customerPoNumber) {
+            String(plan.customerPoNumber)
+                .split(",")
+                .map((s) => s.trim())
+                .filter(Boolean)
+                .forEach((po) => planPoNumbers.add(po));
+        }
+        (Array.isArray(plan?.customerPOs) ? plan.customerPOs : []).forEach((cp: any) => {
+            if (cp?.customerName) planCustomers.add(String(cp.customerName).trim());
+            const poNo = cp?.customerPoNumber || cp?.poNumber;
+            if (poNo) planPoNumbers.add(String(poNo).trim());
+        });
+
+        const fgItems = Array.isArray(plan?.fgItems) ? plan.fgItems : [];
+        let planFgPlanned = 0;
+        let planFgReceived = 0;
+
+        fgItems.forEach((fg: any) => {
+            const meta = resolveFgMeta(fg);
+            const plannedQty = Number(fg?.quantity || 0);
+            const receivedQty = Number(fg?.receivedQuantity || 0);
+            const balanceQty = Math.max(0, plannedQty - receivedQty);
+            const unitPrice = Number(fg?.sellingPrice || fg?.rate || 0);
+            const lineValue = Number(fg?.totalPrice || plannedQty * unitPrice);
+            const bomNumber = String(fg?.bomNumber || "-").trim() || "-";
+
+            planFgPlanned += plannedQty;
+            planFgReceived += receivedQty;
+
+            // Update Item-Wise FG Aggregation (Sheet 3)
+            const aggKey = meta.fgId ? `id:${meta.fgId}` : `name:${meta.itemName.toLowerCase()}`;
+            if (!fgItemAggMap.has(aggKey)) {
+                fgItemAggMap.set(aggKey, {
+                    itemName: meta.itemName,
+                    description: meta.description,
+                    hsnCode: meta.hsnCode,
+                    unit: meta.unit,
+                    mrpNumbers: new Set<string>(),
+                    customers: new Set<string>(),
+                    poNumbers: new Set<string>(),
+                    totalPlannedQty: 0,
+                    totalReceivedQty: 0,
+                    totalValue: 0,
+                    earliestCommitDate: null,
+                });
+            }
+            const agg = fgItemAggMap.get(aggKey)!;
+            if (agg.description === "-" && meta.description !== "-") agg.description = meta.description;
+            if (agg.hsnCode === "-" && meta.hsnCode !== "-") agg.hsnCode = meta.hsnCode;
+            agg.mrpNumbers.add(mrpNumber);
+            agg.totalPlannedQty += plannedQty;
+            agg.totalReceivedQty += receivedQty;
+            agg.totalValue += lineValue;
+
+            const rawCommit = plan?.targetDate || plan?.committedDate || plan?.deliveryDate;
+            if (rawCommit) {
+                const cd = new Date(rawCommit);
+                if (!isNaN(cd.getTime())) {
+                    if (!agg.earliestCommitDate || cd < agg.earliestCommitDate) {
+                        agg.earliestCommitDate = cd;
+                    }
+                }
+            }
+
+            // Expand PO-Wise Complete Details (Sheet 2)
+            const breakdown = Array.isArray(fg?.sourceBreakdown) ? fg.sourceBreakdown : [];
+            if (breakdown.length > 0) {
+                const totalBreakQty = breakdown.reduce((s: number, b: any) => s + (Number(b?.quantity) || 0), 0);
+                breakdown.forEach((b: any) => {
+                    const bPo = String(b?.poNumber || b?.customerPoNumber || plan?.customerPoNumber || "Internal / Direct").trim();
+                    const bCust = String(b?.customerName || plan?.customerName || "Internal Production").trim();
+                    const bQty = Number(b?.quantity || 0);
+                    const bRec =
+                        totalBreakQty > 0
+                            ? round2((receivedQty * bQty) / totalBreakQty)
+                            : 0;
+                    const bBal = Math.max(0, round2(bQty - bRec));
+                    const bMonth = String(b?.monthKey || "").trim();
+
+                    if (bCust) {
+                        planCustomers.add(bCust);
+                        agg.customers.add(bCust);
+                    }
+                    if (bPo && bPo !== "-" && bPo !== "Internal / Direct") {
+                        planPoNumbers.add(bPo);
+                        agg.poNumbers.add(bPo);
+                    }
+
+                    poWiseRows.push({
+                        poNumber: bPo,
+                        customerName: bCust,
+                        poDate: b?.poDate || plan?.poDate,
+                        deliveryDate: b?.deliveryDate || b?.targetDate || plan?.targetDate,
+                        monthKey: bMonth,
+                        mrpNumber,
+                        mrpStatus: planStatus,
+                        itemName: meta.itemName,
+                        description: meta.description,
+                        hsnCode: meta.hsnCode,
+                        bomNumber,
+                        unit: meta.unit,
+                        plannedQty: bQty,
+                        receivedQty: bRec,
+                        balanceQty: bBal,
+                        unitPrice,
+                        lineValue: bQty * unitPrice,
+                    });
+                });
+            } else {
+                const fallbackCust = Array.from(planCustomers).join(", ") || "Internal Production";
+                const fallbackPo = Array.from(planPoNumbers).join(", ") || "Internal / Direct";
+                planCustomers.forEach((c) => agg.customers.add(c));
+                planPoNumbers.forEach((po) => agg.poNumbers.add(po));
+
+                let fallbackMonth = "";
+                const refDate = plan?.targetDate || plan?.poDate || plan?.createdAt;
+                if (refDate) {
+                    const d = new Date(refDate);
+                    if (!isNaN(d.getTime())) {
+                        fallbackMonth = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+                    }
+                }
+
+                poWiseRows.push({
+                    poNumber: fallbackPo,
+                    customerName: fallbackCust,
+                    poDate: plan?.poDate,
+                    deliveryDate: plan?.targetDate || plan?.committedDate,
+                    monthKey: fallbackMonth,
+                    mrpNumber,
+                    mrpStatus: planStatus,
+                    itemName: meta.itemName,
+                    description: meta.description,
+                    hsnCode: meta.hsnCode,
+                    bomNumber,
+                    unit: meta.unit,
+                    plannedQty,
+                    receivedQty,
+                    balanceQty,
+                    unitPrice,
+                    lineValue,
+                });
+            }
+        });
+
+        // RM & BO Requirements (Sheets 4 & 5)
+        const rmList = Array.isArray(plan?.rmRequirements) ? plan.rmRequirements : [];
+        const boList = Array.isArray(plan?.boRequirements) ? plan.boRequirements : [];
+        const planMatLines = [
+            ...rmList.map((m: any) => ({ ...m, _cat: "Raw Material (RM)" })),
+            ...boList.map((m: any) => ({ ...m, _cat: "Bought-Out (BO)" })),
+        ];
+
+        let planPoRaisedCount = 0;
+        const planCustomerLabel = Array.from(planCustomers).join(", ") || "Internal Demand";
+
+        planMatLines.forEach((m: any) => {
+            const matName = String(m?.materialName || m?.name || "Material Item").trim();
+            const matDesc = String(m?.description || m?.descriptions || m?.specification || "").trim() || "-";
+            const matUnit = String(m?.unit || "PCS").toUpperCase();
+            const grossReq = Number(m?.requiredQuantity ?? m?.grossRequired ?? m?.quantity ?? 0);
+            const stockQty = Number(m?.stockQuantity ?? m?.currentStock ?? m?.availableStock ?? 0);
+            const netToOrder = Number(m?.shortage ?? m?.netRequired ?? Math.max(0, grossReq - stockQty));
+            const unitRate = Number(m?.rate ?? m?.unitRate ?? m?.estimatedRate ?? 0);
+            const grossCost = Number(m?.grossCost ?? m?.estimatedCost ?? grossReq * unitRate);
+            const linkedPo = String(m?.poNumber || "").trim();
+            const itemStatus = String(m?.status || (netToOrder > 0 ? "Pending" : "In Stock")).trim();
+            const stLow = itemStatus.toLowerCase();
+            const isPoRaised =
+                stLow.includes("po raised") ||
+                stLow.includes("ordered") ||
+                stLow.includes("received") ||
+                stLow.includes("completed") ||
+                Boolean(linkedPo);
+
+            if (isPoRaised) planPoRaisedCount++;
+
+            // Sheet 5: Granular MRP x Material row
+            sheet5SumGross += grossReq;
+            sheet5SumStock += stockQty;
+            sheet5SumNet += netToOrder;
+            sheet5SumCost += grossCost;
+
+            mrpMaterialRows.push([
+                mrpMaterialRows.length + 1,
+                mrpNumber,
+                planCustomerLabel,
+                planStatus,
+                m._cat,
+                matName,
+                matDesc,
+                matUnit,
+                round2(grossReq),
+                round2(stockQty),
+                round2(netToOrder),
+                round2(unitRate),
+                round2(grossCost),
+                itemStatus,
+                linkedPo || "-",
+            ]);
+
+            // Sheet 4: Consolidated Item-Wise RM/BO aggregation
+            const matKey = `${m._cat}::${matName.toLowerCase()}::${matDesc.toLowerCase()}::${matUnit}`;
+            if (!matItemAggMap.has(matKey)) {
+                matItemAggMap.set(matKey, {
+                    category: m._cat,
+                    itemName: matName,
+                    description: matDesc,
+                    unit: matUnit,
+                    mrpNumbers: new Set<string>(),
+                    totalGrossRequired: 0,
+                    totalNetToOrder: 0,
+                    totalGrossCost: 0,
+                    poRaisedLines: 0,
+                    pendingLines: 0,
+                    linkedVendorPOs: new Set<string>(),
+                });
+            }
+            const mAgg = matItemAggMap.get(matKey)!;
+            mAgg.mrpNumbers.add(mrpNumber);
+            mAgg.totalGrossRequired += grossReq;
+            mAgg.totalNetToOrder += netToOrder;
+            mAgg.totalGrossCost += grossCost;
+            if (isPoRaised) {
+                mAgg.poRaisedLines++;
+            } else {
+                mAgg.pendingLines++;
+            }
+            if (linkedPo) {
+                linkedPo
+                    .split(",")
+                    .map((s) => s.trim())
+                    .filter(Boolean)
+                    .forEach((p) => mAgg.linkedVendorPOs.add(p));
+            }
+        });
+
+        // Plan Financials & KPI totals
+        const revenue = Number(plan?.totalIncome || 0);
+        const estCost = Number(plan?.totalGrossMaterialCost || plan?.totalEstimatedExpense || 0);
+        const committedPO = Number(plan?.committedExpense || 0);
+        const targetBudget = Number(plan?.targetExpense || 0);
+        const budgetUtilPct = targetBudget > 0 ? Math.round((committedPO / targetBudget) * 100) : 0;
+        const planBalance = Math.max(0, planFgPlanned - planFgReceived);
+        const planProgressPct = planFgPlanned > 0 ? Math.min(100, Math.round((planFgReceived / planFgPlanned) * 100)) : 0;
+        const planPoCoveragePct = planMatLines.length > 0 ? Math.round((planPoRaisedCount / planMatLines.length) * 100) : 0;
+
+        kpiTotalRevenue += revenue;
+        kpiTotalEstimatedCost += estCost;
+        kpiTotalCommittedPO += committedPO;
+        kpiTotalTargetBudget += targetBudget;
+        if (plan?.budgetStatus === "Over Budget") kpiOverBudgetCount++;
+        kpiTotalFgPlanned += planFgPlanned;
+        kpiTotalFgReceived += planFgReceived;
+        kpiTotalMatLines += planMatLines.length;
+        kpiPoRaisedMatLines += planPoRaisedCount;
+
+        const createdByName =
+            typeof plan?.createdBy === "object"
+                ? plan.createdBy?.name || plan.createdBy?.email || "-"
+                : plan?.createdByName || "-";
+
+        planTableRows.push([
+            pIdx + 1,
+            mrpNumber,
+            planStatus,
+            planCustomerLabel,
+            Array.from(planPoNumbers).join(", ") || "-",
+            formatDateIN(plan?.createdAt || plan?.planDate),
+            createdByName,
+            formatDateIN(plan?.targetDate || plan?.committedDate),
+            fgItems.length,
+            round2(planFgPlanned),
+            round2(planFgReceived),
+            round2(planBalance),
+            `${planProgressPct}%`,
+            round2(revenue),
+            round2(estCost),
+            round2(committedPO),
+            round2(targetBudget),
+            targetBudget > 0 ? `${budgetUtilPct}%` : "-",
+            plan?.budgetStatus || "Budget Unset",
+            rmList.length,
+            boList.length,
+            `${planPoCoveragePct}%`,
+        ]);
+    });
+
+    const overallFgBalance = Math.max(0, kpiTotalFgPlanned - kpiTotalFgReceived);
+    const overallFgProgressPct = kpiTotalFgPlanned > 0 ? Math.min(100, Math.round((kpiTotalFgReceived / kpiTotalFgPlanned) * 100)) : 0;
+    const overallBudgetUtilPct = kpiTotalTargetBudget > 0 ? Math.round((kpiTotalCommittedPO / kpiTotalTargetBudget) * 100) : 0;
+    const overallPoCoveragePct = kpiTotalMatLines > 0 ? Math.round((kpiPoRaisedMatLines / kpiTotalMatLines) * 100) : 0;
+
+    // =========================================================================
+    // SHEET 1: Plans & Executive Summary
+    // =========================================================================
+    const sheet1Headers = [
+        "S.No",
+        "MRP Number",
+        "Plan Status",
+        "Customer(s)",
+        "Customer PO #(s)",
+        "Plan Date",
+        "Created By",
+        "Committed Date",
+        "FG Items",
+        "FG Planned Qty",
+        "FG Received Qty",
+        "FG Balance Qty",
+        "GRN Progress %",
+        "Projected Revenue (₹)",
+        "Estimated BOM Cost (₹)",
+        "Committed POs (₹)",
+        "Target Budget (₹)",
+        "Budget Util %",
+        "Budget Status",
+        "RM Lines",
+        "BO Lines",
+        "PO Coverage %",
+    ];
+
+    const sheet1Rows: any[][] = [
+        [companyName.toUpperCase()],
+        ["MRP DEMAND PLANS — EXECUTIVE SUMMARY & PLAN REGISTER"],
+        [`Scope: ${scopeLabel} | Exported On: ${exportedAt}`],
+        [`Active Filters: ${filterSummaryText}`],
+        [],
+        [
+            "KPI SUMMARY",
+            "Plans In Scope",
+            "Unique FG Items",
+            "FG Planned Qty",
+            "FG Received Qty",
+            "GRN Progress %",
+            "Projected Revenue (₹)",
+            "Estimated BOM Cost (₹)",
+            "Committed POs (₹)",
+            "Target Budget (₹)",
+            "Budget Util %",
+            "Over Budget Plans",
+            "RM/BO PO Coverage %",
+        ],
+        [
+            "Totals",
+            plans.length,
+            fgItemAggMap.size,
+            round2(kpiTotalFgPlanned),
+            round2(kpiTotalFgReceived),
+            `${overallFgProgressPct}%`,
+            round2(kpiTotalRevenue),
+            round2(kpiTotalEstimatedCost),
+            round2(kpiTotalCommittedPO),
+            round2(kpiTotalTargetBudget),
+            kpiTotalTargetBudget > 0 ? `${overallBudgetUtilPct}%` : "-",
+            kpiOverBudgetCount,
+            `${overallPoCoveragePct}%`,
+        ],
+        [],
+        sheet1Headers,
+        ...planTableRows,
+        [
+            "",
+            "GRAND TOTAL",
+            `${plans.length} Plan(s)`,
+            "",
+            "",
+            "",
+            "",
+            "",
+            `${fgItemAggMap.size} Unique FG`,
+            round2(kpiTotalFgPlanned),
+            round2(kpiTotalFgReceived),
+            round2(overallFgBalance),
+            `${overallFgProgressPct}%`,
+            round2(kpiTotalRevenue),
+            round2(kpiTotalEstimatedCost),
+            round2(kpiTotalCommittedPO),
+            round2(kpiTotalTargetBudget),
+            kpiTotalTargetBudget > 0 ? `${overallBudgetUtilPct}%` : "-",
+            kpiOverBudgetCount > 0 ? `${kpiOverBudgetCount} Over Budget` : "All In Budget",
+            plans.reduce((s: number, p: any) => s + (Array.isArray(p?.rmRequirements) ? p.rmRequirements.length : 0), 0),
+            plans.reduce((s: number, p: any) => s + (Array.isArray(p?.boRequirements) ? p.boRequirements.length : 0), 0),
+            `${overallPoCoveragePct}%`,
+        ],
+    ];
+
+    // =========================================================================
+    // SHEET 2: PO-Wise Complete Details
+    // =========================================================================
+    poWiseRows.sort((a, b) => {
+        const poCmp = String(a.poNumber || "").localeCompare(String(b.poNumber || ""));
+        if (poCmp !== 0) return poCmp;
+        const mrpCmp = String(a.mrpNumber || "").localeCompare(String(b.mrpNumber || ""));
+        if (mrpCmp !== 0) return mrpCmp;
+        return String(a.itemName || "").localeCompare(String(b.itemName || ""));
+    });
+
+    const sheet2Headers = [
+        "S.No",
+        "Customer PO #",
+        "Customer Name",
+        "PO Date",
+        "Committed / Delivery Date",
+        "Demand Month",
+        "MRP Number",
+        "MRP Status",
+        "Item Name",
+        "Technical Description",
+        "HSN Code",
+        "BOM #",
+        "Unit",
+        "Planned Qty",
+        "Received Qty",
+        "Balance Qty",
+        "Fulfillment %",
+        "Unit Rate (₹)",
+        "Line Value (₹)",
+    ];
+
+    let s2Planned = 0;
+    let s2Received = 0;
+    let s2Balance = 0;
+    let s2Value = 0;
+
+    const sheet2Rows: any[][] = [
+        [companyName.toUpperCase()],
+        ["MRP DEMAND PLANS — PO-WISE COMPLETE DETAILS"],
+        [`Scope: ${scopeLabel} | Exported On: ${exportedAt}`],
+        [`Active Filters: ${filterSummaryText}`],
+        [],
+        sheet2Headers,
+    ];
+
+    poWiseRows.forEach((r, idx) => {
+        const pct = r.plannedQty > 0 ? Math.min(100, Math.round((r.receivedQty / r.plannedQty) * 100)) : 0;
+        s2Planned += r.plannedQty;
+        s2Received += r.receivedQty;
+        s2Balance += r.balanceQty;
+        s2Value += r.lineValue;
+
+        sheet2Rows.push([
+            idx + 1,
+            r.poNumber,
+            r.customerName,
+            formatDateIN(r.poDate),
+            formatDateIN(r.deliveryDate),
+            r.monthKey ? formatMonthKeyShort(r.monthKey) : "-",
+            r.mrpNumber,
+            r.mrpStatus,
+            r.itemName,
+            r.description,
+            r.hsnCode,
+            r.bomNumber,
+            r.unit,
+            round2(r.plannedQty),
+            round2(r.receivedQty),
+            round2(r.balanceQty),
+            `${pct}%`,
+            round2(r.unitPrice),
+            round2(r.lineValue),
+        ]);
+    });
+
+    const s2Pct = s2Planned > 0 ? Math.min(100, Math.round((s2Received / s2Planned) * 100)) : 0;
+    sheet2Rows.push([
+        "",
+        "GRAND TOTAL",
+        `${poWiseRows.length} PO Line(s)`,
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        round2(s2Planned),
+        round2(s2Received),
+        round2(s2Balance),
+        `${s2Pct}%`,
+        "",
+        round2(s2Value),
+    ]);
+
+    // =========================================================================
+    // SHEET 3: Item-Wise FG Summary
+    // =========================================================================
+    const sheet3Headers = [
+        "S.No",
+        "Item Name",
+        "Technical Description",
+        "HSN Code",
+        "Unit",
+        "Linked MRP Count",
+        "MRP Numbers",
+        "Customer(s)",
+        "Customer PO #(s)",
+        "Total Planned Qty",
+        "Total Received Qty",
+        "Total Balance Qty",
+        "Fulfillment %",
+        "Earliest Committed Date",
+        "Weighted Avg Rate (₹)",
+        "Total Revenue Value (₹)",
+    ];
+
+    const fgAggList = Array.from(fgItemAggMap.values()).sort((a, b) =>
+        a.itemName.localeCompare(b.itemName)
+    );
+
+    let s3Planned = 0;
+    let s3Received = 0;
+    let s3Balance = 0;
+    let s3Value = 0;
+
+    const sheet3Rows: any[][] = [
+        [companyName.toUpperCase()],
+        ["MRP DEMAND PLANS — ITEM-WISE FINISHED GOODS (FG) SUMMARY"],
+        [`Scope: ${scopeLabel} | Exported On: ${exportedAt}`],
+        [`Active Filters: ${filterSummaryText}`],
+        [],
+        sheet3Headers,
+    ];
+
+    fgAggList.forEach((it, idx) => {
+        const balance = Math.max(0, it.totalPlannedQty - it.totalReceivedQty);
+        const pct = it.totalPlannedQty > 0 ? Math.min(100, Math.round((it.totalReceivedQty / it.totalPlannedQty) * 100)) : 0;
+        const avgRate = it.totalPlannedQty > 0 ? it.totalValue / it.totalPlannedQty : 0;
+        s3Planned += it.totalPlannedQty;
+        s3Received += it.totalReceivedQty;
+        s3Balance += balance;
+        s3Value += it.totalValue;
+
+        sheet3Rows.push([
+            idx + 1,
+            it.itemName,
+            it.description,
+            it.hsnCode,
+            it.unit,
+            it.mrpNumbers.size,
+            Array.from(it.mrpNumbers).join(", "),
+            Array.from(it.customers).join(", ") || "Internal Production",
+            Array.from(it.poNumbers).join(", ") || "-",
+            round2(it.totalPlannedQty),
+            round2(it.totalReceivedQty),
+            round2(balance),
+            `${pct}%`,
+            formatDateIN(it.earliestCommitDate),
+            round2(avgRate),
+            round2(it.totalValue),
+        ]);
+    });
+
+    const s3Pct = s3Planned > 0 ? Math.min(100, Math.round((s3Received / s3Planned) * 100)) : 0;
+    sheet3Rows.push([
+        "",
+        "GRAND TOTAL",
+        `${fgAggList.length} Unique FG Item(s)`,
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        round2(s3Planned),
+        round2(s3Received),
+        round2(s3Balance),
+        `${s3Pct}%`,
+        "",
+        "",
+        round2(s3Value),
+    ]);
+
+    // =========================================================================
+    // SHEET 4: RM & BO Item-Wise
+    // =========================================================================
+    const sheet4Headers = [
+        "S.No",
+        "Category",
+        "Item Name",
+        "Technical Description",
+        "Unit",
+        "Linked MRP Count",
+        "MRP Numbers",
+        "Total Gross Required",
+        "Total Net To Order",
+        "Avg Rate (₹)",
+        "Total Gross Cost (₹)",
+        "PO Raised Lines",
+        "Pending Lines",
+        "Linked Vendor PO #(s)",
+        "Procurement Status",
+    ];
+
+    const matAggList = Array.from(matItemAggMap.values()).sort((a, b) => {
+        const catCmp = a.category.localeCompare(b.category);
+        if (catCmp !== 0) return catCmp;
+        return a.itemName.localeCompare(b.itemName);
+    });
+
+    let s4Gross = 0;
+    let s4Net = 0;
+    let s4Cost = 0;
+    let s4PoLines = 0;
+    let s4PendingLines = 0;
+
+    const sheet4Rows: any[][] = [
+        [companyName.toUpperCase()],
+        ["MRP DEMAND PLANS — RM & BO PROCUREMENT SUMMARY (ITEM-WISE)"],
+        [`Scope: ${scopeLabel} | Exported On: ${exportedAt}`],
+        [`Active Filters: ${filterSummaryText}`],
+        [],
+        sheet4Headers,
+    ];
+
+    matAggList.forEach((m, idx) => {
+        const avgRate = m.totalGrossRequired > 0 ? m.totalGrossCost / m.totalGrossRequired : 0;
+        const procStatus =
+            m.pendingLines === 0 && m.poRaisedLines > 0
+                ? "Fully Ordered / Covered"
+                : m.poRaisedLines > 0
+                ? "Partially Ordered"
+                : "Pending Procurement";
+
+        s4Gross += m.totalGrossRequired;
+        s4Net += m.totalNetToOrder;
+        s4Cost += m.totalGrossCost;
+        s4PoLines += m.poRaisedLines;
+        s4PendingLines += m.pendingLines;
+
+        sheet4Rows.push([
+            idx + 1,
+            m.category,
+            m.itemName,
+            m.description,
+            m.unit,
+            m.mrpNumbers.size,
+            Array.from(m.mrpNumbers).join(", "),
+            round2(m.totalGrossRequired),
+            round2(m.totalNetToOrder),
+            round2(avgRate),
+            round2(m.totalGrossCost),
+            m.poRaisedLines,
+            m.pendingLines,
+            Array.from(m.linkedVendorPOs).join(", ") || "-",
+            procStatus,
+        ]);
+    });
+
+    sheet4Rows.push([
+        "",
+        "GRAND TOTAL",
+        `${matAggList.length} Unique Material(s)`,
+        "",
+        "",
+        "",
+        "",
+        round2(s4Gross),
+        round2(s4Net),
+        "",
+        round2(s4Cost),
+        s4PoLines,
+        s4PendingLines,
+        "",
+        "",
+    ]);
+
+    // =========================================================================
+    // SHEET 5: MRP x Material Breakdown
+    // =========================================================================
+    const sheet5Headers = [
+        "S.No",
+        "MRP Number",
+        "Customer Name",
+        "Plan Status",
+        "Category",
+        "Item Name",
+        "Technical Description",
+        "Unit",
+        "Gross Required",
+        "Stock / Allocated",
+        "Net To Order",
+        "Unit Rate (₹)",
+        "Gross Cost (₹)",
+        "Item Status",
+        "Linked Vendor PO #",
+    ];
+
+    const sheet5Rows: any[][] = [
+        [companyName.toUpperCase()],
+        ["MRP DEMAND PLANS — GRANULAR MRP x MATERIAL (RM & BO) BREAKDOWN"],
+        [`Scope: ${scopeLabel} | Exported On: ${exportedAt}`],
+        [`Active Filters: ${filterSummaryText}`],
+        [],
+        sheet5Headers,
+        ...mrpMaterialRows,
+        [
+            "",
+            "GRAND TOTAL",
+            `${mrpMaterialRows.length} Material Line(s)`,
+            "",
+            "",
+            "",
+            "",
+            "",
+            round2(sheet5SumGross),
+            round2(sheet5SumStock),
+            round2(sheet5SumNet),
+            "",
+            round2(sheet5SumCost),
+            "",
+            "",
+        ],
+    ];
+
+    // Build 5-sheet Workbook
+    const wb = XLSX.utils.book_new();
+
+    const ws1 = XLSX.utils.aoa_to_sheet(sheet1Rows);
+    ws1["!cols"] = autoSizeColumns(sheet1Rows);
+    XLSX.utils.book_append_sheet(wb, ws1, "Plans & Executive Summary");
+
+    const ws2 = XLSX.utils.aoa_to_sheet(sheet2Rows);
+    ws2["!cols"] = autoSizeColumns(sheet2Rows);
+    XLSX.utils.book_append_sheet(wb, ws2, "PO-Wise Complete Details");
+
+    const ws3 = XLSX.utils.aoa_to_sheet(sheet3Rows);
+    ws3["!cols"] = autoSizeColumns(sheet3Rows);
+    XLSX.utils.book_append_sheet(wb, ws3, "Item-Wise FG Summary");
+
+    const ws4 = XLSX.utils.aoa_to_sheet(sheet4Rows);
+    ws4["!cols"] = autoSizeColumns(sheet4Rows);
+    XLSX.utils.book_append_sheet(wb, ws4, "RM & BO Item-Wise");
+
+    const ws5 = XLSX.utils.aoa_to_sheet(sheet5Rows);
+    ws5["!cols"] = autoSizeColumns(sheet5Rows);
+    XLSX.utils.book_append_sheet(wb, ws5, "MRP x Material Breakdown");
+
+    const todayTag = new Date().toISOString().slice(0, 10);
+    const modeTag = selectedCount > 0 ? `Selected_${plans.length}` : `Filtered_${plans.length}`;
+    const fileName = `MRP_Demand_Plans_${modeTag}_${todayTag}.xlsx`;
+
+    XLSX.writeFile(wb, fileName);
+
+    return {
+        planCount: plans.length,
+        poLineCount: poWiseRows.length,
+        fgItemCount: fgAggList.length,
+        materialItemCount: matAggList.length,
+        fileName,
+    };
+}

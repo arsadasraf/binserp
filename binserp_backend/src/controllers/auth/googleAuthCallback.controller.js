@@ -34,7 +34,7 @@ export const googleAuthCallback = async (req, res) => {
         };
 
         const encodedData = Buffer.from(JSON.stringify(adminData)).toString('base64');
-        return res.redirect(`${frontendUrl}/auth/success?type=saasadmin&data=${encodeURIComponent(encodedData)}`);
+        return res.redirect(`${frontendUrl}/auth/success?token=${encodeURIComponent(accessToken)}&refreshToken=${encodeURIComponent(refreshToken)}&type=saasadmin&data=${encodeURIComponent(encodedData)}`);
     }
 
     // 🏢 2. New Company Registration Branch
@@ -85,5 +85,5 @@ export const googleAuthCallback = async (req, res) => {
     };
 
     const encodedData = Buffer.from(JSON.stringify(companyData)).toString('base64');
-    res.redirect(`${frontendUrl}/auth/success?type=company&data=${encodeURIComponent(encodedData)}`);
+    res.redirect(`${frontendUrl}/auth/success?token=${encodeURIComponent(accessToken)}&refreshToken=${encodeURIComponent(refreshToken)}&type=company&data=${encodeURIComponent(encodedData)}`);
 };

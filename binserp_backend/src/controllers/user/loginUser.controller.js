@@ -29,8 +29,12 @@ export const loginUser = async (req, res) => {
       return res.status(400).json({ message: "CompanyID, UserId, and Password are required" });
     }
 
-    // 1. Find Company Strategy
-    const company = await Company.findOne({ companyId });
+    // 1. Find Company Strategy (trimmed + case-insensitive fallback with escaped regex)
+    const trimmedCompanyId = String(companyId).trim();
+    const escapedCompanyId = trimmedCompanyId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const company =
+      (await Company.findOne({ companyId: trimmedCompanyId })) ||
+      (await Company.findOne({ companyId: new RegExp(`^${escapedCompanyId}$`, "i") }));
     if (!company) {
       return res.status(404).json({ message: "Company not found" });
     }
@@ -134,19 +138,32 @@ export const loginUser = async (req, res) => {
 
       setTokenCookies(res, accessToken, refreshToken, deviceInfo.accessMode, req);
 
-      // Track Session History
-      const SessionHistoryModel = getTenantModel(company.dbName, "SessionHistory", sessionHistorySchema);
-      await SessionHistoryModel.create({
-        userId: user.userId,
-        userType: "user",
-        action: "login",
-        ipAddress: deviceInfo.ipAddress,
-        deviceInfo,
-        location: {
-          lat: req.body.latitude ? Number(req.body.latitude) : null,
-          lng: req.body.longitude ? Number(req.body.longitude) : null,
-        },
-      });
+      // Track Session History (non-blocking — never fail login on audit log write error)
+      try {
+        const SessionHistoryModel = getTenantModel(company.dbName, "SessionHistory", sessionHistorySchema);
+        await SessionHistoryModel.create({
+          userId: user.userId,
+          userType: "user",
+          action: "login",
+          ipAddress: deviceInfo.ipAddress,
+          deviceInfo,
+          location: {
+            lat: req.body.latitude ? Number(req.body.latitude) : null,
+            lng: req.body.longitude ? Number(req.body.longitude) : null,
+          },
+        });
+      } catch (histErr) {
+        console.warn("[loginUser] SessionHistory write failed (non-blocking):", histErr?.message || histErr);
+      }
+
+      let signedUserPhoto = user.photo || null;
+      if (user.photo) {
+        try {
+          signedUserPhoto = (await signPhotos([user.photo]))[0] || user.photo;
+        } catch (photoErr) {
+          console.warn("[loginUser] Photo signing failed (non-blocking):", photoErr?.message || photoErr);
+        }
+      }
 
       return res.status(200).json({
         message: "Login successful",
@@ -159,7 +176,7 @@ export const loginUser = async (req, res) => {
           roleLevel: user.roleLevel,
           roles: user.roles && user.roles.length > 0 ? user.roles : user.role ? [user.role] : [],
           role: user.role || null,
-          photo: (await signPhotos([user.photo]))[0],
+          photo: signedUserPhoto,
           deviceInfo,
           company: {
             id: company._id,
@@ -240,19 +257,32 @@ export const loginUser = async (req, res) => {
 
       setTokenCookies(res, accessToken, refreshToken, deviceInfo.accessMode, req);
 
-      // Track Session History
-      const SessionHistoryModel = getTenantModel(company.dbName, "SessionHistory", sessionHistorySchema);
-      await SessionHistoryModel.create({
-        userId: employee.employeeId,
-        userType: "employee",
-        action: "login",
-        ipAddress: deviceInfo.ipAddress,
-        deviceInfo,
-        location: {
-          lat: req.body.latitude ? Number(req.body.latitude) : null,
-          lng: req.body.longitude ? Number(req.body.longitude) : null,
-        },
-      });
+      // Track Session History (non-blocking — never fail login on audit log write error)
+      try {
+        const SessionHistoryModel = getTenantModel(company.dbName, "SessionHistory", sessionHistorySchema);
+        await SessionHistoryModel.create({
+          userId: employee.employeeId,
+          userType: "employee",
+          action: "login",
+          ipAddress: deviceInfo.ipAddress,
+          deviceInfo,
+          location: {
+            lat: req.body.latitude ? Number(req.body.latitude) : null,
+            lng: req.body.longitude ? Number(req.body.longitude) : null,
+          },
+        });
+      } catch (histErr) {
+        console.warn("[loginUser] Employee SessionHistory write failed (non-blocking):", histErr?.message || histErr);
+      }
+
+      let signedEmpPhoto = employee.photo || null;
+      if (employee.photo) {
+        try {
+          signedEmpPhoto = (await signPhotos([employee.photo]))[0] || employee.photo;
+        } catch (photoErr) {
+          console.warn("[loginUser] Employee photo signing failed (non-blocking):", photoErr?.message || photoErr);
+        }
+      }
 
       return res.status(200).json({
         message: "Employee Login successful",
@@ -265,7 +295,7 @@ export const loginUser = async (req, res) => {
           designation: employee.designation,
           roleLevel: roleLevel,
           roles: employee.roles || [],
-          photo: (await signPhotos([employee.photo]))[0],
+          photo: signedEmpPhoto,
           type: "employee",
           deviceInfo,
           company: {

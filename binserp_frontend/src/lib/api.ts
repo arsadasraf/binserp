@@ -1,5 +1,5 @@
 import { API_BASE_URL, getApiBaseUrl } from "@/src/utils/config";
-import { clearSession } from "@/src/lib/session";
+import { COOKIE_AUTH_FLAG, updateRefreshedTokens } from "@/src/lib/session";
 
 interface FetchOptions extends RequestInit {
   token?: string | null;
@@ -7,7 +7,6 @@ interface FetchOptions extends RequestInit {
 }
 
 let isRefreshing = false;
-let isRedirectingToLogin = false;
 let failedQueue: Array<{ resolve: (token: string | null) => void; reject: (error: any) => void }> = [];
 
 const processQueue = (error: any, token: string | null = null) => {
@@ -25,7 +24,7 @@ export const apiRequest = async (
   endpoint: string,
   options: FetchOptions = {}
 ): Promise<Response> => {
-  const { token: _ignoredToken, _retry, ...fetchOptions } = options;
+  const { token, _retry, ...fetchOptions } = options;
 
   const headers: Record<string, string> = {
     ...(fetchOptions.headers as Record<string, string>),
@@ -36,18 +35,30 @@ export const apiRequest = async (
     headers["Content-Type"] = "application/json";
   }
 
-  // Authentication is strictly via server-set HttpOnly cookies sent automatically by credentials: "include"
+  // Resolve real JWT token from parameter or localStorage fallback (exact v106 behavior)
+  const rawToken =
+    token !== undefined && token !== COOKIE_AUTH_FLAG
+      ? token
+      : typeof window !== "undefined"
+      ? localStorage.getItem("token")
+      : null;
+  const activeToken = rawToken && rawToken !== COOKIE_AUTH_FLAG ? rawToken : null;
+
+  if (activeToken) {
+    headers.Authorization = `Bearer ${activeToken}`;
+  }
+
   const baseUrl = typeof window !== "undefined" ? getApiBaseUrl() : API_BASE_URL;
   const url = endpoint.startsWith("http") ? endpoint : `${baseUrl}${endpoint}`;
 
   try {
     const response = await fetch(url, {
-      credentials: "include", // Send HttpOnly cookies automatically
+      credentials: "include",
       ...fetchOptions,
       headers,
     });
 
-    // Handle 401 Token Expiration with automated silent HttpOnly-cookie refresh
+    // Handle 401 Token Expiration with automated silent refresh
     if (
       response.status === 401 &&
       !_retry &&
@@ -57,9 +68,10 @@ export const apiRequest = async (
       if (isRefreshing) {
         return new Promise<string | null>((resolve, reject) => {
           failedQueue.push({ resolve, reject });
-        }).then(() => {
+        }).then((newToken) => {
           return apiRequest(endpoint, {
             ...options,
+            token: newToken || activeToken,
             _retry: true,
           });
         });
@@ -68,30 +80,34 @@ export const apiRequest = async (
       isRefreshing = true;
       try {
         const refreshUrl = `${baseUrl}/api/auth/refresh`;
+        const storedRefreshToken = typeof window !== "undefined" ? localStorage.getItem("refreshToken") : null;
         const refreshRes = await fetch(refreshUrl, {
           method: "POST",
           credentials: "include",
           headers: {
             "Content-Type": "application/json",
+            ...(storedRefreshToken ? { "x-refresh-token": storedRefreshToken } : {}),
           },
+          body: JSON.stringify({ refreshToken: storedRefreshToken }),
         });
 
         if (refreshRes.ok) {
+          const data = await refreshRes.json();
+          const newToken = data.token;
+          if (newToken && typeof window !== "undefined") {
+            updateRefreshedTokens(newToken, data.refreshToken, data.accessMode);
+          }
           isRefreshing = false;
-          processQueue(null, "refreshed");
+          processQueue(null, newToken);
 
           return apiRequest(endpoint, {
             ...options,
+            token: newToken || activeToken,
             _retry: true,
           });
         } else {
           isRefreshing = false;
-          processQueue(new Error("Session expired"), null);
-          if (typeof window !== "undefined" && !isRedirectingToLogin && !window.location.pathname.startsWith("/login")) {
-            isRedirectingToLogin = true;
-            await clearSession();
-            window.location.href = "/login";
-          }
+          processQueue(new Error("Refresh failed"), null);
           return response;
         }
       } catch (refreshErr) {
@@ -189,5 +205,3 @@ export const apiDelete = async (endpoint: string, token?: string | null) => {
 
   return handleApiResponse(response);
 };
-
-

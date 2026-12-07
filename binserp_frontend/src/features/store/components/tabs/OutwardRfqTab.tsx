@@ -179,25 +179,92 @@ export default function OutwardRfqTab({ token, onError, onSuccess }: OutwardRfqT
             .map((v: any) => typeof v === 'string' ? v : (v._id || v.id))
             .filter(Boolean);
 
+        const resolveItemForEdit = (it: any) => {
+            const rawId = String(it.materialId?._id || it.materialId || it.material?._id || '').trim();
+            const rawName = String(it.materialName || it.material?.name || '').trim();
+            const normName = rawName.toLowerCase();
+
+            const findInList = (list: any[]) => {
+                if (!Array.isArray(list)) return null;
+                if (rawId) {
+                    const byId = list.find((m: any) => String(m._id || m.id || '') === rawId);
+                    if (byId) return byId;
+                }
+                if (normName) {
+                    const byName = list.find((m: any) => String(m.name || m.materialName || m.itemName || '').trim().toLowerCase() === normName);
+                    if (byName) return byName;
+                }
+                return null;
+            };
+
+            // Determine authoritative itemType & matched master record
+            const rmMatch = findInList(rawMaterials);
+            const boMatch = findInList(boughtOuts);
+            const conMatch = findInList(consumables);
+
+            const storedTypeRaw = String(it.itemType || it.material?.itemCategory || '').toLowerCase().trim();
+            let resolvedType: 'rm' | 'bo' | 'consumable' = 'rm';
+            let matchedMaster: any = null;
+
+            if (storedTypeRaw === 'bo' || storedTypeRaw.includes('bought')) {
+                resolvedType = 'bo';
+                matchedMaster = boMatch || rmMatch || conMatch;
+            } else if (storedTypeRaw === 'consumable') {
+                resolvedType = 'consumable';
+                matchedMaster = conMatch || rmMatch || boMatch;
+            } else if (rmMatch && String(rmMatch._id || rmMatch.id) === rawId) {
+                resolvedType = 'rm';
+                matchedMaster = rmMatch;
+            } else if (boMatch && String(boMatch._id || boMatch.id) === rawId) {
+                resolvedType = 'bo';
+                matchedMaster = boMatch;
+            } else if (conMatch && String(conMatch._id || conMatch.id) === rawId) {
+                resolvedType = 'consumable';
+                matchedMaster = conMatch;
+            } else if (boMatch && !rmMatch) {
+                resolvedType = 'bo';
+                matchedMaster = boMatch;
+            } else if (conMatch && !rmMatch) {
+                resolvedType = 'consumable';
+                matchedMaster = conMatch;
+            } else {
+                resolvedType = 'rm';
+                matchedMaster = rmMatch || boMatch || conMatch;
+            }
+
+            const canonicalId = matchedMaster ? String(matchedMaster._id || matchedMaster.id) : rawId;
+            const resolvedName = rawName || matchedMaster?.name || matchedMaster?.materialName || '';
+            const resolvedDesc = String(it.description || it.descriptions || matchedMaster?.descriptions || matchedMaster?.description || '').trim();
+            const resolvedUnit = it.unit || it.uom || matchedMaster?.unit || matchedMaster?.uom || 'PCS';
+            const hasSec = Boolean(it.hasSecondaryUnit || (matchedMaster?.hasSecondaryUnit && matchedMaster?.secondaryUnit));
+            const secUnit = it.secondaryUnit || matchedMaster?.secondaryUnit || '';
+            const convFactor = Number(it.conversionFactor || matchedMaster?.conversionFactor) || 1;
+            const qty = Number(it.quantity) || 1;
+            const secQty = Number(it.secondaryQuantity) || (hasSec && convFactor > 0 ? syncQuantities('quantity', qty, convFactor).secondaryQuantity : 0);
+
+            return {
+                itemType: resolvedType,
+                materialId: canonicalId,
+                materialName: resolvedName,
+                description: resolvedDesc,
+                quantity: qty,
+                unit: resolvedUnit,
+                hasSecondaryUnit: hasSec && Boolean(secUnit),
+                secondaryUnit: secUnit,
+                conversionFactor: convFactor,
+                secondaryQuantity: secQty,
+                rateUnit: (it.rateUnit === 'secondary' && hasSec && secUnit ? 'secondary' : 'primary') as 'primary' | 'secondary',
+                targetPrice: it.targetPrice || ''
+            };
+        };
+
         setNewRfq({
             rfqNumber: rfq.rfqNumber || '',
             dueDate: rfq.dueDate ? new Date(rfq.dueDate).toISOString().slice(0, 10) : '',
             vendorIds: extractedVendorIds,
             remarks: rfq.remarks || '',
-            items: Array.isArray(rfq.items) && rfq.items.length > 0 
-                ? rfq.items.map((it: any) => ({
-                    materialId: it.materialId?._id || it.materialId || '',
-                    materialName: it.materialName || '',
-                    description: it.description || '',
-                    quantity: it.quantity || 1,
-                    unit: it.unit || 'PCS',
-                    hasSecondaryUnit: Boolean(it.hasSecondaryUnit),
-                    secondaryUnit: it.secondaryUnit || '',
-                    conversionFactor: Number(it.conversionFactor) || 1,
-                    secondaryQuantity: it.secondaryQuantity || 0,
-                    rateUnit: it.rateUnit || 'primary',
-                    targetPrice: it.targetPrice || ''
-                }))
+            items: Array.isArray(rfq.items) && rfq.items.length > 0
+                ? rfq.items.map(resolveItemForEdit)
                 : [{ itemType: 'rm', materialId: '', materialName: '', description: '', quantity: 1, unit: 'PCS', hasSecondaryUnit: false, secondaryUnit: '', conversionFactor: 1, secondaryQuantity: 0, rateUnit: 'primary', targetPrice: '' }]
         });
         setIsCreateModalOpen(true);
@@ -335,11 +402,22 @@ export default function OutwardRfqTab({ token, onError, onSuccess }: OutwardRfqT
 
         setSubmitting(true);
         try {
+            const cleanedPayload = {
+                ...newRfq,
+                items: newRfq.items.map((it: any) => ({
+                    ...it,
+                    itemType: it.itemType || 'rm',
+                    materialId: it.materialId && !String(it.materialId).startsWith('__custom_') ? it.materialId : undefined,
+                    quantity: Number(it.quantity) || 0,
+                    secondaryQuantity: it.hasSecondaryUnit ? (Number(it.secondaryQuantity) || 0) : undefined,
+                    targetPrice: it.targetPrice !== '' && it.targetPrice !== undefined ? Number(it.targetPrice) : undefined,
+                })),
+            };
             if (editingRfq && editingRfq._id) {
-                await apiPut(`/api/purchase/rfq/${editingRfq._id}`, newRfq, token);
+                await apiPut(`/api/purchase/rfq/${editingRfq._id}`, cleanedPayload, token);
                 onSuccess(`Outward RFQ #${newRfq.rfqNumber} updated successfully`);
             } else {
-                await apiPost('/api/purchase/rfq', newRfq, token);
+                await apiPost('/api/purchase/rfq', cleanedPayload, token);
                 onSuccess("Outward RFQ created & dispatched successfully");
             }
             setIsCreateModalOpen(false);
@@ -737,6 +815,16 @@ export default function OutwardRfqTab({ token, onError, onSuccess }: OutwardRfqT
                                             };
                                         }).filter(o => o.value);
 
+                                        // Never display a raw MongoDB _id when an existing/MRP item isn't in the active master list
+                                        const effectiveSelectValue = item.materialId || (item.materialName ? `__custom_${idx}` : '');
+                                        if (effectiveSelectValue && !itemOptions.some(o => o.value === effectiveSelectValue) && item.materialName) {
+                                            itemOptions.unshift({
+                                                value: effectiveSelectValue,
+                                                label: formatItemSelectLabel({ name: item.materialName, description: item.description }),
+                                                description: item.description || ''
+                                            });
+                                        }
+
                                         return (
                                             <div key={idx} className="p-3.5 bg-slate-50 dark:bg-slate-800/50 rounded-2xl border border-slate-200 dark:border-slate-700 space-y-2.5">
                                                 
@@ -799,32 +887,48 @@ export default function OutwardRfqTab({ token, onError, onSuccess }: OutwardRfqT
                                                          </label>
                                                          <SearchableSelect
                                                              options={itemOptions}
-                                                             value={item.materialId}
+                                                             value={effectiveSelectValue}
                                                              onChange={(val: any) => handleItemChange(idx, 'materialId', val)}
                                                              placeholder={`Select ${currentType.toUpperCase()}...`}
                                                          />
                                                      </div>
 
                                                      <div className="col-span-6 sm:col-span-4">
-                                                         <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1">
-                                                             Required Qty & Unit
-                                                         </label>
-                                                         <div className="space-y-1">
-                                                             <div className="flex items-center gap-1">
-                                                                 <input
-                                                                     type="number"
-                                                                     min="0.001"
-                                                                     step="any"
-                                                                     value={item.quantity}
-                                                                     onChange={(e) => handleItemChange(idx, 'quantity', e.target.value)}
-                                                                     placeholder="Qty"
-                                                                     className="w-full px-2.5 py-1.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-xs font-bold text-slate-900 dark:text-white"
-                                                                 />
-                                                                 <div className="px-2 py-1.5 bg-slate-100 dark:bg-slate-800 rounded-xl text-xs font-bold text-slate-600 dark:text-slate-300 text-center shrink-0 min-w-[50px]">
-                                                                     {item.unit || 'PCS'}
+                                                         <div className="flex items-center justify-between gap-1 mb-1">
+                                                             <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider">
+                                                                 Required Qty &amp; UOM
+                                                             </label>
+                                                             {item.hasSecondaryUnit && item.secondaryUnit && (
+                                                                 <div className="flex items-center gap-0.5 p-0.5 bg-slate-200/80 dark:bg-slate-700 rounded-md">
+                                                                     <button
+                                                                         type="button"
+                                                                         onClick={() => handleItemChange(idx, 'rateUnit', 'primary')}
+                                                                         className={`px-1.5 py-0.2 rounded text-[9.5px] font-extrabold uppercase cursor-pointer transition-colors ${
+                                                                             item.rateUnit !== 'secondary'
+                                                                                 ? 'bg-indigo-600 text-white shadow-2xs'
+                                                                                 : 'text-slate-600 dark:text-slate-300'
+                                                                         }`}
+                                                                         title="Select Primary UOM for RFQ & PDF"
+                                                                     >
+                                                                         {item.unit || 'PCS'}
+                                                                     </button>
+                                                                     <button
+                                                                         type="button"
+                                                                         onClick={() => handleItemChange(idx, 'rateUnit', 'secondary')}
+                                                                         className={`px-1.5 py-0.2 rounded text-[9.5px] font-extrabold uppercase cursor-pointer transition-colors ${
+                                                                             item.rateUnit === 'secondary'
+                                                                                 ? 'bg-cyan-600 text-white shadow-2xs'
+                                                                                 : 'text-slate-600 dark:text-slate-300'
+                                                                         }`}
+                                                                         title="Select Secondary UOM for RFQ & PDF"
+                                                                     >
+                                                                         {item.secondaryUnit}
+                                                                     </button>
                                                                  </div>
-                                                             </div>
-                                                             {item.hasSecondaryUnit && (
+                                                             )}
+                                                         </div>
+                                                         <div className="space-y-1">
+                                                             {item.hasSecondaryUnit && item.secondaryUnit && item.rateUnit === 'secondary' ? (
                                                                  <div className="flex items-center gap-1">
                                                                      <input
                                                                          type="number"
@@ -832,11 +936,26 @@ export default function OutwardRfqTab({ token, onError, onSuccess }: OutwardRfqT
                                                                          step="any"
                                                                          value={item.secondaryQuantity || ''}
                                                                          onChange={(e) => handleItemChange(idx, 'secondaryQuantity', e.target.value)}
-                                                                         placeholder="Sec Qty"
-                                                                         className="w-full px-2.5 py-1 bg-cyan-50/50 dark:bg-cyan-950/30 border border-cyan-300 dark:border-cyan-800 rounded-xl text-[11px] font-semibold text-cyan-700 dark:text-cyan-300"
+                                                                         placeholder="Qty"
+                                                                         className="w-full px-2.5 py-1.5 bg-cyan-50/50 dark:bg-cyan-950/30 border border-cyan-300 dark:border-cyan-800 rounded-xl text-xs font-bold text-cyan-800 dark:text-cyan-200"
                                                                      />
-                                                                     <div className="px-2 py-1 bg-cyan-100/60 dark:bg-cyan-900/60 rounded-xl text-[10px] font-bold text-cyan-700 dark:text-cyan-300 text-center shrink-0 min-w-[50px]">
+                                                                     <div className="px-2 py-1.5 bg-cyan-100/80 dark:bg-cyan-900/60 rounded-xl text-xs font-bold text-cyan-700 dark:text-cyan-300 text-center shrink-0 min-w-[50px]">
                                                                          {item.secondaryUnit}
+                                                                     </div>
+                                                                 </div>
+                                                             ) : (
+                                                                 <div className="flex items-center gap-1">
+                                                                     <input
+                                                                         type="number"
+                                                                         min="0.001"
+                                                                         step="any"
+                                                                         value={item.quantity}
+                                                                         onChange={(e) => handleItemChange(idx, 'quantity', e.target.value)}
+                                                                         placeholder="Qty"
+                                                                         className="w-full px-2.5 py-1.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-xs font-bold text-slate-900 dark:text-white"
+                                                                     />
+                                                                     <div className="px-2 py-1.5 bg-slate-100 dark:bg-slate-800 rounded-xl text-xs font-bold text-slate-600 dark:text-slate-300 text-center shrink-0 min-w-[50px]">
+                                                                         {item.unit || 'PCS'}
                                                                      </div>
                                                                  </div>
                                                              )}

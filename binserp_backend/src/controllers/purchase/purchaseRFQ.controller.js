@@ -57,9 +57,18 @@ export const createPurchaseRFQ = asyncHandler(async (req, res) => {
 
     const rawMatId = typeof it.materialId === 'object' && it.materialId !== null ? it.materialId._id : it.materialId;
     const cleanMaterialId = rawMatId && mongoose.Types.ObjectId.isValid(String(rawMatId)) ? rawMatId : undefined;
+    const rawType = String(it.itemType || '').toLowerCase().trim();
+    const cleanItemType = ['rm', 'bo', 'consumable', 'fg', 'other'].includes(rawType)
+      ? rawType
+      : rawType.includes('bo') || rawType.includes('bought')
+      ? 'bo'
+      : rawType.includes('consumable')
+      ? 'consumable'
+      : 'rm';
 
     return {
       ...it,
+      itemType: cleanItemType,
       materialId: cleanMaterialId,
       quantity: qty,
       unit: it.unit || 'PCS',
@@ -230,6 +239,17 @@ export const updatePurchaseRFQ = asyncHandler(async (req, res) => {
   }
 
   const updatePayload = { ...req.body, updatedBy: userId };
+  delete updatePayload._id;
+  delete updatePayload.company;
+  delete updatePayload.createdAt;
+  delete updatePayload.updatedAt;
+  delete updatePayload.__v;
+
+  if (Array.isArray(updatePayload.vendorIds)) {
+    updatePayload.vendorIds = updatePayload.vendorIds
+      .map((v) => (typeof v === 'object' && v !== null ? v._id || v.id : v))
+      .filter((v) => v && mongoose.Types.ObjectId.isValid(String(v)));
+  }
 
   if (Array.isArray(updatePayload.items)) {
     updatePayload.items = updatePayload.items.map((it) => {
@@ -262,9 +282,18 @@ export const updatePurchaseRFQ = asyncHandler(async (req, res) => {
 
       const rawMatId = typeof it.materialId === 'object' && it.materialId !== null ? it.materialId._id : it.materialId;
       const cleanMaterialId = rawMatId && mongoose.Types.ObjectId.isValid(String(rawMatId)) ? rawMatId : undefined;
+      const rawType = String(it.itemType || '').toLowerCase().trim();
+      const cleanItemType = ['rm', 'bo', 'consumable', 'fg', 'other'].includes(rawType)
+        ? rawType
+        : rawType.includes('bo') || rawType.includes('bought')
+        ? 'bo'
+        : rawType.includes('consumable')
+        ? 'consumable'
+        : 'rm';
 
       return {
         ...it,
+        itemType: cleanItemType,
         materialId: cleanMaterialId,
         quantity: qty,
         unit: it.unit || 'PCS',

@@ -21,9 +21,13 @@ app.use(
             // Allow requests with no origin (like mobile apps or curl requests)
             if (!origin) return callback(null, true);
 
-            // Allow configured frontend URL, any binserp.com subdomain, or any local network IP for development
+            // Allow configured frontend URL, any binserp.com subdomain, Capacitor/Ionic mobile app, or local network IP
             if (origin === frontendUrl ||
                 (origin && /^https?:\/\/([a-zA-Z0-9-]+\.)?binserp\.com(:\d+)?$/.test(origin)) ||
+                origin === "capacitor://localhost" ||
+                origin === "ionic://localhost" ||
+                origin === "https://localhost" ||
+                origin === "http://localhost" ||
                 origin.startsWith("http://localhost:") ||
                 origin.startsWith("http://127.0.0.1:") ||
                 origin.startsWith("http://192.168.") ||
@@ -85,13 +89,18 @@ app.use((req, res, next) => {
 const apiLimiter = rateLimit({
     windowMs: 15 * 60 * 1000, // 15 minutes
     max: 2000, // Limit each IP to 2000 requests per window
-    message: "Too many requests from this IP, please try again later."
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { success: false, message: "Too many requests from this IP, please try again later." }
 });
 
 const authLimiter = rateLimit({
     windowMs: 15 * 60 * 1000, // 15 minutes
-    max: 20, // Limit each IP to 20 auth requests per window
-    message: "Too many login attempts from this IP, please try again later."
+    max: 50, // Limit each IP to 50 failed auth attempts per window (safe for shared office/factory NAT)
+    skipSuccessfulRequests: true,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { success: false, message: "Too many login attempts from this IP, please try again later." }
 });
 
 app.use("/api/", apiLimiter);

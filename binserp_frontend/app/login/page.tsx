@@ -4,12 +4,11 @@ import { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import Image from "next/image"
 import Link from "next/link";
-import { useLoginMutation } from "@/src/store/services/authService";
 import { persistSession, clearSession, detectClientDeviceInfo } from "@/src/lib/session";
 import ErrorAlert from "@/src/components/ErrorAlert";
 import SuccessAlert from "@/src/components/SuccessAlert";
 import LoadingSpinner from "@/src/components/LoadingSpinner";
-import { API_BASE_URL } from "@/src/utils/config";
+import { API_BASE_URL, getApiBaseUrl } from "@/src/utils/config";
 
 export default function LoginPage() {
   const router = useRouter();
@@ -20,6 +19,7 @@ export default function LoginPage() {
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
+  const [isRedirecting, setIsRedirecting] = useState(false);
 
   useEffect(() => {
     if (typeof window !== 'undefined') {
@@ -41,7 +41,7 @@ export default function LoginPage() {
     }
   }, []);
 
-  const [login, { isLoading }] = useLoginMutation();
+  const [isLoading, setIsLoading] = useState(false);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -50,33 +50,63 @@ export default function LoginPage() {
     try {
       let locationData = {};
 
-      // Attempt to get location for user login
+      // Attempt to get location for user login with a hard 2.5s cap so an ignored browser prompt never stalls login
       if (loginType === "user") {
         try {
-          const pos: any = await new Promise((resolve, reject) => {
-            if (!navigator.geolocation) reject(new Error("Geolocation not supported"));
-            navigator.geolocation.getCurrentPosition(resolve, reject, { timeout: 5000 });
-          });
+          const pos: any = await Promise.race([
+            new Promise((resolve, reject) => {
+              if (!navigator.geolocation) {
+                reject(new Error("Geolocation not supported"));
+                return;
+              }
+              navigator.geolocation.getCurrentPosition(resolve, reject, { timeout: 2500, maximumAge: 60000 });
+            }),
+            new Promise((_, reject) => setTimeout(() => reject(new Error("Geolocation timeout")), 2600)),
+          ]);
           locationData = {
             latitude: pos.coords.latitude,
             longitude: pos.coords.longitude
           };
         } catch (locErr: any) {
-          console.warn("Location access denied or failed:", locErr);
-          if (locErr.code === 1) { // PERMISSION_DENIED
-             setError("Location access denied. Please allow location access in your browser if your account has location restrictions.");
-          }
+          console.warn("Location access denied or timed out:", locErr);
           // Continue without location - backend will enforce strictly if configured
         }
       }
 
-      const response = await login({
-        type: loginType,
-        credentials: { companyId, userId, password, ...locationData, clientInfo: detectClientDeviceInfo() },
-      }).unwrap();
+      setIsLoading(true);
+      const credentialsPayload = {
+        companyId,
+        userId,
+        password,
+        ...locationData,
+        clientInfo: detectClientDeviceInfo(),
+      };
+
+      // Direct same-origin API call (matches pre-v106 direct Nginx -> Express flow; zero Next.js proxy hop)
+      const loginUrl = `${getApiBaseUrl()}${loginType === "company" ? "/api/company/login" : "/api/user/login"}`;
+
+      const fetchRes = await fetch(loginUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        credentials: "include",
+        body: JSON.stringify(credentialsPayload),
+      });
+
+      const contentType = fetchRes.headers.get("content-type") || "";
+      const response: any = contentType.includes("application/json")
+        ? await fetchRes.json().catch(() => ({}))
+        : { message: (await fetchRes.text().catch(() => "")) || "Login failed" };
+
+      if (!fetchRes.ok) {
+        const errObj: any = new Error(response?.message || response?.error || "Login failed");
+        errObj.status = fetchRes.status;
+        errObj.data = response;
+        throw errObj;
+      }
 
       if (response && (response.token || response.user || response.company)) {
-        setSuccess(loginType === "company" ? "Company login successful!" : "User login successful!");
+        setIsRedirecting(true);
+        setSuccess(loginType === "company" ? "Company login successful! Redirecting..." : "User login successful! Redirecting...");
         const realUserType = (response.user && response.user.type === 'employee') ? 'employee' : loginType;
 
         persistSession({
@@ -87,15 +117,13 @@ export default function LoginPage() {
           user: loginType === "user" ? response.user : response.company,
         });
 
-        const redirect = () => {
+        const resolveTargetRoute = (): string => {
           if (loginType === "company") {
-            router.push("/dashboard/admin/overview");
-            return;
+            return "/dashboard/admin/overview";
           }
 
           if (response.user && response.user.type === "employee") {
-            router.push("/dashboard/employee?tab=work");
-            return;
+            return "/dashboard/employee?tab=work";
           }
 
           if (loginType === "user" && response.user) {
@@ -113,87 +141,59 @@ export default function LoginPage() {
                 }
               });
 
-              if (isGM) {
-                router.push("/dashboard/hr?tab=home");
-                return;
-              }
-              if (allowedModules.has("MATERIALREQUESTS")) {
-                router.push("/dashboard/material-requests");
-                return;
-              }
-              if (allowedModules.has("HR")) {
-                router.push("/dashboard/hr?tab=home");
-                return;
-              }
-              if (allowedModules.has("STORE")) {
-                router.push("/dashboard/store/inventory/all-stock");
-                return;
-              }
-              if (allowedModules.has("PPC")) {
-                router.push("/dashboard/ppc/overview");
-                return;
-              }
-              if (allowedModules.has("SECURITY")) {
-                router.push("/dashboard/gate-entry?tab=overview");
-                return;
-              }
-              if (allowedModules.has("ACCOUNTS")) {
-                router.push("/dashboard/accounts");
-                return;
-              }
-              if (allowedModules.has("MAINTENANCE")) {
-                router.push("/dashboard/maintenance");
-                return;
-              }
-              if (allowedModules.has("QUALITY")) {
-                router.push("/dashboard/quality");
-                return;
-              }
-              if (allowedModules.has("CRM")) {
-                router.push("/dashboard/crm");
-                return;
-              }
-              if (allowedModules.has("REPORTS")) {
-                router.push("/dashboard/reports");
-                return;
-              }
+              if (isGM) return "/dashboard/hr?tab=home";
+              if (allowedModules.has("MATERIALREQUESTS")) return "/dashboard/material-requests";
+              if (allowedModules.has("HR")) return "/dashboard/hr?tab=home";
+              if (allowedModules.has("STORE")) return "/dashboard/store/inventory/all-stock";
+              if (allowedModules.has("PPC")) return "/dashboard/ppc/overview";
+              if (allowedModules.has("SECURITY")) return "/dashboard/gate-entry?tab=overview";
+              if (allowedModules.has("ACCOUNTS")) return "/dashboard/accounts";
+              if (allowedModules.has("MAINTENANCE")) return "/dashboard/maintenance";
+              if (allowedModules.has("QUALITY")) return "/dashboard/quality";
+              if (allowedModules.has("CRM")) return "/dashboard/crm";
+              if (allowedModules.has("REPORTS")) return "/dashboard/reports";
             }
 
             const department = (response.user.department || "").toUpperCase();
-            if (department.includes("HR")) {
-              router.push("/dashboard/hr?tab=home");
-            } else if (department.includes("STORE") || department.includes("PURCHASE") || department.includes("INVENTORY")) {
-              router.push("/dashboard/store/inventory/all-stock");
-            } else if (department.includes("PPC") || department.includes("PRODUCTION")) {
-              router.push("/dashboard/ppc/overview");
-            } else if (department.includes("ACCOUNTS") || department.includes("FINANCE")) {
-              router.push("/dashboard/accounts");
-            } else if (department.includes("SECURITY") || department.includes("GATE")) {
-              router.push("/dashboard/gate-entry?tab=overview");
-            } else if (department.includes("QUALITY") || department.includes("QC") || department.includes("QA")) {
-              router.push("/dashboard/quality");
-            } else if (department.includes("MAINTENANCE")) {
-              router.push("/dashboard/maintenance");
-            } else if (department.includes("CRM") || department.includes("SALES")) {
-              router.push("/dashboard/crm");
-            } else if (department.includes("ADMIN") || department.includes("GM")) {
-              router.push("/dashboard/hr?tab=home");
-            } else {
-              router.push("/dashboard");
-            }
-          } else {
-            router.push("/dashboard");
+            if (department.includes("HR")) return "/dashboard/hr?tab=home";
+            if (department.includes("STORE") || department.includes("PURCHASE") || department.includes("INVENTORY")) return "/dashboard/store/inventory/all-stock";
+            if (department.includes("PPC") || department.includes("PRODUCTION")) return "/dashboard/ppc/overview";
+            if (department.includes("ACCOUNTS") || department.includes("FINANCE")) return "/dashboard/accounts";
+            if (department.includes("SECURITY") || department.includes("GATE")) return "/dashboard/gate-entry?tab=overview";
+            if (department.includes("QUALITY") || department.includes("QC") || department.includes("QA")) return "/dashboard/quality";
+            if (department.includes("MAINTENANCE")) return "/dashboard/maintenance";
+            if (department.includes("CRM") || department.includes("SALES")) return "/dashboard/crm";
+            if (department.includes("ADMIN") || department.includes("GM")) return "/dashboard/hr?tab=home";
+            return "/dashboard";
           }
+          return "/dashboard";
         };
 
-        setTimeout(redirect, 800);
+        const targetUrl = resolveTargetRoute();
+        // Hard navigation guarantees browser attaches fresh HttpOnly cookies and bypasses stale pre-login Next.js RSC redirect cache
+        setTimeout(() => {
+          if (typeof window !== "undefined") {
+            window.location.replace(targetUrl);
+          } else {
+            router.replace(targetUrl);
+          }
+        }, 200);
+      } else {
+        setIsLoading(false);
+        setError(response?.message || "Unexpected login response. Please try again.");
       }
     } catch (err: any) {
+      setIsLoading(false);
+      setIsRedirecting(false);
       console.warn("Login error:", err?.data?.message || err?.message || err);
       let errorMessage = "Login failed. Please check your credentials.";
       
-      if (err?.data?.message) {
+      if (err?.status === 429 || err?.originalStatus === 429) {
+        errorMessage = err?.data?.message || "Too many login attempts. Please wait a few minutes and try again.";
+      } else if (err?.data?.message) {
         errorMessage = err.data.message;
+      } else if (typeof err?.data === "string" && err.data.trim()) {
+        errorMessage = err.data.trim();
       } else if (err?.data?.error) {
         errorMessage = err.data.error;
       } else if (err?.response?.data?.message) {
@@ -334,13 +334,13 @@ export default function LoginPage() {
 
               <button
                 type="submit"
-                disabled={isLoading}
+                disabled={isLoading || isRedirecting}
                 className="w-full bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-700 hover:to-purple-700 text-white py-3 rounded-lg font-semibold shadow-lg hover:shadow-xl transition-all transform hover:-translate-y-0.5 disabled:opacity-50 disabled:cursor-not-allowed disabled:transform-none flex items-center justify-center dark:shadow-indigo-900/40"
               >
-                {isLoading ? (
+                {isLoading || isRedirecting ? (
                   <>
                     <LoadingSpinner size="sm" />
-                    <span className="ml-2">Logging in...</span>
+                    <span className="ml-2">{isRedirecting ? "Redirecting to Dashboard..." : "Logging in..."}</span>
                   </>
                 ) : (
                   "Login"

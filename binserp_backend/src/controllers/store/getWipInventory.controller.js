@@ -6,6 +6,7 @@ import {
   rmBoItemSchema, 
   rawMaterialSchema, 
   boughtOutSchema, 
+  consumableItemSchema,
   categorySchema, 
   materialIssueSchema, 
   fgGRNSchema, 
@@ -33,6 +34,7 @@ export const getWipInventory = async (req, res) => {
     const MRPPlan = req.getModel("MRPPlan", mrpPlanSchema);
     const RawMaterial = req.getModel("RawMaterial", rawMaterialSchema);
     const BoughtOut = req.getModel("BoughtOut", boughtOutSchema);
+    const ConsumableItem = req.getModel("ConsumableItem", consumableItemSchema);
     const RmBoItem = req.getModel("RmBoItem", rmBoItemSchema);
     const FGItem = req.getModel("FGItem", fgItemSchema);
     const Component = req.getModel("Component", componentSchema);
@@ -48,12 +50,16 @@ export const getWipInventory = async (req, res) => {
     const requestedType = (req.query.type || "rm").toLowerCase(); // 'rm', 'bo', 'fg', 'mrp-buckets', 'ledger'
 
     // 1. Load All Master Items across all categories and live Main Store Inventory (lean + explicit field projections, excluding heavy photos/attachments)
-    const [rawMaterialsList, boughtOutsList, rmBoList, fgItemsList, componentsList, categoriesList, inventoryList] = await Promise.all([
+    const [rawMaterialsList, boughtOutsList, consumablesList, rmBoList, fgItemsList, componentsList, categoriesList, inventoryList] = await Promise.all([
       RawMaterial.find({ company: companyId })
         .select("name code descriptions description specification grade remarks categoryId category unit hasSecondaryUnit secondaryUnit conversionFactor currentStock quantity updatedAt createdAt")
         .populate("categoryId", "name")
         .lean(),
       BoughtOut.find({ company: companyId })
+        .select("name code descriptions description specification grade remarks categoryId category unit hasSecondaryUnit secondaryUnit conversionFactor currentStock quantity updatedAt createdAt")
+        .populate("categoryId", "name")
+        .lean(),
+      ConsumableItem.find({ company: companyId })
         .select("name code descriptions description specification grade remarks categoryId category unit hasSecondaryUnit secondaryUnit conversionFactor currentStock quantity updatedAt createdAt")
         .populate("categoryId", "name")
         .lean(),
@@ -219,8 +225,8 @@ export const getWipInventory = async (req, res) => {
           materialName: name,
           materialDescription: desc,
           categoryName: catName,
-          itemType: type, // 'rm', 'bo', 'fg'
-          categoryType: type === "rm" ? "Raw Material (RM)" : type === "bo" ? "Bought Out (BO)" : "Finished Goods (FG)",
+          itemType: type, // 'rm', 'bo', 'consumable', 'fg'
+          categoryType: type === "rm" ? "Raw Material (RM)" : type === "bo" ? "Bought Out (BO)" : type === "consumable" ? "Consumables" : "Finished Goods (FG)",
           unit: unit,
           hasSecondaryUnit: hasSec,
           secondaryUnit: secUnit,
@@ -265,6 +271,10 @@ export const getWipInventory = async (req, res) => {
     boughtOutsList.forEach(b => registerMasterItem(b, 'bo'));
     rmBoList.filter(m => (m.itemType || '').toLowerCase() === 'bought out' || (m.itemType || '').toLowerCase() === 'bo' || (m.code || '').toUpperCase().startsWith('BO-')).forEach(b => registerMasterItem(b, 'bo'));
 
+    // Register all Master Consumable items
+    consumablesList.forEach(c => registerMasterItem(c, 'consumable'));
+    rmBoList.filter(m => (m.itemType || '').toLowerCase().includes('consumable')).forEach(c => registerMasterItem(c, 'consumable'));
+
     // Register all Master FG & In-House Components
     fgItemsList.forEach(f => registerMasterItem(f, 'fg'));
     componentsList.forEach(c => registerMasterItem(c, 'fg'));
@@ -275,6 +285,8 @@ export const getWipInventory = async (req, res) => {
       let type = 'rm';
       if (itemTypeStr.includes('bought') || itemTypeStr === 'bo' || (inv.materialCode || '').toUpperCase().startsWith('BO-')) {
         type = 'bo';
+      } else if (itemTypeStr.includes('consumable')) {
+        type = 'consumable';
       } else if (itemTypeStr.includes('finish') || itemTypeStr === 'fg' || itemTypeStr.includes('component')) {
         type = 'fg';
       }
@@ -1329,6 +1341,8 @@ export const getWipInventory = async (req, res) => {
       allItems = allItems.filter(item => item.itemType === "rm");
     } else if (requestedType === "bo") {
       allItems = allItems.filter(item => item.itemType === "bo");
+    } else if (requestedType === "consumable") {
+      allItems = allItems.filter(item => item.itemType === "consumable");
     } else if (requestedType === "fg") {
       allItems = allItems.filter(item => item.itemType === "fg");
     }

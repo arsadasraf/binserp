@@ -25,7 +25,7 @@ import MoveToProductionModal from '../modals/MoveToProductionModal';
 import { calculateMRPLockStatus } from '@/src/features/mrp/utils/mrpStatusHelper';
 import { useTimeLockPolicy } from '@/src/hooks/useTimeLockPolicy';
 import { isSpaceFreeMatch } from '@/src/utils/spaceFreeSearchHelper';
-import { exportMrpPlanPreviewToExcel } from '@/src/utils/mrpMatrixExcelHelper';
+import { exportMrpPlanPreviewToExcel, exportMrpDemandPlansToExcel } from '@/src/utils/mrpMatrixExcelHelper';
 
 interface MRPTabProps {
   token?: string | null;
@@ -41,6 +41,7 @@ export default function MRPTab({ token: propToken, onError, onSuccess }: MRPTabP
   const [showPlansDashboard, setShowPlansDashboard] = useState<boolean>(false);
   const [showItemsDashboard, setShowItemsDashboard] = useState<boolean>(false);
   const [isExportingSelectedPlanExcel, setIsExportingSelectedPlanExcel] = useState<boolean>(false);
+  const [isExportingPlansExcel, setIsExportingPlansExcel] = useState<boolean>(false);
   const isCurrentDashboardShown = viewMode === 'plans' ? showPlansDashboard : showItemsDashboard;
   const toggleDashboard = () => {
     if (viewMode === 'plans') {
@@ -169,6 +170,12 @@ export default function MRPTab({ token: propToken, onError, onSuccess }: MRPTabP
   const [isCommitDateDropdownOpen, setIsCommitDateDropdownOpen] = useState(false);
   const commitDateDropdownRef = useRef<HTMLDivElement>(null);
 
+  // Multi-MRP Selection State (Synchronized between table checkboxes & toolbar dropdown)
+  const [selectedMrpIds, setSelectedMrpIds] = useState<string[]>([]);
+  const [isMrpSelectDropdownOpen, setIsMrpSelectDropdownOpen] = useState(false);
+  const [mrpSelectSearch, setMrpSelectSearch] = useState('');
+  const mrpSelectDropdownRef = useRef<HTMLDivElement>(null);
+
   // Close dropdowns on click outside
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
@@ -181,10 +188,23 @@ export default function MRPTab({ token: propToken, onError, onSuccess }: MRPTabP
       if (commitDateDropdownRef.current && !commitDateDropdownRef.current.contains(event.target as Node)) {
         setIsCommitDateDropdownOpen(false);
       }
+      if (mrpSelectDropdownRef.current && !mrpSelectDropdownRef.current.contains(event.target as Node)) {
+        setIsMrpSelectDropdownOpen(false);
+      }
     };
     document.addEventListener('mousedown', handleClickOutside);
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
+
+  // Prune stale selected MRP IDs whenever mrpPlans refreshes (e.g. after delete/complete)
+  useEffect(() => {
+    if (selectedMrpIds.length === 0) return;
+    const activeIds = new Set((Array.isArray(mrpPlans) ? mrpPlans : []).map((p: any) => String(p._id)));
+    setSelectedMrpIds(prev => {
+      const next = prev.filter(id => activeIds.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [mrpPlans]);
 
   // Helper function to match date presets and custom ranges
   const matchDatePreset = (
@@ -282,6 +302,7 @@ export default function MRPTab({ token: propToken, onError, onSuccess }: MRPTabP
   // Check if any filter is active
   const isAnyFilterActive = useMemo(() => {
     return (
+      selectedMrpIds.length > 0 ||
       selectedStatuses.length > 0 ||
       planDateFilter !== 'all' ||
       Boolean(planStartDate || planEndDate) ||
@@ -289,10 +310,12 @@ export default function MRPTab({ token: propToken, onError, onSuccess }: MRPTabP
       Boolean(commitStartDate || commitEndDate) ||
       Boolean(searchTerm)
     );
-  }, [selectedStatuses, planDateFilter, planStartDate, planEndDate, commitDateFilter, commitStartDate, commitEndDate, searchTerm]);
+  }, [selectedMrpIds, selectedStatuses, planDateFilter, planStartDate, planEndDate, commitDateFilter, commitStartDate, commitEndDate, searchTerm]);
 
   // Reset all filters in 1 click
   const handleResetAllFilters = () => {
+    setSelectedMrpIds([]);
+    setMrpSelectSearch('');
     setSelectedStatuses([]);
     setPlanDateFilter('all');
     setPlanStartDate('');
@@ -395,6 +418,47 @@ export default function MRPTab({ token: propToken, onError, onSuccess }: MRPTabP
   useEffect(() => {
     fetchData();
   }, [token]);
+
+  const handleExportDemandPlansExcel = async () => {
+    if (isExportingPlansExcel) return;
+    if (!dashboardSourcePlans || dashboardSourcePlans.length === 0) {
+      Swal.fire({
+        icon: 'info',
+        title: 'No Plans to Export',
+        text: 'No MRP Demand Plans match your current selection or filters.',
+        timer: 2200,
+        showConfirmButton: false
+      });
+      return;
+    }
+
+    try {
+      setIsExportingPlansExcel(true);
+      const activeTotal = (Array.isArray(mrpPlans) ? mrpPlans : []).filter((p: any) => p.status !== 'Completed').length;
+      const result = await exportMrpDemandPlansToExcel({
+        plans: dashboardSourcePlans,
+        totalActivePlansCount: activeTotal,
+        selectedCount: selectedMrpIds.length,
+        fgCatalog: inHouseItems,
+        activeFilters: {
+          searchTerm,
+          statuses: selectedStatuses,
+          planDateLabel: formatPresetLabel(planDateFilter, planStartDate, planEndDate),
+          commitDateLabel: formatPresetLabel(commitDateFilter, commitStartDate, commitEndDate),
+        },
+      });
+      if (result && onSuccess) {
+        onSuccess(
+          `Exported 5-sheet Excel (${result.planCount} plan(s), ${result.poLineCount} PO line(s), ${result.fgItemCount} FG item(s), ${result.materialItemCount} RM/BO item(s))`
+        );
+      }
+    } catch (err: any) {
+      console.error('Failed to export MRP Demand Plans Excel:', err);
+      Swal.fire('Export Failed', err?.message || 'Could not generate MRP Demand Plans Excel workbook.', 'error');
+    } finally {
+      setIsExportingPlansExcel(false);
+    }
+  };
 
   // Action: Open Move to Production Modal
   const handleOpenMoveToProduction = (plan: any, fgIndex: number | null = null, e?: React.MouseEvent) => {
@@ -558,10 +622,60 @@ export default function MRPTab({ token: propToken, onError, onSuccess }: MRPTabP
     });
   }, [mrpPlans, searchTerm, selectedStatuses, planDateFilter, planStartDate, planEndDate, commitDateFilter, commitStartDate, commitEndDate]);
 
-  // Compute unique FG items count across filtered MRP plans (dynamically responds to active filters)
+  // Single Source of Truth for Dashboard & Item-Wise Aggregation:
+  // If user selected specific MRPs, use intersection of filteredMrpPlans & selectedMrpIds
+  // so dashboard dynamically responds to BOTH multi-MRP selection AND active filters.
+  const dashboardSourcePlans = useMemo(() => {
+    const base = Array.isArray(filteredMrpPlans) ? filteredMrpPlans : [];
+    if (selectedMrpIds.length === 0) return base;
+    const selectedSet = new Set(selectedMrpIds);
+    return base.filter((plan: any) => selectedSet.has(String(plan._id)));
+  }, [filteredMrpPlans, selectedMrpIds]);
+
+  const toggleMrpSelection = (planId: string, e?: React.MouseEvent) => {
+    if (e) e.stopPropagation();
+    const idStr = String(planId);
+    setSelectedMrpIds(prev => {
+      const exists = prev.includes(idStr);
+      const next = exists ? prev.filter(id => id !== idStr) : [...prev, idStr];
+      if (!exists && viewMode === 'plans') {
+        setShowPlansDashboard(true);
+      }
+      return next;
+    });
+  };
+
+  const visiblePlanIds = useMemo(
+    () => (Array.isArray(filteredMrpPlans) ? filteredMrpPlans : []).map((p: any) => String(p._id)),
+    [filteredMrpPlans]
+  );
+
+  const selectedVisibleCount = useMemo(() => {
+    if (selectedMrpIds.length === 0 || visiblePlanIds.length === 0) return 0;
+    const selectedSet = new Set(selectedMrpIds);
+    return visiblePlanIds.filter(id => selectedSet.has(id)).length;
+  }, [selectedMrpIds, visiblePlanIds]);
+
+  const areAllVisibleSelected = visiblePlanIds.length > 0 && selectedVisibleCount === visiblePlanIds.length;
+  const isSomeVisibleSelected = selectedVisibleCount > 0 && selectedVisibleCount < visiblePlanIds.length;
+
+  const handleToggleAllVisibleMrps = () => {
+    if (visiblePlanIds.length === 0) return;
+    if (areAllVisibleSelected) {
+      const visibleSet = new Set(visiblePlanIds);
+      setSelectedMrpIds(prev => prev.filter(id => !visibleSet.has(id)));
+    } else {
+      setSelectedMrpIds(prev => Array.from(new Set([...prev, ...visiblePlanIds])));
+      if (viewMode === 'plans') {
+        setShowPlansDashboard(true);
+      }
+    }
+  };
+
+  // Compute unique FG items count across active dashboard scope (dynamically responds to selection & filters)
   const uniqueFgItemsCount = useMemo(() => {
     const keys = new Set<string>();
-    (Array.isArray(filteredMrpPlans) ? filteredMrpPlans : []).forEach((plan: any) => {
+    (Array.isArray(dashboardSourcePlans) ? dashboardSourcePlans : []).forEach((plan: any) => {
       (plan.fgItems || []).forEach((it: any) => {
         const fgId = it.fgItem && typeof it.fgItem === 'object' ? it.fgItem._id : it.fgItem;
         const name = (it.fgItemName || it.name || '').trim().toLowerCase();
@@ -570,9 +684,9 @@ export default function MRPTab({ token: propToken, onError, onSuccess }: MRPTabP
       });
     });
     return keys.size;
-  }, [filteredMrpPlans]);
+  }, [dashboardSourcePlans]);
 
-  // Aggregate financial metrics across filtered MRP plans
+  // Aggregate financial & operational metrics dynamically across dashboardSourcePlans
   const financialKPIs = useMemo(() => {
     let totalRevenue = 0;
     let totalEstimatedCost = 0;
@@ -580,24 +694,66 @@ export default function MRPTab({ token: propToken, onError, onSuccess }: MRPTabP
     let totalTargetBudget = 0;
     let overBudgetCount = 0;
 
-    (Array.isArray(filteredMrpPlans) ? filteredMrpPlans : []).forEach((plan: any) => {
+    let totalFgTargetQty = 0;
+    let totalFgReceivedQty = 0;
+    let totalMaterialLines = 0;
+    let poRaisedMaterialLines = 0;
+    const statusBreakdown: Record<string, number> = {
+      Planned: 0,
+      'In Production': 0,
+      'Partially Received': 0,
+      'Partially Completed': 0,
+      Completed: 0,
+    };
+
+    (Array.isArray(dashboardSourcePlans) ? dashboardSourcePlans : []).forEach((plan: any) => {
       totalRevenue += Number(plan.totalIncome || 0);
-      totalEstimatedCost += Number(plan.totalEstimatedExpense || 0);
+      totalEstimatedCost += Number(plan.totalGrossMaterialCost || plan.totalEstimatedExpense || 0);
       totalCommittedExpense += Number(plan.committedExpense || 0);
       totalTargetBudget += Number(plan.targetExpense || 0);
       if (plan.budgetStatus === 'Over Budget') {
         overBudgetCount++;
       }
+
+      if (plan.status && statusBreakdown[plan.status] !== undefined) {
+        statusBreakdown[plan.status]++;
+      }
+
+      (plan.fgItems || []).forEach((f: any) => {
+        totalFgTargetQty += Number(f.quantity) || 0;
+        totalFgReceivedQty += Number(f.receivedQuantity) || 0;
+      });
+
+      const allReqLines = [...(plan.rmRequirements || []), ...(plan.boRequirements || [])];
+      allReqLines.forEach((req: any) => {
+        totalMaterialLines++;
+        const st = String(req.status || '').toLowerCase();
+        if (st.includes('po raised') || st.includes('ordered') || st.includes('received') || st.includes('completed') || req.poNumber) {
+          poRaisedMaterialLines++;
+        }
+      });
     });
+
+    const fgProgressPct = totalFgTargetQty > 0 ? Math.min(100, Math.round((totalFgReceivedQty / totalFgTargetQty) * 100)) : 0;
+    const budgetUtilizationPct = totalTargetBudget > 0 ? Math.round((totalCommittedExpense / totalTargetBudget) * 100) : 0;
+    const poCoveragePct = totalMaterialLines > 0 ? Math.round((poRaisedMaterialLines / totalMaterialLines) * 100) : 0;
 
     return {
       totalRevenue,
       totalEstimatedCost,
       totalCommittedExpense,
       totalTargetBudget,
-      overBudgetCount
+      overBudgetCount,
+      totalFgTargetQty,
+      totalFgReceivedQty,
+      fgProgressPct,
+      budgetUtilizationPct,
+      totalMaterialLines,
+      poRaisedMaterialLines,
+      poCoveragePct,
+      statusBreakdown,
     };
-  }, [filteredMrpPlans]);
+  }, [dashboardSourcePlans]);
 
   // Fast Budget Ceiling Update handler for an MRP plan
   const handleUpdateTargetExpense = async (plan: any) => {
@@ -937,17 +1093,37 @@ export default function MRPTab({ token: propToken, onError, onSuccess }: MRPTabP
           {!selectedDemandPlan && (
             <div className="flex-1 min-h-0 flex flex-col overflow-hidden space-y-2.5 sm:space-y-3">
               
-              {/* Executive Financial & Budget Strip (Dashboard for Plans - Hidden by Default) */}
+              {/* Executive Financial & Operational Dashboard Strip (Dynamic on Multi-MRP Selection & Filters) */}
               {viewMode === 'plans' && showPlansDashboard && (
-                <div className="shrink-0 space-y-1.5 animate-in fade-in duration-200">
-                  <div className="flex items-center justify-between px-1">
-                    <div className="flex items-center gap-2">
+                <div className="shrink-0 space-y-2 animate-in fade-in duration-200">
+                  <div className="flex items-center justify-between gap-2 px-1 flex-wrap">
+                    <div className="flex items-center gap-2 flex-wrap">
                       <span className="text-[11px] font-black uppercase tracking-wider text-slate-700 dark:text-slate-300">
-                        Executive Financial & Budget Overview
+                        Executive Financial &amp; Operational Overview
                       </span>
-                      {filteredMrpPlans.length !== mrpPlans.length && (
-                        <span className="px-1.5 py-0.2 bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300 rounded text-[9px] font-bold border border-indigo-200 dark:border-indigo-800">
-                          Filtered ({filteredMrpPlans.length} of {mrpPlans.length})
+                      {selectedMrpIds.length > 0 ? (
+                        <span className="inline-flex items-center gap-1.5 px-2 py-0.5 bg-indigo-600 text-white rounded-lg text-[10px] font-bold shadow-2xs">
+                          <CheckSquare size={11} />
+                          <span>
+                            Selected: {dashboardSourcePlans.length} MRP{dashboardSourcePlans.length === 1 ? '' : 's'}
+                            {dashboardSourcePlans.length !== selectedMrpIds.length ? ` (${selectedMrpIds.length} total picked)` : ''}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setSelectedMrpIds([])}
+                            className="ml-0.5 hover:bg-indigo-700 rounded p-0.5 cursor-pointer"
+                            title="Clear MRP Selection"
+                          >
+                            <X size={10} />
+                          </button>
+                        </span>
+                      ) : isAnyFilterActive ? (
+                        <span className="px-2 py-0.5 bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300 rounded-lg text-[10px] font-bold border border-indigo-200 dark:border-indigo-800">
+                          Filtered ({dashboardSourcePlans.length} of {mrpPlans.filter((p: any) => p.status !== 'Completed').length} Active)
+                        </span>
+                      ) : (
+                        <span className="px-2 py-0.5 bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300 rounded-lg text-[10px] font-bold border border-slate-200 dark:border-slate-700">
+                          All Active Plans ({dashboardSourcePlans.length})
                         </span>
                       )}
                     </div>
@@ -962,6 +1138,7 @@ export default function MRPTab({ token: propToken, onError, onSuccess }: MRPTabP
                     </button>
                   </div>
 
+                  {/* Row 1: Financial KPIs */}
                   <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-5 gap-2">
                     <div className="bg-white dark:bg-slate-900 p-2.5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xs flex items-center gap-2.5">
                       <div className="w-8 h-8 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
@@ -1004,7 +1181,14 @@ export default function MRPTab({ token: propToken, onError, onSuccess }: MRPTabP
                         <Target size={16} />
                       </div>
                       <div className="min-w-0 flex-1">
-                        <span className="text-[10px] uppercase font-bold text-slate-400 block tracking-wider truncate">Target Budget</span>
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="text-[10px] uppercase font-bold text-slate-400 tracking-wider truncate">Target Budget</span>
+                          {financialKPIs.totalTargetBudget > 0 && (
+                            <span className={`text-[9.5px] font-black font-mono ${financialKPIs.budgetUtilizationPct > 100 ? 'text-rose-600' : 'text-purple-600 dark:text-purple-400'}`}>
+                              {financialKPIs.budgetUtilizationPct}%
+                            </span>
+                          )}
+                        </div>
                         <span className="text-xs sm:text-sm font-black text-purple-600 dark:text-purple-400 font-mono truncate block">
                           {financialKPIs.totalTargetBudget > 0 ? `₹${financialKPIs.totalTargetBudget.toLocaleString('en-IN')}` : 'Unset'}
                         </span>
@@ -1030,6 +1214,72 @@ export default function MRPTab({ token: propToken, onError, onSuccess }: MRPTabP
                             ? `🚨 ${financialKPIs.overBudgetCount} Over Budget` 
                             : '✅ All In Budget'}
                         </span>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Row 2: Operational & Fulfillment KPIs (Dynamic) */}
+                  <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
+                    <div className="bg-white dark:bg-slate-900 px-3 py-2 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xs flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <span className="text-[10px] uppercase font-bold text-slate-400 block tracking-wider truncate">Plans In Scope</span>
+                        <div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
+                          <span className="text-sm font-black text-slate-900 dark:text-white font-mono">{dashboardSourcePlans.length}</span>
+                          {financialKPIs.statusBreakdown['Planned'] > 0 && (
+                            <span className="px-1.5 py-0.2 rounded text-[9.5px] font-bold bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                              {financialKPIs.statusBreakdown['Planned']} Planned
+                            </span>
+                          )}
+                          {financialKPIs.statusBreakdown['In Production'] > 0 && (
+                            <span className="px-1.5 py-0.2 rounded text-[9.5px] font-bold bg-purple-100 text-purple-700 dark:bg-purple-950 dark:text-purple-300">
+                              {financialKPIs.statusBreakdown['In Production']} In Prod
+                            </span>
+                          )}
+                          {financialKPIs.statusBreakdown['Partially Received'] > 0 && (
+                            <span className="px-1.5 py-0.2 rounded text-[9.5px] font-bold bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-300">
+                              {financialKPIs.statusBreakdown['Partially Received']} Part Rec
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      <Layers size={15} className="text-indigo-500 shrink-0" />
+                    </div>
+
+                    <div className="bg-white dark:bg-slate-900 px-3 py-2 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xs">
+                      <div className="flex items-center justify-between text-[10px] font-bold mb-1">
+                        <span className="uppercase text-slate-400 tracking-wider truncate">FG Order vs GRN</span>
+                        <span className="text-teal-600 dark:text-teal-400 font-mono">
+                          {financialKPIs.totalFgReceivedQty.toLocaleString('en-IN')} / {financialKPIs.totalFgTargetQty.toLocaleString('en-IN')} ({financialKPIs.fgProgressPct}%)
+                        </span>
+                      </div>
+                      <div className="w-full bg-slate-100 dark:bg-slate-800 h-1.5 rounded-full overflow-hidden">
+                        <div
+                          className={`h-full rounded-full transition-all ${financialKPIs.fgProgressPct >= 100 ? 'bg-emerald-500' : 'bg-gradient-to-r from-teal-500 to-indigo-500'}`}
+                          style={{ width: `${financialKPIs.fgProgressPct}%` }}
+                        />
+                      </div>
+                    </div>
+
+                    <div className="bg-white dark:bg-slate-900 px-3 py-2 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xs flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <span className="text-[10px] uppercase font-bold text-slate-400 block tracking-wider truncate">Unique FG Items</span>
+                        <span className="text-sm font-black text-slate-900 dark:text-white font-mono">{uniqueFgItemsCount}</span>
+                      </div>
+                      <Package size={15} className="text-blue-500 shrink-0" />
+                    </div>
+
+                    <div className="bg-white dark:bg-slate-900 px-3 py-2 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xs">
+                      <div className="flex items-center justify-between text-[10px] font-bold mb-1">
+                        <span className="uppercase text-slate-400 tracking-wider truncate">RM &amp; BO PO Coverage</span>
+                        <span className="text-indigo-600 dark:text-indigo-400 font-mono">
+                          {financialKPIs.poRaisedMaterialLines} / {financialKPIs.totalMaterialLines} ({financialKPIs.poCoveragePct}%)
+                        </span>
+                      </div>
+                      <div className="w-full bg-slate-100 dark:bg-slate-800 h-1.5 rounded-full overflow-hidden">
+                        <div
+                          className={`h-full rounded-full transition-all ${financialKPIs.poCoveragePct >= 100 ? 'bg-emerald-500' : 'bg-indigo-500'}`}
+                          style={{ width: `${financialKPIs.poCoveragePct}%` }}
+                        />
                       </div>
                     </div>
                   </div>
@@ -1093,9 +1343,135 @@ export default function MRPTab({ token: propToken, onError, onSuccess }: MRPTabP
                   </div>
                 </div>
 
-                {/* Center / Right Group: The 3 Filter Tabs + Actions */}
+                {/* Center / Right Group: Multi-MRP Selector + 3 Filter Tabs + Actions */}
                 <div className="flex items-center gap-1.5 shrink-0 flex-wrap sm:flex-nowrap">
                   
+                  {/* TAB 0: Multi-Select MRP Plans Dropdown */}
+                  <div className="relative shrink-0" ref={mrpSelectDropdownRef}>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setIsMrpSelectDropdownOpen(prev => !prev);
+                        setIsStatusDropdownOpen(false);
+                        setIsPlanDateDropdownOpen(false);
+                        setIsCommitDateDropdownOpen(false);
+                      }}
+                      className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-bold transition-all cursor-pointer ${
+                        selectedMrpIds.length > 0
+                          ? 'bg-indigo-600 border-indigo-600 text-white shadow-xs'
+                          : 'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-200/70'
+                      }`}
+                      title="Select multiple MRP Plans to dynamically filter Dashboard & Items"
+                    >
+                      <CheckSquare size={13} className={selectedMrpIds.length > 0 ? 'text-white shrink-0' : 'text-indigo-500 shrink-0'} />
+                      <span className="truncate max-w-[125px]">
+                        {selectedMrpIds.length === 0
+                          ? 'Select MRPs'
+                          : `MRPs (${selectedMrpIds.length})`}
+                      </span>
+                      <ChevronDown size={12} className={`shrink-0 transition-transform ${selectedMrpIds.length > 0 ? 'text-indigo-100' : 'text-slate-400'} ${isMrpSelectDropdownOpen ? 'rotate-180' : ''}`} />
+                    </button>
+
+                    {isMrpSelectDropdownOpen && (
+                      <div onClick={(e) => e.stopPropagation()} className="absolute left-0 sm:left-auto sm:right-0 mt-2 w-72 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-2xl shadow-2xl z-50 p-2.5 space-y-2">
+                        <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-1.5 px-1">
+                          <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">Select MRP Plans</span>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={handleToggleAllVisibleMrps}
+                              className="text-[11px] text-indigo-600 dark:text-indigo-400 hover:underline font-bold cursor-pointer"
+                            >
+                              {areAllVisibleSelected ? 'Unselect Visible' : 'Select Visible'}
+                            </button>
+                            <span className="text-slate-300 dark:text-slate-600">•</span>
+                            <button
+                              type="button"
+                              onClick={() => setSelectedMrpIds([])}
+                              className="text-[11px] text-slate-500 hover:underline font-bold cursor-pointer"
+                            >
+                              Clear
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="relative">
+                          <Search size={12} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                          <input
+                            type="text"
+                            placeholder="Filter MRP #, Customer, PO..."
+                            value={mrpSelectSearch}
+                            onChange={(e) => setMrpSelectSearch(e.target.value)}
+                            className="w-full pl-7 pr-6 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
+                          />
+                          {mrpSelectSearch && (
+                            <button
+                              type="button"
+                              onClick={() => setMrpSelectSearch('')}
+                              className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                            >
+                              <X size={11} />
+                            </button>
+                          )}
+                        </div>
+
+                        <div className="max-h-60 overflow-y-auto space-y-1 pr-0.5">
+                          {filteredMrpPlans
+                            .filter((p: any) => {
+                              if (!mrpSelectSearch.trim()) return true;
+                              const q = mrpSelectSearch.trim();
+                              return (
+                                isSpaceFreeMatch(p.mrpNumber, q) ||
+                                isSpaceFreeMatch(p.customerName, q) ||
+                                isSpaceFreeMatch(p.customerPoNumber, q)
+                              );
+                            })
+                            .map((plan: any) => {
+                              const idStr = String(plan._id);
+                              const isSelected = selectedMrpIds.includes(idStr);
+                              const custInfo = getPlanCustomerInfo(plan);
+                              return (
+                                <div
+                                  key={idStr}
+                                  onClick={() => toggleMrpSelection(idStr)}
+                                  className={`flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg cursor-pointer transition-colors ${
+                                    isSelected
+                                      ? 'bg-indigo-50/80 dark:bg-indigo-950/50'
+                                      : 'hover:bg-slate-50 dark:hover:bg-slate-800/80'
+                                  }`}
+                                >
+                                  <div className="flex items-center gap-2 min-w-0">
+                                    <div className={`w-4 h-4 rounded flex items-center justify-center border shrink-0 transition-colors ${
+                                      isSelected
+                                        ? 'bg-indigo-600 border-indigo-600 text-white'
+                                        : 'border-slate-300 dark:border-slate-600'
+                                    }`}>
+                                      {isSelected && <Check size={11} className="stroke-[3]" />}
+                                    </div>
+                                    <div className="min-w-0">
+                                      <div className="text-xs font-mono font-bold text-slate-900 dark:text-white truncate">
+                                        {plan.mrpNumber}
+                                      </div>
+                                      <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                                        {custInfo.firstCustomer}{custInfo.isMultiCustomer ? ` +${custInfo.remainingCount}` : ''}
+                                      </div>
+                                    </div>
+                                  </div>
+                                  <span className="text-[9.5px] font-bold px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 shrink-0">
+                                    {plan.status || 'Planned'}
+                                  </span>
+                                </div>
+                              );
+                            })}
+                          {filteredMrpPlans.length === 0 && (
+                            <div className="text-center text-xs text-slate-400 py-4">No plans match active filters</div>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
                   {/* TAB 1: Status Multi-Select Dropdown */}
                   <div className="relative shrink-0" ref={statusDropdownRef}>
                     <button
@@ -1103,6 +1479,7 @@ export default function MRPTab({ token: propToken, onError, onSuccess }: MRPTabP
                       onClick={(e) => {
                         e.stopPropagation();
                         setIsStatusDropdownOpen(prev => !prev);
+                        setIsMrpSelectDropdownOpen(false);
                         setIsPlanDateDropdownOpen(false);
                         setIsCommitDateDropdownOpen(false);
                       }}
@@ -1190,6 +1567,7 @@ export default function MRPTab({ token: propToken, onError, onSuccess }: MRPTabP
                       onClick={(e) => {
                         e.stopPropagation();
                         setIsPlanDateDropdownOpen(prev => !prev);
+                        setIsMrpSelectDropdownOpen(false);
                         setIsStatusDropdownOpen(false);
                         setIsCommitDateDropdownOpen(false);
                       }}
@@ -1298,6 +1676,7 @@ export default function MRPTab({ token: propToken, onError, onSuccess }: MRPTabP
                       onClick={(e) => {
                         e.stopPropagation();
                         setIsCommitDateDropdownOpen(prev => !prev);
+                        setIsMrpSelectDropdownOpen(false);
                         setIsStatusDropdownOpen(false);
                         setIsPlanDateDropdownOpen(false);
                       }}
@@ -1428,6 +1807,30 @@ export default function MRPTab({ token: propToken, onError, onSuccess }: MRPTabP
                     <span className="hidden sm:inline">{isCurrentDashboardShown ? "Hide Dashboard" : "Dashboard"}</span>
                   </button>
 
+                  {/* Multi-Sheet Excel Export (Dynamic on Selection & Active Filters) */}
+                  <button
+                    type="button"
+                    onClick={handleExportDemandPlansExcel}
+                    disabled={isExportingPlansExcel || dashboardSourcePlans.length === 0}
+                    className="px-2.5 py-1.5 font-bold text-xs rounded-xl transition-all flex items-center gap-1.5 cursor-pointer border shrink-0 bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/50 dark:hover:bg-emerald-900/60 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800 shadow-2xs disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap"
+                    title={
+                      selectedMrpIds.length > 0
+                        ? `Export 5-Sheet Excel (PO-Wise & Item-Wise) for ${dashboardSourcePlans.length} selected MRP plan(s)`
+                        : `Export 5-Sheet Excel (PO-Wise & Item-Wise) for ${dashboardSourcePlans.length} filtered MRP plan(s)`
+                    }
+                  >
+                    {isExportingPlansExcel ? (
+                      <Loader2 size={13} className="animate-spin text-emerald-600 dark:text-emerald-400" />
+                    ) : (
+                      <FileSpreadsheet size={13} className="text-emerald-600 dark:text-emerald-400" />
+                    )}
+                    <span className="hidden sm:inline">
+                      {selectedMrpIds.length > 0
+                        ? `Export Excel (${dashboardSourcePlans.length})`
+                        : 'Export Excel'}
+                    </span>
+                  </button>
+
                   {/* Refresh Button */}
                   <button
                     onClick={fetchData}
@@ -1466,7 +1869,7 @@ export default function MRPTab({ token: propToken, onError, onSuccess }: MRPTabP
               {viewMode === 'items' ? (
                 <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
                   <MRPItemWiseView
-                    mrpPlans={filteredMrpPlans}
+                    mrpPlans={dashboardSourcePlans}
                     fgItems={inHouseItems}
                     onViewPlanDetails={(plan) => {
                       setSelectedPlanForDetails(plan);
@@ -1507,9 +1910,28 @@ export default function MRPTab({ token: propToken, onError, onSuccess }: MRPTabP
                     <>
                       {/* Desktop Table View (ONLY TABLE SCROLLS) */}
                       <div className="hidden md:block flex-1 min-h-0 overflow-auto scroll-smooth">
-                        <table className="w-full min-w-[920px] text-xs text-left">
+                        <table className="w-full min-w-[960px] text-xs text-left">
                           <thead className="sticky top-0 z-10 bg-slate-50 dark:bg-slate-800 text-slate-500 font-bold border-b border-slate-200 dark:border-slate-700 shadow-2xs backdrop-blur-xs">
                         <tr>
+                          <th className="p-3.5 w-10 text-center">
+                            <button
+                              type="button"
+                              onClick={handleToggleAllVisibleMrps}
+                              className={`w-4 h-4 mx-auto rounded flex items-center justify-center border transition-colors cursor-pointer ${
+                                areAllVisibleSelected || isSomeVisibleSelected
+                                  ? 'bg-indigo-600 border-indigo-600 text-white'
+                                  : 'bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-600 hover:border-indigo-400'
+                              }`}
+                              title={areAllVisibleSelected ? 'Unselect all visible MRPs' : 'Select all visible MRPs for Dashboard'}
+                              aria-label="Select all visible MRP plans"
+                            >
+                              {areAllVisibleSelected ? (
+                                <Check size={11} className="stroke-[3]" />
+                              ) : isSomeVisibleSelected ? (
+                                <span className="w-2 h-0.5 bg-white rounded-full" />
+                              ) : null}
+                            </button>
+                          </th>
                           <th className="p-3.5">MRP Number</th>
                           <th className="p-3.5">Customer & Order Ref</th>
                           <th className="p-3.5 text-center">Plan Date & User</th>
@@ -1534,13 +1956,35 @@ export default function MRPTab({ token: propToken, onError, onSuccess }: MRPTabP
 
                           const formattedDate = plan.createdAt ? new Date(plan.createdAt).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) : "-";
                           const lockStatus = getPlanLockStatus(plan);
+                          const isRowSelected = selectedMrpIds.includes(String(plan._id));
 
                           return (
                             <tr 
                               key={plan._id}
                               onClick={() => setSelectedDemandPlan(plan)}
-                              className="hover:bg-indigo-50/40 dark:hover:bg-indigo-950/20 cursor-pointer transition-colors"
+                              className={`cursor-pointer transition-colors ${
+                                isRowSelected
+                                  ? 'bg-indigo-50/70 dark:bg-indigo-950/35 hover:bg-indigo-50 dark:hover:bg-indigo-950/50'
+                                  : 'hover:bg-indigo-50/40 dark:hover:bg-indigo-950/20'
+                              }`}
                             >
+                              {/* Multi-Select Checkbox */}
+                              <td className="p-3.5 text-center" onClick={(e) => toggleMrpSelection(plan._id, e)}>
+                                <button
+                                  type="button"
+                                  onClick={(e) => toggleMrpSelection(plan._id, e)}
+                                  className={`w-4 h-4 mx-auto rounded flex items-center justify-center border transition-colors cursor-pointer ${
+                                    isRowSelected
+                                      ? 'bg-indigo-600 border-indigo-600 text-white shadow-2xs'
+                                      : 'bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-600 hover:border-indigo-400'
+                                  }`}
+                                  title={isRowSelected ? 'Remove from Dashboard selection' : 'Select MRP for Dashboard'}
+                                  aria-label={`Select MRP ${plan.mrpNumber}`}
+                                >
+                                  {isRowSelected && <Check size={11} className="stroke-[3]" />}
+                                </button>
+                              </td>
+
                               {/* MRP Number */}
                               <td className="p-3.5">
                                 <div className="flex items-center gap-1.5 flex-wrap">
@@ -1894,16 +2338,34 @@ export default function MRPTab({ token: propToken, onError, onSuccess }: MRPTabP
                       const progressPct = totalTarget > 0 ? Math.min(100, Math.round((totalReceived / totalTarget) * 100)) : 0;
                       const formattedDate = plan.createdAt ? new Date(plan.createdAt).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) : "-";
                       const lockStatus = getPlanLockStatus(plan);
+                      const isCardSelected = selectedMrpIds.includes(String(plan._id));
 
                       return (
                         <div
                           key={plan._id}
                           onClick={() => setSelectedDemandPlan(plan)}
-                          className="bg-white dark:bg-slate-900/90 rounded-2xl border border-slate-200/90 dark:border-slate-800 p-3.5 shadow-xs hover:border-indigo-300 dark:hover:border-indigo-700 active:scale-[0.99] transition-all cursor-pointer space-y-3"
+                          className={`rounded-2xl border p-3.5 shadow-xs active:scale-[0.99] transition-all cursor-pointer space-y-3 ${
+                            isCardSelected
+                              ? 'bg-indigo-50/60 dark:bg-indigo-950/35 border-indigo-400 dark:border-indigo-600'
+                              : 'bg-white dark:bg-slate-900/90 border-slate-200/90 dark:border-slate-800 hover:border-indigo-300 dark:hover:border-indigo-700'
+                          }`}
                         >
-                          {/* Top Row: MRP Number, Badges & Status */}
+                          {/* Top Row: Checkbox, MRP Number, Badges & Status */}
                           <div className="flex items-start justify-between gap-2">
                             <div className="flex items-center gap-1.5 flex-wrap">
+                              <button
+                                type="button"
+                                onClick={(e) => toggleMrpSelection(plan._id, e)}
+                                className={`w-4 h-4 rounded flex items-center justify-center border shrink-0 transition-colors cursor-pointer ${
+                                  isCardSelected
+                                    ? 'bg-indigo-600 border-indigo-600 text-white'
+                                    : 'bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-600'
+                                }`}
+                                title={isCardSelected ? 'Remove from Dashboard selection' : 'Select MRP for Dashboard'}
+                                aria-label={`Select MRP ${plan.mrpNumber}`}
+                              >
+                                {isCardSelected && <Check size={11} className="stroke-[3]" />}
+                              </button>
                               <span className="font-mono text-xs font-black text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-950/70 px-2.5 py-1 rounded-xl border border-indigo-200 dark:border-indigo-800">
                                 {plan.mrpNumber}
                               </span>

@@ -27,6 +27,11 @@ export const purchaseRFQSchema = new mongoose.Schema(
     ],
     items: [
       {
+        itemType: {
+          type: String,
+          enum: ["rm", "bo", "consumable", "fg", "other"],
+          default: "rm",
+        },
         materialId: {
           type: mongoose.Schema.Types.ObjectId,
           ref: "RmBoItem",

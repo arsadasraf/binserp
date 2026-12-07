@@ -3,12 +3,13 @@
 import React from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { Layers, ShoppingCart, Boxes, Package, History } from 'lucide-react';
+import { LayoutGrid, Layers, ShoppingCart, Boxes, Package, History } from 'lucide-react';
 
 export default function WipInventoryLayout({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
 
   const subTabs = [
+    { name: 'All WIP Inventory', href: '/dashboard/store/wip/inventory/all', icon: LayoutGrid },
     { name: 'Raw Materials (RM)', href: '/dashboard/store/wip/inventory/rm', icon: Layers },
     { name: 'Bought Out (BO)', href: '/dashboard/store/wip/inventory/bo', icon: ShoppingCart },
     { name: 'FG / Components', href: '/dashboard/store/wip/inventory/fg', icon: Boxes },

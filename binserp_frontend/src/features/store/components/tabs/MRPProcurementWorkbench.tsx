@@ -1416,24 +1416,41 @@ export default function MRPProcurementWorkbench({
     }
 
     if (onOpenRfqModal) {
-      const rfqItems = selectedItems.map((it: any) => ({
-        materialName: it.materialName,
-        materialCode: it.materialCode,
-        category: it.category,
-        itemType: (it.itemType || 'rm').toLowerCase(),
-        requiredQuantity: it.netShortage || it.requiredQuantity || it.grossRequired,
-        currentStock: it.currentPhysicalStock,
-        shortage: it.netShortage || it.requiredQuantity || it.grossRequired,
-        unit: it.unit,
-        hasSecondaryUnit: Boolean(it.hasSecondaryUnit && it.secondaryUnit),
-        secondaryUnit: it.secondaryUnit || '',
-        conversionFactor: Number(it.conversionFactor) || 1,
-        secondaryQuantity: it.hasSecondaryUnit ? (Number(it.secondaryNetShortage || it.secondaryGrossRequired) || Math.round((it.netShortage || it.requiredQuantity || it.grossRequired) * (Number(it.conversionFactor) || 1))) : undefined,
-        description: it.customPoDescription || it.description || `Consolidated MRP Shortage (${it.mrpSources?.map((s: any) => s.mrpNumber).join(', ') || it.parentMRP || selectedPlan?.mrpNumber || ''})`,
-        isBucket: Boolean(it.isBucket),
-        sourceCutSizes: it.sourceCutSizes || [],
-        mrpSources: it.mrpSources || []
-      }));
+      const rfqItems = selectedItems.map((it: any) => {
+        const rawType = String(it.itemType || it.category || 'rm').toLowerCase();
+        const resolvedItemType = rawType.includes('bo') || rawType.includes('bought')
+          ? 'bo'
+          : rawType.includes('consumable')
+          ? 'consumable'
+          : 'rm';
+        const qty = Number(it.netShortage || it.requiredQuantity || it.grossRequired) || 1;
+        const hasSec = Boolean(it.hasSecondaryUnit && it.secondaryUnit);
+        const convFactor = Number(it.conversionFactor) || 1;
+        const cleanDesc = String(it.description || it.descriptions || it.customPoDescription || '').trim();
+        return {
+          planId: selectedPlan?._id || it.planId || it.mrpSources?.[0]?.mrpId,
+          sourceMRP: selectedPlan?.mrpNumber || it.parentMRP || it.mrpSources?.[0]?.mrpNumber || '',
+          materialId: it.materialId || it.material || '',
+          materialName: it.materialName,
+          materialCode: it.materialCode,
+          category: it.category,
+          itemType: resolvedItemType,
+          quantity: qty,
+          requiredQuantity: qty,
+          currentStock: it.currentPhysicalStock,
+          shortage: qty,
+          unit: it.unit || 'PCS',
+          hasSecondaryUnit: hasSec,
+          secondaryUnit: it.secondaryUnit || '',
+          conversionFactor: convFactor,
+          secondaryQuantity: hasSec ? (Number(it.secondaryNetShortage || it.secondaryGrossRequired) || Number((qty * convFactor).toFixed(4))) : undefined,
+          rateUnit: 'primary' as const,
+          description: cleanDesc,
+          isBucket: Boolean(it.isBucket),
+          sourceCutSizes: it.sourceCutSizes || [],
+          mrpSources: it.mrpSources || []
+        };
+      });
       onOpenRfqModal(rfqItems);
     }
   };

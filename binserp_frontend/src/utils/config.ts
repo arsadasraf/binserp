@@ -10,7 +10,7 @@
 export const getApiBaseUrl = () => {
     // 1. In browser runtime:
     if (typeof window !== "undefined") {
-        const hostname = window.location.hostname;
+        const hostname = window.location.hostname.toLowerCase();
         // Local machine development
         if (hostname === "localhost" || hostname === "127.0.0.1") {
             return `http://${hostname}:8000`;

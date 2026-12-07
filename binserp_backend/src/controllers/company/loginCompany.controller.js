@@ -16,8 +16,12 @@ export const loginCompany = async (req, res) => {
       return res.status(400).json({ message: "CompanyID and Password are required" });
     }
 
-    // Check if company exists first
-    const company = await Company.findOne({ companyId });
+    // Check if company exists first (trimmed + case-insensitive fallback with escaped regex)
+    const trimmedCompanyId = String(companyId).trim();
+    const escapedCompanyId = trimmedCompanyId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const company =
+      (await Company.findOne({ companyId: trimmedCompanyId })) ||
+      (await Company.findOne({ companyId: new RegExp(`^${escapedCompanyId}$`, "i") }));
     if (!company) {
       return res.status(404).json({ message: "Company not found" });
     }
@@ -61,13 +65,22 @@ export const loginCompany = async (req, res) => {
     // SET HTTP ONLY COOKIE
     setTokenCookies(res, accessToken, refreshToken, deviceInfo.accessMode, req);
 
+    let signedLogo = company.logo || null;
+    if (company.logo) {
+      try {
+        signedLogo = (await signPhotos([company.logo]))[0] || company.logo;
+      } catch (logoErr) {
+        console.warn("[loginCompany] Logo signing failed (non-blocking):", logoErr?.message || logoErr);
+      }
+    }
+
     res.status(200).json({
       message: "Login successful",
       company: {
         id: company._id,
         companyName: company.companyName,
         email: company.email,
-        logo: (await signPhotos([company.logo]))[0],
+        logo: signedLogo,
         isVerified: company.isVerified,
         deviceInfo,
       },

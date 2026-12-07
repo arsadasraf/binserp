@@ -146,13 +146,23 @@ export function proxy(request: NextRequest) {
     const isLogoutAttempt = request.nextUrl.searchParams.has("logout");
     if (isLogoutAttempt) {
       const response = NextResponse.next();
-      response.cookies.delete("accessToken");
-      response.cookies.delete("refreshToken");
-      response.cookies.delete("saasAdminToken");
-      response.cookies.delete("userType");
-      response.cookies.delete("department");
-      response.cookies.delete("allowedModules");
-      response.cookies.delete("displayName");
+      const host = (request.headers.get("host") || request.nextUrl.hostname || "").split(":")[0].toLowerCase();
+      const isBinserpDomain = host === "binserp.com" || host.endsWith(".binserp.com");
+      const cookieNames = [
+        "accessToken",
+        "refreshToken",
+        "saasAdminToken",
+        "userType",
+        "department",
+        "allowedModules",
+        "displayName",
+      ];
+      cookieNames.forEach((name) => {
+        response.cookies.delete(name);
+        if (isBinserpDomain) {
+          response.cookies.set(name, "", { path: "/", domain: ".binserp.com", maxAge: 0 });
+        }
+      });
       return response;
     }
 

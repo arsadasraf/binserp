@@ -43,7 +43,7 @@ import WipMultiItemConvertModal from '../modals/WipMultiItemConvertModal';
 import MrpWipMaterialPreviewModal from '../modals/MrpWipMaterialPreviewModal';
 import MoveWipToFgModal from '../modals/MoveWipToFgModal';
 
-export type WipSubTabType = 'rm' | 'bo' | 'fg' | 'mrp' | 'ledger' | 'mrp-buckets';
+export type WipSubTabType = 'all' | 'rm' | 'bo' | 'consumable' | 'fg' | 'mrp' | 'ledger' | 'mrp-buckets';
 
 interface WipInventoryTabProps {
     token: string | null;
@@ -90,6 +90,7 @@ export default function WipInventoryTab({
     const [searchTerm, setSearchTerm] = useState('');
     const [debouncedSearch, setDebouncedSearch] = useState('');
     const [filterCategory, setFilterCategory] = useState('');
+    const [filterItemType, setFilterItemType] = useState<'all' | 'rm' | 'bo' | 'consumable' | 'fg'>('all');
     const [filterMrp, setFilterMrp] = useState('');
     const [filterStatus, setFilterStatus] = useState<'All' | 'Active WIP Only' | 'WIP Zero' | 'Completed'>('All');
     const [mrpFilterStatus, setMrpFilterStatus] = useState<'Active' | 'Complete' | 'All'>('Active');
@@ -139,11 +140,12 @@ export default function WipInventoryTab({
     // Reset pagination to page 1 whenever filters, search, or subtab change
     useEffect(() => {
         setCurrentPage(1);
-    }, [wipType, debouncedSearch, filterCategory, filterStatus, filterMrp, columnFilters, numericConditions, sortConfig, filterDatePreset, filterStartDate, filterEndDate, pageSize]);
+    }, [wipType, debouncedSearch, filterCategory, filterItemType, filterStatus, filterMrp, columnFilters, numericConditions, sortConfig, filterDatePreset, filterStartDate, filterEndDate, pageSize]);
 
     // Reset filters and focused item when subtab changes
     useEffect(() => {
         setFocusedItemId(null);
+        setFilterItemType('all');
         setColumnFilters({});
         setNumericConditions({});
         setSortConfig(null);
@@ -188,6 +190,7 @@ export default function WipInventoryTab({
         setSortConfig(null);
         setSearchTerm('');
         setFilterCategory('');
+        setFilterItemType('all');
         setFilterStatus('All');
         setFilterMrp('');
     };
@@ -222,10 +225,11 @@ export default function WipInventoryTab({
         let count = Object.keys(columnFilters).length + Object.keys(numericConditions).length;
         if (searchTerm.trim()) count++;
         if (filterCategory) count++;
+        if (filterItemType !== 'all') count++;
         if (filterStatus !== 'All') count++;
         if (filterMrp) count++;
         return count;
-    }, [columnFilters, numericConditions, searchTerm, filterCategory, filterStatus, filterMrp]);
+    }, [columnFilters, numericConditions, searchTerm, filterCategory, filterItemType, filterStatus, filterMrp]);
 
     // Local price list state with optional fallback fetch if parent didn't provide props
     const [localVendorPriceLists, setLocalVendorPriceLists] = useState<any[]>(vendorPriceLists || []);
@@ -245,8 +249,8 @@ export default function WipInventoryTab({
 
     useEffect(() => {
         if (!token) return;
-        const needsVendorPrices = wipType === 'rm' || wipType === 'bo' || wipType === 'mrp' || wipType === 'mrp-buckets';
-        const needsSalesPrices = wipType === 'fg' || wipType === 'mrp' || wipType === 'mrp-buckets';
+        const needsVendorPrices = wipType === 'all' || wipType === 'rm' || wipType === 'bo' || wipType === 'consumable' || wipType === 'mrp' || wipType === 'mrp-buckets';
+        const needsSalesPrices = wipType === 'all' || wipType === 'fg' || wipType === 'mrp' || wipType === 'mrp-buckets';
 
         if (needsVendorPrices && (!vendorPriceLists || vendorPriceLists.length === 0) && localVendorPriceLists.length === 0) {
             apiGet('/api/purchase/price-list?light=true', token)
@@ -526,6 +530,43 @@ export default function WipInventoryTab({
 
     const isFg = wipType === 'fg';
 
+    const getRowItemType = (item: any): 'rm' | 'bo' | 'consumable' | 'fg' => {
+        if (wipType === 'rm' || wipType === 'bo' || wipType === 'consumable' || wipType === 'fg') {
+            return wipType;
+        }
+        const raw = String(item?.itemType || item?.categoryType || '').toLowerCase();
+        if (raw === 'fg' || raw.includes('finish') || raw.includes('component') || raw.includes('inhouse')) return 'fg';
+        if (raw === 'bo' || raw.includes('bought')) return 'bo';
+        if (raw === 'consumable' || raw.includes('consumable')) return 'consumable';
+        return 'rm';
+    };
+
+    const isItemFg = (item: any): boolean => getRowItemType(item) === 'fg';
+
+    const getItemTypeBadgeMeta = (item: any) => {
+        const t = getRowItemType(item);
+        if (t === 'fg') {
+            return { label: 'FG / Comp', cls: 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800' };
+        }
+        if (t === 'bo') {
+            return { label: 'BO', cls: 'bg-indigo-50 text-indigo-700 border-indigo-200 dark:bg-indigo-950/60 dark:text-indigo-300 dark:border-indigo-800' };
+        }
+        if (t === 'consumable') {
+            return { label: 'Consumable', cls: 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800' };
+        }
+        return { label: 'RM', cls: 'bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-950/60 dark:text-blue-300 dark:border-blue-800' };
+    };
+
+    const allTypeCounts = useMemo(() => {
+        const counts = { all: 0, rm: 0, bo: 0, consumable: 0, fg: 0 };
+        (wipItems || []).forEach((it: any) => {
+            counts.all++;
+            const t = getRowItemType(it);
+            counts[t]++;
+        });
+        return counts;
+    }, [wipItems, wipType]);
+
     const focusedItem = useMemo(() => {
         if (!focusedItemId) return null;
         return wipItems.find((i: any) => (i.id || i._id)?.toString() === focusedItemId) || null;
@@ -534,7 +575,10 @@ export default function WipInventoryTab({
     // Filtered and Sorted Items for standard RM/BO/FG WIP tabs (Dynamic Excel filtering)
     const filteredItems = useMemo(() => {
         let items = wipItems.filter(item => {
-            const priceInfo = getItemPriceDetails(item, isFg);
+            if (wipType === 'all' && filterItemType !== 'all' && getRowItemType(item) !== filterItemType) {
+                return false;
+            }
+            const priceInfo = getItemPriceDetails(item, isItemFg(item));
             const itemValuation = Number(item.pendingWipQty || 0) * priceInfo.unitPrice;
 
             // 1. Global Search Filter
@@ -610,8 +654,8 @@ export default function WipInventoryTab({
         if (sortConfig) {
             const { key, direction } = sortConfig;
             items = [...items].sort((a, b) => {
-                const priceA = getItemPriceDetails(a, isFg).unitPrice;
-                const priceB = getItemPriceDetails(b, isFg).unitPrice;
+                const priceA = getItemPriceDetails(a, isItemFg(a)).unitPrice;
+                const priceB = getItemPriceDetails(b, isItemFg(b)).unitPrice;
 
                 if (key === 'materialName') {
                     const nameA = (a.materialName || a.name || '').toLowerCase();
@@ -656,13 +700,17 @@ export default function WipInventoryTab({
         }
 
         return items;
-    }, [wipItems, debouncedSearch, filterCategory, filterStatus, columnFilters, numericConditions, sortConfig, isFg, vendorPriceMap, salesPriceMap]);
+    }, [wipItems, debouncedSearch, filterCategory, filterItemType, filterStatus, columnFilters, numericConditions, sortConfig, wipType, isFg, vendorPriceMap, salesPriceMap]);
 
     // Lazy KPI Valuation calculation: runs ONLY when Valuation Dashboard is opened (showDashboard === true)
     const wipKpis = useMemo(() => {
         if (!showDashboard) return null;
-        const tabTitle = wipType === 'bo' 
+        const tabTitle = wipType === 'all'
+            ? 'All WIP Inventory'
+            : wipType === 'bo' 
             ? 'Bought Out (BO)' 
+            : wipType === 'consumable'
+            ? 'Consumables'
             : wipType === 'fg' 
             ? 'FG / Components' 
             : wipType === 'mrp'
@@ -673,7 +721,7 @@ export default function WipInventoryTab({
 
         // 1. Single Item Focus Mode
         if (focusedItem) {
-            const priceInfo = getItemPriceDetails(focusedItem, isFg);
+            const priceInfo = getItemPriceDetails(focusedItem, isItemFg(focusedItem));
             const shopfloorQty = Number(focusedItem.shopfloorWipQty || 0);
             const jobWorkQty = Number(focusedItem.jobWorkWipQty || 0);
             const totalWipQty = Number(focusedItem.pendingWipQty || 0);
@@ -746,7 +794,7 @@ export default function WipInventoryTab({
         let activeWipItemCount = 0;
 
         filteredItems.forEach((item: any) => {
-            const priceInfo = getItemPriceDetails(item, isFg);
+            const priceInfo = getItemPriceDetails(item, isItemFg(item));
             const shopfloorQty = Number(item.shopfloorWipQty || 0);
             const jobWorkQty = Number(item.jobWorkWipQty || 0);
             const totalWipQty = Number(item.pendingWipQty || 0);
@@ -1016,16 +1064,17 @@ export default function WipInventoryTab({
         } else {
             const typeLabel = wipType.toUpperCase();
             const rows = filteredItems.map((item, idx) => {
-                const isFg = wipType === 'fg';
-                const priceInfo = getItemPriceDetails(item, isFg);
+                const rowIsFg = isItemFg(item);
+                const priceInfo = getItemPriceDetails(item, rowIsFg);
                 const shopfloorVal = (item.shopfloorWipQty || 0) * priceInfo.unitPrice;
                 const jobWorkVal = (item.jobWorkWipQty || 0) * priceInfo.unitPrice;
                 const wipValuation = (item.pendingWipQty || 0) * priceInfo.unitPrice;
 
                 const rowObj: any = {
                     'S.No': idx + 1,
-                    'Material Name': item.materialName || '-',
-                    'Material Code': item.materialCode || '-',
+                    ...(wipType === 'all' ? { 'Item Type': item.categoryType || getItemTypeBadgeMeta(item).label } : {}),
+                    'Item Name': item.materialName || '-',
+                    'Technical Description': item.materialDescription || '-',
                     'Category': item.categoryName || item.categoryType || '-',
                     'Unit': item.unit || 'PCS',
                     'Main Store Stock': item.mainStoreStock || 0,
@@ -1414,6 +1463,41 @@ export default function WipInventoryTab({
                         </button>
                     </div>
                 </div>
+
+                {/* Quick Item Type Filter Pills for Unified All WIP Inventory View */}
+                {wipType === 'all' && (
+                    <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center gap-1.5 text-xs">
+                        <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider mr-1">Type:</span>
+                        {([
+                            { id: 'all', label: 'All Types', count: allTypeCounts.all, activeCls: 'bg-indigo-600 text-white border-indigo-600' },
+                            { id: 'rm', label: 'Raw Materials (RM)', count: allTypeCounts.rm, activeCls: 'bg-blue-600 text-white border-blue-600' },
+                            { id: 'bo', label: 'Bought Out (BO)', count: allTypeCounts.bo, activeCls: 'bg-indigo-600 text-white border-indigo-600' },
+                            { id: 'consumable', label: 'Consumables', count: allTypeCounts.consumable, activeCls: 'bg-amber-600 text-white border-amber-600' },
+                            { id: 'fg', label: 'FG / Components', count: allTypeCounts.fg, activeCls: 'bg-emerald-600 text-white border-emerald-600' },
+                        ] as const).map((pill) => {
+                            const active = filterItemType === pill.id;
+                            return (
+                                <button
+                                    key={pill.id}
+                                    type="button"
+                                    onClick={() => setFilterItemType(pill.id)}
+                                    className={`px-2.5 py-1 rounded-xl text-xs font-bold border transition-all cursor-pointer flex items-center gap-1.5 ${
+                                        active
+                                            ? `${pill.activeCls} shadow-2xs`
+                                            : 'bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700'
+                                    }`}
+                                >
+                                    <span>{pill.label}</span>
+                                    <span className={`px-1.5 py-0.2 rounded-md text-[10px] font-mono ${
+                                        active ? 'bg-white/20 text-white' : 'bg-slate-200/80 dark:bg-slate-700 text-slate-600 dark:text-slate-300'
+                                    }`}>
+                                        {pill.count}
+                                    </span>
+                                </button>
+                            );
+                        })}
+                    </div>
+                )}
 
                 {/* Date Filter Bar for Ledger view */}
                 {wipType === 'ledger' && (
@@ -1842,7 +1926,7 @@ export default function WipInventoryTab({
                     <div className="text-center py-16 bg-white dark:bg-slate-900 rounded-2xl border border-dashed border-slate-200 dark:border-slate-800">
                         <Layers className="mx-auto h-12 w-12 text-slate-300 mb-3" />
                         <h3 className="text-base font-bold text-slate-800 dark:text-slate-200">
-                            No {wipType === 'rm' ? 'Raw Material (RM)' : wipType === 'bo' ? 'Bought Out (BO)' : 'Finished Goods (FG)'} Catalog Items Found
+                            No {wipType === 'all' ? 'WIP Inventory' : wipType === 'rm' ? 'Raw Material (RM)' : wipType === 'bo' ? 'Bought Out (BO)' : wipType === 'consumable' ? 'Consumables' : 'Finished Goods (FG)'} Catalog Items Found
                         </h3>
                         <p className="text-xs text-slate-500 mt-1">Master catalog items will track perpetual WIP balances here.</p>
                     </div>
@@ -1954,7 +2038,7 @@ export default function WipInventoryTab({
                                                     currentFilters={columnFilters['unitPrice'] || []}
                                                     onFilterChange={(vals) => handleFilterChange('unitPrice', vals)}
                                                     getValue={(item) => {
-                                                        const p = getItemPriceDetails(item, isFg).unitPrice;
+                                                        const p = getItemPriceDetails(item, isItemFg(item)).unitPrice;
                                                         return p > 0 ? `₹${p.toLocaleString('en-IN')}` : 'Unpriced';
                                                     }}
                                                     sortConfig={sortConfig}
@@ -1974,7 +2058,7 @@ export default function WipInventoryTab({
                                                     currentFilters={columnFilters['wipValuation'] || []}
                                                     onFilterChange={(vals) => handleFilterChange('wipValuation', vals)}
                                                     getValue={(item) => {
-                                                        const p = getItemPriceDetails(item, isFg).unitPrice;
+                                                        const p = getItemPriceDetails(item, isItemFg(item)).unitPrice;
                                                         const v = (Number(item.pendingWipQty || 0)) * p;
                                                         return v > 0 ? `₹${v.toLocaleString('en-IN')}` : '₹0';
                                                     }}
@@ -2007,17 +2091,25 @@ export default function WipInventoryTab({
                                 </thead>
                                 <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
                                     {paginatedItems.map((item) => {
-                                        const isFg = wipType === 'fg';
-                                        const priceInfo = getItemPriceDetails(item, isFg);
+                                        const isRowFg = isItemFg(item);
+                                        const priceInfo = getItemPriceDetails(item, isRowFg);
                                         const itemWipValuation = (item.pendingWipQty || 0) * priceInfo.unitPrice;
                                         const isFocusedRow = focusedItemId === (item.id || item._id)?.toString();
+                                        const typeBadge = wipType === 'all' ? getItemTypeBadgeMeta(item) : null;
 
                                         return (
                                             <tr key={item.id} className={`transition-colors ${isFocusedRow ? 'bg-indigo-50/50 dark:bg-indigo-950/20' : 'hover:bg-slate-50/70 dark:hover:bg-slate-800/50'}`}>
                                                 <td className="px-4 py-3.5 font-bold text-slate-900 dark:text-white max-w-[280px]">
-                                                    <div className="font-bold text-slate-900 dark:text-white leading-snug">{item.materialName}</div>
+                                                    <div className="flex items-center gap-1.5 flex-wrap">
+                                                        <span className="font-bold text-slate-900 dark:text-white leading-snug">{item.materialName}</span>
+                                                        {typeBadge && (
+                                                            <span className={`px-1.5 py-0.2 rounded-md text-[9.5px] font-extrabold border shrink-0 ${typeBadge.cls}`}>
+                                                                {typeBadge.label}
+                                                            </span>
+                                                        )}
+                                                    </div>
                                                     {item.materialDescription && (
-                                                        <span className="block text-[11px] text-slate-500 dark:text-slate-400 truncate max-w-[260px] font-normal mt-0.5" title={item.materialDescription}>
+                                                        <span className="block text-[11px] text-slate-500 dark:text-slate-400 italic truncate max-w-[260px] font-normal mt-0.5" title={item.materialDescription}>
                                                             {item.materialDescription}
                                                         </span>
                                                     )}
@@ -2137,7 +2229,7 @@ export default function WipInventoryTab({
                                                                 <Flame size={14} />
                                                             </button>
                                                         )}
-                                                        {wipType === 'fg' && item.shopfloorWipQty > 0 && (
+                                                        {isRowFg && item.shopfloorWipQty > 0 && (
                                                             <button
                                                                 type="button"
                                                                 onClick={() => {
@@ -2169,20 +2261,28 @@ export default function WipInventoryTab({
                         {/* Responsive Mobile / Tablet Card View */}
                         <div className="lg:hidden flex flex-col divide-y divide-slate-100 dark:divide-slate-800 max-h-[calc(100vh-280px)] overflow-y-auto overscroll-contain pb-20">
                             {paginatedItems.map((item) => {
-                                const isFg = wipType === 'fg';
-                                const priceInfo = getItemPriceDetails(item, isFg);
+                                const isRowFg = isItemFg(item);
+                                const priceInfo = getItemPriceDetails(item, isRowFg);
                                 const itemWipValuation = (item.pendingWipQty || 0) * priceInfo.unitPrice;
                                 const isFocusedRow = focusedItemId === (item.id || item._id)?.toString();
+                                const typeBadge = wipType === 'all' ? getItemTypeBadgeMeta(item) : null;
 
                                 return (
                                 <div key={item.id} className={`p-4 flex flex-col gap-3 transition-colors ${isFocusedRow ? 'bg-indigo-50/40 dark:bg-indigo-950/20' : 'bg-white dark:bg-slate-900'}`}>
                                     <div className="flex justify-between items-start gap-2">
                                         <div>
-                                            <h4 className="font-bold text-slate-900 dark:text-white text-sm">
-                                                {item.materialName}
-                                            </h4>
+                                            <div className="flex items-center gap-1.5 flex-wrap">
+                                                <h4 className="font-bold text-slate-900 dark:text-white text-sm">
+                                                    {item.materialName}
+                                                </h4>
+                                                {typeBadge && (
+                                                    <span className={`px-1.5 py-0.2 rounded-md text-[9.5px] font-extrabold border shrink-0 ${typeBadge.cls}`}>
+                                                        {typeBadge.label}
+                                                    </span>
+                                                )}
+                                            </div>
                                             {item.materialDescription && (
-                                                <p className="text-[11px] text-slate-500 dark:text-slate-400 line-clamp-2 mt-0.5" title={item.materialDescription}>
+                                                <p className="text-[11px] text-slate-500 dark:text-slate-400 italic line-clamp-2 mt-0.5" title={item.materialDescription}>
                                                     {item.materialDescription}
                                                 </p>
                                             )}
@@ -2273,7 +2373,7 @@ export default function WipInventoryTab({
                                                 <Flame size={15} />
                                             </button>
                                         )}
-                                        {wipType === 'fg' && item.shopfloorWipQty > 0 && (
+                                        {isRowFg && item.shopfloorWipQty > 0 && (
                                             <button
                                                 type="button"
                                                 onClick={() => {

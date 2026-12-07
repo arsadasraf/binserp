@@ -95,20 +95,83 @@ export const generateTokens = (id, type, companyId = null, tokenVersion = 0, acc
 };
 
 export const isHttpsRequest = (req) => {
-  if (process.env.NODE_ENV === "production") return true;
-  if (!req) return false;
+  if (!req) return process.env.NODE_ENV === "production";
   if (req.secure) return true;
   const proto = String(req.headers?.["x-forwarded-proto"] || "").toLowerCase();
-  return proto.split(",")[0].trim() === "https";
+  if (proto.split(",")[0].trim() === "https") return true;
+  const origin = String(req.headers?.origin || "").toLowerCase();
+  if (origin.startsWith("https://") || origin.startsWith("capacitor://") || origin.startsWith("ionic://")) return true;
+  const referer = String(req.headers?.referer || "").toLowerCase();
+  if (referer.startsWith("https://")) return true;
+  const host = extractHostname(req.headers?.["x-forwarded-host"] || req.headers?.host || req.hostname);
+  if (host === "binserp.com" || host.endsWith(".binserp.com")) return true;
+  return false;
+};
+
+const extractHostname = (rawHost) => {
+  if (!rawHost) return "";
+  return String(rawHost).split(",")[0].trim().split(":")[0].toLowerCase();
+};
+
+export const resolveCookieDomain = (req = null) => {
+  if (process.env.COOKIE_DOMAIN && String(process.env.COOKIE_DOMAIN).trim()) {
+    return String(process.env.COOKIE_DOMAIN).trim();
+  }
+  if (!req) return undefined;
+
+  const host = extractHostname(req.headers?.["x-forwarded-host"] || req.headers?.host || req.hostname);
+  if (!host || host === "localhost" || /^[\d.]+$/.test(host)) {
+    return undefined;
+  }
+
+  // Share HttpOnly auth cookies seamlessly across binserp.com, www.binserp.com, api.binserp.com, etc.
+  if (host === "binserp.com" || host.endsWith(".binserp.com")) {
+    return ".binserp.com";
+  }
+
+  return undefined;
+};
+
+const isCrossSiteOrigin = (req) => {
+  if (!req) return false;
+  const origin = String(req.headers?.origin || "").trim();
+  if (!origin) return false;
+  try {
+    const originHost = new URL(origin).hostname.toLowerCase();
+    const reqHost = extractHostname(req.headers?.["x-forwarded-host"] || req.headers?.host || req.hostname);
+    if (!reqHost || originHost === reqHost) return false;
+    // Behind Nginx `proxy_pass http://localhost:8000/;` without `proxy_set_header Host $host`,
+    // reqHost appears as localhost/127.0.0.1 even though the browser request is same-origin on binserp.com.
+    if ((reqHost === "localhost" || reqHost === "127.0.0.1") && (originHost === "binserp.com" || originHost.endsWith(".binserp.com"))) {
+      return false;
+    }
+    const domain = resolveCookieDomain(req);
+    if (domain) {
+      const bare = domain.replace(/^\./, "").toLowerCase();
+      if ((originHost === bare || originHost.endsWith(`.${bare}`)) && (reqHost === bare || reqHost.endsWith(`.${bare}`))) {
+        return false;
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
 };
 
 export const getAuthCookieOptions = (req = null, maxAge = undefined) => {
+  const secure = isHttpsRequest(req);
+  const crossSite = isCrossSiteOrigin(req);
+  const domain = resolveCookieDomain(req);
+
   const opts = {
     httpOnly: true,
-    secure: isHttpsRequest(req),
-    sameSite: "lax",
+    secure: crossSite ? true : secure,
+    sameSite: crossSite && secure ? "none" : "lax",
     path: "/",
   };
+  if (domain) {
+    opts.domain = domain;
+  }
   if (typeof maxAge === "number") {
     opts.maxAge = maxAge;
   }
@@ -122,5 +185,19 @@ export const setTokenCookies = (res, accessToken, refreshToken, accessMode = "Br
 
   res.cookie("accessToken", accessToken, getAuthCookieOptions(req, accessMaxAge));
   res.cookie("refreshToken", refreshToken, getAuthCookieOptions(req, refreshMaxAge));
+};
+
+export const clearTokenCookies = (res, req = null) => {
+  const cookieOptions = getAuthCookieOptions(req);
+  const hostOnlyOptions = { ...cookieOptions };
+  delete hostOnlyOptions.domain;
+
+  ["accessToken", "refreshToken", "saasAdminToken"].forEach((name) => {
+    res.clearCookie(name, cookieOptions);
+    if (cookieOptions.domain) {
+      res.clearCookie(name, hostOnlyOptions);
+    }
+    res.clearCookie(name);
+  });
 };
 

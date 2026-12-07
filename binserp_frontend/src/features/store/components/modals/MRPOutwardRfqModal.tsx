@@ -86,18 +86,24 @@ export default function MRPOutwardRfqModal({
 
       if (initialItems && initialItems.length > 0) {
         setItems(initialItems.map((item: any) => {
-          const hasSec = Boolean(item.hasSecondaryUnit);
+          const hasSec = Boolean(item.hasSecondaryUnit && item.secondaryUnit);
           const secUnit = item.secondaryUnit || '';
           const convFactor = Number(item.conversionFactor) || 1;
-          const qty = Number(item.quantity) || 1;
+          const qty = Number(item.quantity ?? item.shortage ?? item.requiredQuantity) || 1;
           const secQty = Number(item.secondaryQuantity) || (hasSec && convFactor > 0 ? Number((qty / convFactor).toFixed(4)) : 0);
+          const rawType = String(item.itemType || item.category || 'rm').toLowerCase();
+          const normalizedType = rawType.includes('bo') || rawType.includes('bought')
+            ? 'bo'
+            : rawType.includes('consumable')
+            ? 'consumable'
+            : 'rm';
           return {
             planId: item.planId,
             sourceMRP: item.sourceMRP,
             materialId: item.materialId || item.material || '',
             materialName: item.materialName || '',
             materialCode: item.materialCode || '',
-            description: item.description || (item.sourceMRP ? `From MRP: ${item.sourceMRP}` : ''),
+            description: String(item.description || item.descriptions || '').trim(),
             quantity: qty,
             unit: item.unit || 'PCS',
             hasSecondaryUnit: hasSec,
@@ -105,7 +111,7 @@ export default function MRPOutwardRfqModal({
             conversionFactor: convFactor,
             secondaryQuantity: secQty,
             rateUnit: (item.rateUnit === 'secondary' && secUnit) ? 'secondary' : 'primary',
-            itemType: (item.itemType || 'rm').toLowerCase().includes('bo') || (item.category || '').toLowerCase().includes('bought') ? 'bo' : 'rm',
+            itemType: normalizedType,
             targetPrice: item.targetPrice || '',
             isBucket: Boolean(item.isBucket),
             sourceCutSizes: item.sourceCutSizes || [],
@@ -473,26 +479,36 @@ export default function MRPOutwardRfqModal({
                           </select>
                         </td>
                         <td className="px-3 py-2">
-                          <div className="space-y-1">
-                            <div className="flex items-center gap-1">
-                              <input
-                                type="number"
-                                min="0.001"
-                                step="any"
-                                value={item.quantity}
-                                onChange={e => handleItemChange(idx, 'quantity', parseFloat(e.target.value) || 0)}
-                                required
-                                placeholder="Qty"
-                                className="w-full px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-bold text-indigo-600 dark:text-indigo-400 text-xs"
-                              />
-                              <input
-                                type="text"
-                                value={item.unit}
-                                onChange={e => handleItemChange(idx, 'unit', e.target.value)}
-                                className="w-14 px-1.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 font-bold text-slate-600 dark:text-slate-400 text-center text-xs"
-                              />
-                            </div>
-                            {item.hasSecondaryUnit && (
+                          <div className="space-y-1.5">
+                            {item.hasSecondaryUnit && item.secondaryUnit && (
+                              <div className="flex items-center gap-1 p-0.5 bg-slate-100 dark:bg-slate-800 rounded-lg border border-slate-200 dark:border-slate-700 w-fit">
+                                <button
+                                  type="button"
+                                  onClick={() => handleItemChange(idx, 'rateUnit', 'primary')}
+                                  className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase transition-colors cursor-pointer ${
+                                    item.rateUnit !== 'secondary'
+                                      ? 'bg-indigo-600 text-white shadow-2xs'
+                                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
+                                  }`}
+                                  title="Use Primary UOM for RFQ & PDF"
+                                >
+                                  {item.unit || 'PCS'}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleItemChange(idx, 'rateUnit', 'secondary')}
+                                  className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase transition-colors cursor-pointer ${
+                                    item.rateUnit === 'secondary'
+                                      ? 'bg-cyan-600 text-white shadow-2xs'
+                                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
+                                  }`}
+                                  title="Use Secondary UOM for RFQ & PDF"
+                                >
+                                  {item.secondaryUnit}
+                                </button>
+                              </div>
+                            )}
+                            {item.hasSecondaryUnit && item.secondaryUnit && item.rateUnit === 'secondary' ? (
                               <div className="flex items-center gap-1">
                                 <input
                                   type="number"
@@ -500,12 +516,32 @@ export default function MRPOutwardRfqModal({
                                   step="any"
                                   value={item.secondaryQuantity || ''}
                                   onChange={e => handleItemChange(idx, 'secondaryQuantity', parseFloat(e.target.value) || 0)}
-                                  placeholder="Sec Qty"
-                                  className="w-full px-2 py-0.5 rounded-lg border border-cyan-300 dark:border-cyan-800 bg-cyan-50/50 dark:bg-cyan-950/30 font-semibold text-cyan-700 dark:text-cyan-300 text-[11px]"
+                                  required
+                                  placeholder="Qty"
+                                  className="w-full px-2 py-1 rounded-lg border border-cyan-300 dark:border-cyan-800 bg-cyan-50/50 dark:bg-cyan-950/30 font-bold text-cyan-700 dark:text-cyan-300 text-xs"
                                 />
-                                <span className="w-14 px-1.5 py-0.5 rounded-lg bg-cyan-100/60 dark:bg-cyan-900/60 text-cyan-700 dark:text-cyan-300 font-bold text-center text-[10px]">
+                                <span className="w-14 px-1.5 py-1 rounded-lg bg-cyan-100/70 dark:bg-cyan-900/60 text-cyan-700 dark:text-cyan-300 font-bold text-center text-xs shrink-0">
                                   {item.secondaryUnit}
                                 </span>
+                              </div>
+                            ) : (
+                              <div className="flex items-center gap-1">
+                                <input
+                                  type="number"
+                                  min="0.001"
+                                  step="any"
+                                  value={item.quantity}
+                                  onChange={e => handleItemChange(idx, 'quantity', parseFloat(e.target.value) || 0)}
+                                  required
+                                  placeholder="Qty"
+                                  className="w-full px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-bold text-indigo-600 dark:text-indigo-400 text-xs"
+                                />
+                                <input
+                                  type="text"
+                                  value={item.unit}
+                                  onChange={e => handleItemChange(idx, 'unit', e.target.value)}
+                                  className="w-14 px-1.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 font-bold text-slate-600 dark:text-slate-400 text-center text-xs"
+                                />
                               </div>
                             )}
                           </div>
@@ -543,7 +579,7 @@ export default function MRPOutwardRfqModal({
                         <td className="px-3 py-2">
                           <input
                             type="text"
-                            placeholder="Specifications or Source MRP"
+                            placeholder="Technical description / specifications"
                             value={item.description}
                             onChange={e => handleItemChange(idx, 'description', e.target.value)}
                             className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-400 text-xs"

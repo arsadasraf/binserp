@@ -3,77 +3,12 @@
 import { useEffect } from "react";
 import axios from "axios";
 import Swal from "sweetalert2";
-import { API_BASE_URL, getApiBaseUrl } from "@/src/utils/config";
+import { getApiBaseUrl } from "@/src/utils/config";
 import { clearSession, updateRefreshedTokens, COOKIE_AUTH_FLAG } from "@/src/lib/session";
 
 let isRefreshing = false;
 let failedQueue: any[] = [];
 let isSessionAlertActive = false;
-let isGlobalAuthPatched = false;
-
-const isPlaceholderBearer = (val: unknown): boolean => {
-  if (typeof val !== "string") return false;
-  const trimmed = val.trim();
-  return (
-    trimmed === `Bearer ${COOKIE_AUTH_FLAG}` ||
-    trimmed === "Bearer null" ||
-    trimmed === "Bearer undefined" ||
-    trimmed === "Bearer" ||
-    trimmed === "Bearer "
-  );
-};
-
-// Initialize global HttpOnly-cookie transport immediately at module load time (before any child useEffect fires)
-if (typeof window !== "undefined" && !isGlobalAuthPatched) {
-  isGlobalAuthPatched = true;
-  localStorage.removeItem("token");
-  localStorage.removeItem("refreshToken");
-
-  axios.defaults.withCredentials = true;
-  axios.interceptors.request.use((config) => {
-    config.withCredentials = true;
-    if (config.headers) {
-      const authVal = (config.headers as any).Authorization || (config.headers as any).authorization;
-      if (isPlaceholderBearer(authVal)) {
-        delete (config.headers as any).Authorization;
-        delete (config.headers as any).authorization;
-      }
-    }
-    return config;
-  });
-
-  const originalFetch = window.fetch.bind(window);
-  window.fetch = (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-    try {
-      const urlStr = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
-      const activeApiBase = getApiBaseUrl();
-      const isApiCall =
-        urlStr.startsWith("/api/") ||
-        urlStr.startsWith(API_BASE_URL) ||
-        urlStr.startsWith(activeApiBase) ||
-        urlStr.includes("/api/");
-
-      if (isApiCall) {
-        const nextInit: RequestInit = { ...(init || {}) };
-        if (!nextInit.credentials) {
-          nextInit.credentials = "include";
-        }
-        if (nextInit.headers) {
-          const hdrs = new Headers(nextInit.headers);
-          const authVal = hdrs.get("Authorization");
-          if (authVal && isPlaceholderBearer(authVal)) {
-            hdrs.delete("Authorization");
-            nextInit.headers = hdrs;
-          }
-        }
-        return originalFetch(input, nextInit);
-      }
-    } catch {
-      // Fallback to original fetch
-    }
-    return originalFetch(input, init);
-  };
-}
 
 const processQueue = (error: any, token: string | null = null) => {
   failedQueue.forEach(prom => {
@@ -88,8 +23,26 @@ const processQueue = (error: any, token: string | null = null) => {
 
 export default function AxiosInterceptorProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
-    // Ensure all axios requests send HttpOnly cookies
+    // Ensure all axios requests send cookies & valid Bearer token (exact v106 behavior)
     axios.defaults.withCredentials = true;
+
+    const reqInterceptor = axios.interceptors.request.use((config) => {
+      config.withCredentials = true;
+      if (typeof window !== "undefined") {
+        const storedToken = localStorage.getItem("token");
+        const existingAuth = (config.headers as any)?.Authorization || (config.headers as any)?.authorization;
+        if (existingAuth === `Bearer ${COOKIE_AUTH_FLAG}`) {
+          if (storedToken) {
+            (config.headers as any).Authorization = `Bearer ${storedToken}`;
+          } else {
+            delete (config.headers as any).Authorization;
+          }
+        } else if (!existingAuth && storedToken && config.headers) {
+          (config.headers as any).Authorization = `Bearer ${storedToken}`;
+        }
+      }
+      return config;
+    });
 
     const interceptor = axios.interceptors.response.use(
       (response) => response,
@@ -111,9 +64,12 @@ export default function AxiosInterceptorProvider({ children }: { children: React
             if (!isAnotherDeviceImmediate && !isForceTerminated && !isDeactivatedImmediate) {
               if (isRefreshing) {
                 try {
-                  await new Promise<string | null>((resolve, reject) => {
+                  const newTok = await new Promise<string | null>((resolve, reject) => {
                     failedQueue.push({ resolve, reject });
                   });
+                  if (newTok && originalRequest.headers) {
+                    originalRequest.headers.Authorization = `Bearer ${newTok}`;
+                  }
                   return axios(originalRequest);
                 } catch (err) {
                   return Promise.reject(err);
@@ -125,22 +81,27 @@ export default function AxiosInterceptorProvider({ children }: { children: React
 
               try {
                 const refreshUrl = `${getApiBaseUrl()}/api/auth/refresh`;
+                const storedRefreshToken = typeof window !== "undefined" ? localStorage.getItem("refreshToken") : null;
+
                 const refreshRes = await axios.post(
                   refreshUrl,
-                  {},
+                  storedRefreshToken ? { refreshToken: storedRefreshToken } : {},
                   { withCredentials: true }
                 );
 
+                const newToken = refreshRes.data?.token;
+                const newRefreshToken = refreshRes.data?.refreshToken;
                 const accessMode = refreshRes.data?.accessMode;
-                updateRefreshedTokens(undefined, undefined, accessMode);
 
-                if (originalRequest.headers) {
-                  delete originalRequest.headers.Authorization;
-                  delete originalRequest.headers.authorization;
+                if (newToken) {
+                  updateRefreshedTokens(newToken, newRefreshToken, accessMode);
+                  if (originalRequest.headers) {
+                    originalRequest.headers.Authorization = `Bearer ${newToken}`;
+                  }
                 }
 
                 isRefreshing = false;
-                processQueue(null, "success");
+                processQueue(null, newToken || "success");
                 return axios(originalRequest);
               } catch (refreshError: any) {
                 isRefreshing = false;
@@ -195,6 +156,7 @@ export default function AxiosInterceptorProvider({ children }: { children: React
     );
 
     return () => {
+      axios.interceptors.request.eject(reqInterceptor);
       axios.interceptors.response.eject(interceptor);
     };
   }, []);

@@ -1,16 +1,17 @@
 "use client";
 
-import { useEffect } from "react";
+import { useEffect, Suspense } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { persistSession } from "@/src/lib/session";
 import LoadingSpinner from "@/src/components/LoadingSpinner";
-import { Suspense } from "react";
 
 function AuthSuccessContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
 
   useEffect(() => {
+    const token = searchParams.get("token") || undefined;
+    const refreshToken = searchParams.get("refreshToken") || undefined;
     const userType = searchParams.get("type");
     const encodedData = searchParams.get("data");
 
@@ -18,22 +19,24 @@ function AuthSuccessContent() {
       try {
         const decodedData = JSON.parse(atob(encodedData));
 
-        // Clear query params from browser URL and history
+        // Clear sensitive query params from browser URL and history
         if (typeof window !== "undefined") {
           window.history.replaceState({}, document.title, window.location.pathname);
         }
 
-        // JWT tokens are already set as HttpOnly cookies by the backend OAuth callback
         persistSession({
+          token,
+          refreshToken,
           accessMode: decodedData?.deviceInfo?.accessMode,
           userType: userType as any,
           user: decodedData
         });
 
-        if (userType === "saasadmin") {
-          router.push("/binssaas/dashboard");
+        const target = userType === "saasadmin" ? "/binssaas/dashboard" : "/dashboard";
+        if (typeof window !== "undefined") {
+          window.location.replace(target);
         } else {
-          router.push("/dashboard");
+          router.replace(target);
         }
       } catch (error) {
         console.error("Failed to parse auth data", error);

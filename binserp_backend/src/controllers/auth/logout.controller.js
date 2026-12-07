@@ -5,7 +5,7 @@ import { employeeSchema } from "../../models/hr/index.js";
 import { Company } from "../../models/company/index.js";
 import { SaasAdmin } from "../../models/saasadmin/index.js";
 import { sessionHistorySchema } from "../../models/user/sessionHistory.model.js";
-import { parseDeviceInfo, getAuthCookieOptions } from "../../utils/token.js";
+import { parseDeviceInfo, clearTokenCookies } from "../../utils/token.js";
 import { clearCachedCompany } from "../../middlewares/auth.middleware.js";
 
 export const logout = async (req, res, next) => {
@@ -70,16 +70,7 @@ export const logout = async (req, res, next) => {
       }
     }
 
-    const cookieOptions = getAuthCookieOptions(req);
-
-    res.clearCookie("accessToken", cookieOptions);
-    res.clearCookie("refreshToken", cookieOptions);
-    res.clearCookie("saasAdminToken", cookieOptions);
-
-    // Additional fallback clearing without path parameter in case legacy cookies exist
-    res.clearCookie("accessToken");
-    res.clearCookie("refreshToken");
-    res.clearCookie("saasAdminToken");
+    clearTokenCookies(res, req);
 
     return res.status(200).json({ message: "Logged out successfully" });
   } catch (error) {

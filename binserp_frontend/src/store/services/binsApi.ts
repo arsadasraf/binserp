@@ -1,14 +1,26 @@
 import { createApi, fetchBaseQuery, BaseQueryFn, FetchArgs, FetchBaseQueryError } from "@reduxjs/toolkit/query/react";
-import { API_BASE_URL } from "@/src/utils/config";
+import { getApiBaseUrl } from "@/src/utils/config";
 import Swal from "sweetalert2";
 import { clearSession, updateRefreshedTokens } from "@/src/lib/session";
 
-const baseUrl = API_BASE_URL;
+const dynamicBaseQuery: BaseQueryFn<string | FetchArgs, unknown, FetchBaseQueryError> = async (args, api, extraOptions) => {
+  const rawBaseQuery = fetchBaseQuery({
+    baseUrl: getApiBaseUrl(),
+    credentials: "include",
+    prepareHeaders: (headers) => {
+      if (typeof window !== "undefined") {
+        const token = localStorage.getItem("token");
+        if (token) {
+          headers.set("Authorization", `Bearer ${token}`);
+        }
+      }
+      return headers;
+    },
+  });
+  return rawBaseQuery(args, api, extraOptions);
+};
 
-const baseQuery = fetchBaseQuery({
-  baseUrl,
-  credentials: "include", // Send HttpOnly cookies automatically — zero localStorage tokens
-});
+const baseQuery = dynamicBaseQuery;
 
 // Mutex to prevent multiple simultaneous refresh calls
 let isRefreshing = false;
@@ -71,21 +83,23 @@ const customBaseQuery: BaseQueryFn<string | FetchArgs, unknown, FetchBaseQueryEr
       isRefreshing = true;
 
       try {
-        // Attempt silent HttpOnly-cookie refresh (browser sends HttpOnly refreshToken automatically)
+        // Attempt token refresh (pass refreshToken from localStorage as fallback if cookie is blocked — exact v106 behavior)
+        const storedRefreshToken = typeof window !== "undefined" ? localStorage.getItem("refreshToken") : null;
         const refreshResult = await baseQuery({
           url: '/api/auth/refresh',
           method: 'POST',
+          body: storedRefreshToken ? { refreshToken: storedRefreshToken } : undefined,
         }, api, extraOptions);
 
         if (refreshResult.data) {
           const rData = refreshResult.data as any;
-          updateRefreshedTokens(undefined, undefined, rData?.accessMode);
-          // Success! Process queued requests and retry the original one
+          if (rData?.token && typeof window !== "undefined") {
+            updateRefreshedTokens(rData.token, rData.refreshToken, rData.accessMode);
+          }
           isRefreshing = false;
-          processQueue(null, "success");
+          processQueue(null, rData?.token || "success");
           return await baseQuery(args, api, extraOptions);
         } else {
-          // Refresh failed (e.g. refresh token expired)
           throw new Error("Refresh failed");
         }
       } catch (refreshError) {
