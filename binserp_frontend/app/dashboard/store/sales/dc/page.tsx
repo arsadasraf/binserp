@@ -54,7 +54,7 @@ export default function SalesDCPage() {
   if (dcLoading) return <LoadingSpinner />;
 
   return (
-    <div className="space-y-4">
+    <div className="flex-1 min-h-0 flex flex-col gap-3 overflow-hidden">
       <DCTable
         data={dcList}
         companyInfo={companyInfo}

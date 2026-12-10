@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import Link from 'next/link';
-import { Edit2, Trash2, Download, Truck, FileText, Search, User, Calendar, X, Eye, Plus, Clock, Lock, Coins, TrendingUp, Globe, ChevronDown, ChevronUp, RotateCcw, Tag, Settings, IndianRupee, Filter, LayoutGrid, ShieldCheck } from 'lucide-react';
+import { Edit2, Trash2, Download, Truck, FileText, Search, User, Calendar, X, Eye, Plus, Clock, Lock, Coins, TrendingUp, Globe, ChevronDown, ChevronUp, RotateCcw, Tag, Settings, IndianRupee, Filter, LayoutGrid, ShieldCheck, FileSpreadsheet } from 'lucide-react';
 import { CompanyInfo } from "@/src/features/store/types/store.types";
 import { download4CopyPDF, downloadFrontendExcel, downloadInvoiceExcelDocument } from '@/src/utils/frontendDocumentHelper';
 import { getCurrencySymbol, normalizeCurrencyCode } from '@/src/utils/currencyHelper';
@@ -9,8 +9,9 @@ import { useTimeLockPolicy } from '@/src/hooks/useTimeLockPolicy';
 import InvoicePreviewModal from '../modals/InvoicePreviewModal';
 import EWayBillHelperModal from '../modals/EWayBillHelperModal';
 import SearchableMultiSelect from '../SearchableMultiSelect';
-import { showDestructiveConfirm, showWarningDialog, showInfoDialog } from '@/src/features/store/utils/storeDialogHelper';
+import { showDestructiveConfirm, showWarningDialog, showInfoDialog, showSuccessToast } from '@/src/features/store/utils/storeDialogHelper';
 import { isSpaceFreeMatch } from '@/src/utils/spaceFreeSearchHelper';
+import { exportSalesInvoicesToExcel } from '@/src/utils/salesTabsExcelHelper';
 
 interface BillingTableProps {
     data: any[];
@@ -76,6 +77,7 @@ export default function BillingTable({ data = [], companyInfo, onEdit, onDelete,
     const [debouncedSearch, setDebouncedSearch] = useState("");
     const [selectedInvoiceType, setSelectedInvoiceType] = useState<'all' | 'sales' | 'jobwork' | 'service'>('all');
     const [selectedCustomerFilters, setSelectedCustomerFilters] = useState<string[]>([]);
+    const [isExportingExcel, setIsExportingExcel] = useState<boolean>(false);
     const [dateFilterPreset, setDateFilterPreset] = useState<DateFilterPreset>('last2months');
     const [selectedMonth, setSelectedMonth] = useState(getCurrentMonth);
     const [selectedDay, setSelectedDay] = useState("");
@@ -436,10 +438,10 @@ export default function BillingTable({ data = [], companyInfo, onEdit, onDelete,
     }, [showDashboard, filteredData, currentMonthStr, convertToINR]);
 
     return (
-        <div className="w-full space-y-4 animate-in fade-in duration-300">
+        <div className="w-full flex-1 min-h-0 flex flex-col gap-3 overflow-hidden animate-in fade-in duration-300">
             {/* Executive KPI Overview (Lazy-computed only when opened) */}
             {showDashboard && billingKPIs && (
-                <div className="space-y-3">
+                <div className="space-y-3 shrink-0">
                     {/* Top Dashboard Header with Title and Accessible Hide / Collapse Button */}
                         <div className="flex items-center justify-between pb-1 px-1">
                             <div className="flex items-center gap-2">
@@ -760,6 +762,37 @@ export default function BillingTable({ data = [], companyInfo, onEdit, onDelete,
                             <span className="hidden sm:inline">{showDashboard ? "Hide" : "Dashboard"}</span>
                         </button>
 
+                        <button
+                            type="button"
+                            disabled={isExportingExcel || filteredData.length === 0}
+                            onClick={async () => {
+                                if (filteredData.length === 0) return;
+                                setIsExportingExcel(true);
+                                try {
+                                    await exportSalesInvoicesToExcel({
+                                        invoices: filteredData,
+                                        companyInfo,
+                                        filters: {
+                                            searchTerm,
+                                            invoiceType: selectedInvoiceType,
+                                            dateLabel: dateFilterPreset,
+                                            customerCount: selectedCustomerFilters.length,
+                                        },
+                                    });
+                                    showSuccessToast(`Exported ${filteredData.length} Invoice(s) to Excel`);
+                                } catch (err) {
+                                    console.error('Failed to export Invoices:', err);
+                                } finally {
+                                    setIsExportingExcel(false);
+                                }
+                            }}
+                            title={`Export ${filteredData.length} filtered Invoice(s) to Excel`}
+                            className="px-2.5 sm:px-3 py-1.5 sm:py-2 bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/50 dark:hover:bg-emerald-900/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 font-bold text-xs rounded-xl shadow-2xs transition-all flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed"
+                        >
+                            <FileSpreadsheet size={15} />
+                            <span className="hidden sm:inline">{isExportingExcel ? 'Exporting...' : 'Export Excel'}</span>
+                        </button>
+
                         {onAddBill && (
                             <button
                                 type="button"
@@ -914,13 +947,13 @@ export default function BillingTable({ data = [], companyInfo, onEdit, onDelete,
                 </div>
             ) : (
                 <>
-                    {/* Desktop Table View - Scrollable with Sticky Header */}
-                    <div className="hidden md:block overflow-x-auto overflow-y-auto max-h-[calc(100vh-270px)] min-h-[350px] rounded-2xl border border-gray-200 dark:border-slate-800 shadow-sm bg-white dark:bg-slate-900">
+                    {/* Desktop Table View - Single Scrollable List with Sticky Column & Row Headers */}
+                    <div className="hidden md:block flex-1 min-h-0 overflow-auto rounded-2xl border border-gray-200 dark:border-slate-800 shadow-sm bg-white dark:bg-slate-900">
                         <table className="min-w-full divide-y divide-gray-200 dark:divide-slate-800">
-                            <thead className="sticky top-0 z-10 bg-indigo-50/90 dark:bg-slate-800 border-b border-indigo-100 dark:border-slate-700 shadow-2xs">
+                            <thead className="sticky top-0 z-20 bg-indigo-50 dark:bg-slate-800 border-b border-indigo-100 dark:border-slate-700 shadow-2xs">
                                 <tr>
                                     <th className="px-6 py-3.5 text-left font-semibold text-indigo-900 dark:text-indigo-200 text-xs tracking-wider uppercase">S.No</th>
-                                    <th className="px-6 py-3.5 text-left font-semibold text-indigo-900 dark:text-indigo-200 text-xs tracking-wider uppercase">{isPurchase ? "Bill / Invoice #" : "Invoice Number"}</th>
+                                    <th className="px-6 py-3.5 text-left font-semibold text-indigo-900 dark:text-indigo-200 text-xs tracking-wider uppercase sticky top-0 left-0 z-30 bg-indigo-50 dark:bg-slate-800 border-r border-indigo-100 dark:border-slate-700">{isPurchase ? "Bill / Invoice #" : "Invoice Number"}</th>
                                     {!isPurchase && (
                                         <th className="px-4 py-3.5 text-center font-semibold text-indigo-900 dark:text-indigo-200 text-xs tracking-wider uppercase">Invoice Type</th>
                                     )}
@@ -937,7 +970,7 @@ export default function BillingTable({ data = [], companyInfo, onEdit, onDelete,
                                 {paginatedData.map((item, idx) => (
                                     <tr key={item._id} className="hover:bg-indigo-50/50 dark:hover:bg-slate-800/40 transition-colors">
                                         <td className="px-6 py-4 text-sm font-medium text-slate-500">{(pageSize > 0 ? (page - 1) * pageSize : 0) + idx + 1}</td>
-                                        <td className="px-6 py-4 font-mono text-sm font-extrabold text-indigo-600 dark:text-indigo-400">
+                                        <td className="px-6 py-4 font-mono text-sm font-extrabold text-indigo-600 dark:text-indigo-400 sticky left-0 z-10 bg-white dark:bg-slate-900 border-r border-slate-100 dark:border-slate-800 whitespace-nowrap">
                                             <span 
                                                 onClick={() => setSelectedInvoicePreview(item)} 
                                                 className="cursor-pointer hover:underline flex items-center gap-1.5"
@@ -1127,7 +1160,7 @@ export default function BillingTable({ data = [], companyInfo, onEdit, onDelete,
                     </div>
 
                     {/* Mobile Card View - Scrollable */}
-                    <div className="md:hidden flex flex-col gap-3 p-2 pb-28 sm:pb-20 max-h-[calc(100vh-270px)] overflow-y-auto">
+                    <div className="md:hidden flex-1 min-h-0 overflow-y-auto flex flex-col gap-3 p-2">
                         {paginatedData.map((item) => (
                             <div key={item._id} className="bg-white dark:bg-slate-900 p-4 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-800 flex flex-col gap-3">
                                 <div className="flex justify-between items-start border-b border-slate-100 dark:border-slate-800 pb-2">

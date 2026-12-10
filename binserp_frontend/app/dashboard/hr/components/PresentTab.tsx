@@ -1,7 +1,7 @@
 "use client";
 
 import { getSessionAuthFlag } from "@/src/lib/session";
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo } from "react";
 import axios from "axios";
 import { UserCheck, Clock, Calendar, Search, FileDown, FileSpreadsheet, RotateCcw, Loader2 } from "lucide-react";
 import { API_BASE_URL } from "@/src/utils/config";
@@ -13,6 +13,7 @@ import {
     exportMonthlyAttendanceExcel,
     exportMonthlyAttendancePDF
 } from "@/src/utils/monthlyAttendanceExportHelper";
+import TablePaginationBar from "@/src/components/TablePaginationBar";
 
 interface AttendanceRecord {
     _id: string;
@@ -60,6 +61,8 @@ export default function PresentTab() {
     const [selectedDesignation, setSelectedDesignation] = useState("all");
     const [selectedEmployeeType, setSelectedEmployeeType] = useState("all");
     const [isExporting, setIsExporting] = useState(false);
+    const [currentPage, setCurrentPage] = useState(1);
+    const [pageSize, setPageSize] = useState(50);
 
     // Default to current month YYYY-MM
     const getCurrentMonth = () => {
@@ -197,7 +200,15 @@ export default function PresentTab() {
             );
         }
         setFilteredAttendance(filtered);
+        setCurrentPage(1);
     }, [searchTerm, statusFilter, selectedDepartment, selectedDesignation, selectedEmployeeType, attendance, employees]);
+
+    const totalPages = Math.max(1, Math.ceil(filteredAttendance.length / pageSize));
+    const paginatedAttendance = useMemo(() => {
+        const safePage = Math.min(Math.max(1, currentPage), totalPages);
+        const start = (safePage - 1) * pageSize;
+        return filteredAttendance.slice(start, start + pageSize);
+    }, [filteredAttendance, currentPage, pageSize, totalPages]);
 
     const fetchAttendance = async () => {
         try {
@@ -641,12 +652,13 @@ export default function PresentTab() {
                                     </tr>
                                 </thead>
                                 <tbody className="bg-white dark:bg-slate-800 divide-gray-100 divide-y">
-                                    {filteredAttendance.map((record, idx) => {
+                                    {paginatedAttendance.map((record, idx) => {
                                         const statusInfo = getStatusInfo(record);
+                                        const serialNo = (currentPage - 1) * pageSize + idx + 1;
                                         return (
                                             <tr key={record._id} className="dark:hover:bg-slate-700 hover:bg-gray-50 transition-colors">
                                                 <td className="px-4 py-4 text-center font-mono text-xs text-gray-400 dark:text-gray-500 font-semibold">
-                                                    {idx + 1}
+                                                    {serialNo}
                                                 </td>
                                                 <td className="dark:text-gray-300 px-6 py-4 text-gray-600 text-sm whitespace-nowrap">
                                                     {new Date(record.date).toLocaleDateString()}
@@ -725,14 +737,15 @@ export default function PresentTab() {
 
                         {/* Mobile Card View */}
                         <div className="flex flex-col gap-3 md:hidden p-4">
-                            {filteredAttendance.map((record, idx) => {
+                            {paginatedAttendance.map((record, idx) => {
                                 const statusInfo = getStatusInfo(record);
+                                const serialNo = (currentPage - 1) * pageSize + idx + 1;
                                 return (
                                     <div key={record._id} className="bg-white border border-gray-100 dark:bg-slate-800 dark:border-slate-700 flex flex-col gap-3 p-4 rounded-xl shadow-sm">
                                         <div className="flex items-start justify-between">
                                             <div className="flex items-center gap-2">
                                                 <span className="w-6 h-6 rounded-full bg-gray-100 dark:bg-slate-700 text-gray-500 dark:text-gray-400 font-mono text-[11px] font-bold flex items-center justify-center shrink-0">
-                                                    {idx + 1}
+                                                    {serialNo}
                                                 </span>
                                                 <div>
                                                     <h4 className="dark:text-white font-bold text-gray-900">{record.employee?.name || "Unknown"}</h4>
@@ -800,6 +813,19 @@ export default function PresentTab() {
                                 );
                             })}
                         </div>
+
+                        {/* 50-Row Default Pagination Bar */}
+                        <TablePaginationBar
+                            currentPage={currentPage}
+                            pageSize={pageSize}
+                            totalItems={filteredAttendance.length}
+                            onPageChange={setCurrentPage}
+                            onPageSizeChange={(size) => {
+                                setPageSize(size);
+                                setCurrentPage(1);
+                            }}
+                            itemLabel="records"
+                        />
                     </>
                 )}
             </div>

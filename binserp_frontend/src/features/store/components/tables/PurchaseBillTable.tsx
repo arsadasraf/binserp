@@ -1,5 +1,6 @@
 import { getSessionAuthFlag } from "@/src/lib/session";
 import React, { useState, useMemo, useRef, useEffect } from 'react';
+import TablePaginationBar from '@/src/components/TablePaginationBar';
 import { 
   Search, 
   Calendar, 
@@ -198,6 +199,22 @@ export default function PurchaseBillTable({
     }
     return list;
   }, [bills, colFilters, tableSortConfig, isApprovalRequired]);
+
+  // 50-Row Default Pagination for Purchase Bills
+  const [currentPage, setCurrentPage] = useState<number>(1);
+  const [pageSize, setPageSize] = useState<number>(50);
+  const totalPages = Math.max(1, Math.ceil(displayedBills.length / pageSize));
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [colFilters, tableSortConfig, selectedBillType, startDate, endDate, selectedVendorId, selectedStatus, selectedCategory, searchTerm, pageSize]);
+  useEffect(() => {
+    if (currentPage > totalPages) setCurrentPage(1);
+  }, [displayedBills.length, totalPages, currentPage]);
+  const paginatedBills = useMemo(() => {
+    const safePage = Math.min(Math.max(1, currentPage), totalPages);
+    const start = (safePage - 1) * pageSize;
+    return displayedBills.slice(start, start + pageSize);
+  }, [displayedBills, currentPage, pageSize, totalPages]);
 
   // Dashboard is hidden by default per user specification (KPIs only calculate when opened)
   const [showDashboard, setShowDashboard] = useState<boolean>(false);
@@ -548,8 +565,12 @@ export default function PurchaseBillTable({
     return `${y}-${m}-${day}`;
   };
 
+  // Explicit Custom Range mode flag so picking "Custom Range..." stays open even if current dates match a preset
+  const [isCustomDateMode, setIsCustomDateMode] = useState<boolean>(false);
+
   // Active date preset for dropdown select
   const activeDatePreset = useMemo(() => {
+    if (isCustomDateMode) return 'custom';
     if (!startDate && !endDate) return 'all';
     const now = new Date();
     const todayStr = formatLocalYMD(now);
@@ -565,10 +586,15 @@ export default function PurchaseBillTable({
     const past30 = formatLocalYMD(new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000));
     if (startDate === past30 && endDate === todayStr) return 'last30Days';
     return 'custom';
-  }, [startDate, endDate]);
+  }, [isCustomDateMode, startDate, endDate]);
 
   const handleDateDropdownChange = (val: string) => {
     const now = new Date();
+    if (val === 'custom') {
+      setIsCustomDateMode(true);
+      return;
+    }
+    setIsCustomDateMode(false);
     if (val === 'all') {
       onDateChange('', '');
     } else if (val === 'today') {
@@ -589,11 +615,6 @@ export default function PurchaseBillTable({
       const past = formatLocalYMD(new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000));
       const today = formatLocalYMD(now);
       onDateChange(past, today);
-    } else if (val === 'custom') {
-      if (!startDate && !endDate) {
-        const today = formatLocalYMD(now);
-        onDateChange(today, today);
-      }
     }
   };
 
@@ -841,7 +862,7 @@ export default function PurchaseBillTable({
   };
 
   return (
-    <div className="space-y-2.5">
+    <div className="flex-1 min-h-0 flex flex-col gap-2.5 overflow-hidden">
       {/* Sync Status Banner */}
       {syncMessage && (
         <div className="p-2.5 bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200 dark:border-indigo-800 rounded-xl text-xs text-indigo-700 dark:text-indigo-300 flex items-center justify-between animate-in fade-in">
@@ -1193,7 +1214,10 @@ export default function PurchaseBillTable({
             />
             <button
               type="button"
-              onClick={() => onDateChange('', '')}
+              onClick={() => {
+                setIsCustomDateMode(false);
+                onDateChange('', '');
+              }}
               className="p-1 text-slate-400 hover:text-rose-500 cursor-pointer active:scale-95 shrink-0"
               title="Clear date range"
             >
@@ -1219,7 +1243,7 @@ export default function PurchaseBillTable({
             </div>
           </div>
         ) : (
-          displayedBills.map((bill, index) => {
+          paginatedBills.map((bill, index) => {
             const isExpanded = Boolean(expandedCardBillIds[bill._id]);
             const itemsCount = bill.items?.length || 0;
             const firstItem = bill.items?.[0];
@@ -1523,14 +1547,14 @@ export default function PurchaseBillTable({
         )}
       </div>
 
-      {/* Desktop Table Section: Scrollable Viewport with Sticky Header (>= md) */}
-      <div className="hidden md:flex flex-col bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-2xs overflow-hidden">
-        <div className="overflow-auto max-h-[calc(100vh-215px)] min-h-[380px] custom-scrollbar">
+      {/* Desktop Table Section: Single Scrollable List with Sticky Column & Row Headers (>= md) */}
+      <div className="hidden md:flex flex-col flex-1 min-h-0 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-2xs overflow-hidden">
+        <div className="flex-1 min-h-0 overflow-auto">
           <table className="w-full text-left border-collapse text-xs">
-            <thead className="sticky top-0 z-10 bg-slate-100/95 dark:bg-slate-800/95 backdrop-blur-xs shadow-2xs border-b border-slate-200 dark:border-slate-700">
+            <thead className="sticky top-0 z-20 bg-slate-100 dark:bg-slate-800 shadow-2xs border-b border-slate-200 dark:border-slate-700">
               <tr className="text-slate-600 dark:text-slate-400 text-[11px] font-bold uppercase tracking-wider">
                 <th className="py-3 px-3 w-10 text-center">#</th>
-                <th className="py-3 px-3 min-w-[140px]">
+                <th className="py-3 px-3 min-w-[140px] sticky top-0 left-0 z-30 bg-slate-100 dark:bg-slate-800 border-r border-slate-200/80 dark:border-slate-700/80">
                   <ColumnFilter
                     column="billNumber"
                     title="Bill # & Date"
@@ -1649,7 +1673,7 @@ export default function PurchaseBillTable({
                   </td>
                 </tr>
               ) : (
-                displayedBills.map((bill, index) => {
+                paginatedBills.map((bill, index) => {
                   const itemsCount = bill.items?.length || 0;
                   const firstItem = bill.items?.[0];
 
@@ -1659,7 +1683,7 @@ export default function PurchaseBillTable({
                       <td className="py-3 px-3 text-center text-slate-400 font-bold">{index + 1}</td>
 
                       {/* Bill # & Date */}
-                      <td className="py-3 px-3">
+                      <td className="py-3 px-3 sticky left-0 z-10 bg-white dark:bg-slate-900 border-r border-slate-100 dark:border-slate-800">
                         <div className="font-mono font-bold text-indigo-600 dark:text-indigo-400 text-xs">
                           {bill.billNumber}
                         </div>
@@ -2001,6 +2025,23 @@ export default function PurchaseBillTable({
           </table>
         </div>
       </div>
+
+      {/* 50-Row Default Pagination Bar (Desktop & Mobile) */}
+      {!loading && displayedBills.length > 0 && (
+        <div className="rounded-2xl overflow-hidden border border-slate-200/80 dark:border-slate-800 shadow-2xs">
+          <TablePaginationBar
+            currentPage={currentPage}
+            pageSize={pageSize}
+            totalItems={displayedBills.length}
+            onPageChange={setCurrentPage}
+            onPageSizeChange={(size) => {
+              setPageSize(size);
+              setCurrentPage(1);
+            }}
+            itemLabel="bills"
+          />
+        </div>
+      )}
 
       {/* Record Payment & Terms Modal */}
       {selectedBillForPayment && (

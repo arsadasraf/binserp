@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { 
   Package, Eye, Calendar, Building2, Layers, CheckCircle2, 
   Clock, ArrowUpDown, ExternalLink, FileText, CheckCircle, 
@@ -8,6 +8,7 @@ import {
   TrendingUp, AlertCircle, ChevronUp, LayoutGrid
 } from 'lucide-react';
 import { isSpaceFreeMatch } from '@/src/utils/spaceFreeSearchHelper';
+import TablePaginationBar from '@/src/components/TablePaginationBar';
 
 export interface MRPItemWiseViewProps {
   mrpPlans: any[];
@@ -284,6 +285,19 @@ export default function MRPItemWiseView({
     });
   }, [aggregatedItems, searchTerm, statusFilter]);
 
+  const [currentPage, setCurrentPage] = useState<number>(1);
+  const [pageSize, setPageSize] = useState<number>(50);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [filteredItems.length, searchTerm, statusFilter, pageSize]);
+
+  const paginatedItems = useMemo(() => {
+    if (pageSize <= 0) return filteredItems;
+    const start = (currentPage - 1) * pageSize;
+    return filteredItems.slice(start, start + pageSize);
+  }, [filteredItems, currentPage, pageSize]);
+
   // KPI Metrics
   const metrics = useMemo(() => {
     const totalItems = aggregatedItems.length;
@@ -456,7 +470,7 @@ export default function MRPItemWiseView({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-                  {filteredItems.map((item, idx) => (
+                  {paginatedItems.map((item, idx) => (
                     <tr
                       key={item.id}
                       onClick={() => setSelectedItemForPreview(item)}
@@ -550,7 +564,7 @@ export default function MRPItemWiseView({
 
             {/* Dedicated Native Mobile Cards View */}
             <div className="md:hidden flex-1 min-h-0 overflow-y-auto p-2.5 space-y-2.5 divide-y divide-slate-100 dark:divide-slate-800/80">
-              {filteredItems.map((item) => (
+              {paginatedItems.map((item) => (
                 <div
                   key={`mob-${item.id}`}
                   onClick={() => setSelectedItemForPreview(item)}
@@ -608,6 +622,17 @@ export default function MRPItemWiseView({
             </div>
           </>
         )}
+        <TablePaginationBar
+          totalItems={filteredItems.length}
+          currentPage={currentPage}
+          pageSize={pageSize}
+          onPageChange={setCurrentPage}
+          onPageSizeChange={(size) => {
+            setPageSize(size);
+            setCurrentPage(1);
+          }}
+          itemLabel="items"
+        />
       </div>
 
       {/* Clickable Preview Modal: Shows All Details & Linked MRP Plans for Selected Item */}

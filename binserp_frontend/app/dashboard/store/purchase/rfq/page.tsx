@@ -26,7 +26,7 @@ export default function OutwardRfqPage() {
   if (!token) return <LoadingSpinner />;
 
   return (
-    <div className="space-y-4">
+    <div className="flex-1 min-h-0 flex flex-col gap-3 overflow-hidden">
       {errorMsg && (
         <div className="p-4 bg-red-50 text-red-700 border border-red-200 rounded-xl text-xs font-bold flex justify-between items-center">
           <span>{errorMsg}</span>

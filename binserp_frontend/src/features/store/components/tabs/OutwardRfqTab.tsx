@@ -3,6 +3,7 @@ import { Send, Plus, Search, Calendar, User, Eye, FileText, CheckCircle2, Clock,
 import * as XLSX from 'xlsx';
 import { apiGet, apiPost, apiPut, apiDelete } from '@/src/lib/api';
 import SearchableSelect from '../SearchableSelect';
+import TablePaginationBar from '@/src/components/TablePaginationBar';
 import { generateFrontendRfqPDF } from '@/src/utils/frontendPdfHelper';
 import MasterExcelImportModal from '../modals/MasterExcelImportModal';
 import { downloadMasterExcelTemplate } from '@/src/utils/excelMasterHelper';
@@ -453,8 +454,24 @@ export default function OutwardRfqTab({ token, onError, onSuccess }: OutwardRfqT
         });
     }, [rfqs, searchTerm, filterStatus, filterVendor, vendors]);
 
+    // 50-Row Default Pagination for Outward RFQ
+    const [currentPage, setCurrentPage] = useState<number>(1);
+    const [pageSize, setPageSize] = useState<number>(50);
+    const totalPages = Math.max(1, Math.ceil(filteredRfqs.length / pageSize));
+    useEffect(() => {
+        setCurrentPage(1);
+    }, [searchTerm, filterStatus, filterVendor, pageSize]);
+    useEffect(() => {
+        if (currentPage > totalPages) setCurrentPage(1);
+    }, [filteredRfqs.length, totalPages, currentPage]);
+    const paginatedRfqs = useMemo(() => {
+        const safePage = Math.min(Math.max(1, currentPage), totalPages);
+        const start = (safePage - 1) * pageSize;
+        return filteredRfqs.slice(start, start + pageSize);
+    }, [filteredRfqs, currentPage, pageSize, totalPages]);
+
     return (
-        <div className="space-y-4 animate-in fade-in duration-300">
+        <div className="flex-1 min-h-0 flex flex-col gap-3 overflow-hidden animate-in fade-in duration-300">
             
             {/* Search, Filter & Action Toolbar */}
             <div className="bg-white dark:bg-slate-900 p-3 sm:p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm flex flex-col xl:flex-row justify-between items-stretch xl:items-center gap-3">
@@ -523,13 +540,13 @@ export default function OutwardRfqTab({ token, onError, onSuccess }: OutwardRfqT
                 </div>
             ) : (
                 /* Table & Mobile Card Views */
-                <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-sm">
-                    {/* Desktop Table View - Scrollable with Sticky Header */}
-                    <div className="hidden md:block overflow-x-auto overflow-y-auto max-h-[calc(100vh-230px)] min-h-[350px]">
+                <div className="flex-1 min-h-0 flex flex-col bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-sm">
+                    {/* Desktop Table View - Single Scrollable List with Sticky Column & Row Headers */}
+                    <div className="hidden md:block flex-1 min-h-0 overflow-auto">
                         <table className="w-full text-sm text-left border-collapse relative">
-                            <thead className="sticky top-0 z-10 bg-slate-100 dark:bg-slate-800 shadow-2xs text-xs font-bold text-slate-600 dark:text-slate-400 uppercase tracking-wider border-b border-slate-200 dark:border-slate-700">
+                            <thead className="sticky top-0 z-20 bg-slate-100 dark:bg-slate-800 shadow-2xs text-xs font-bold text-slate-600 dark:text-slate-400 uppercase tracking-wider border-b border-slate-200 dark:border-slate-700">
                                 <tr className="bg-slate-100 dark:bg-slate-800">
-                                    <th className="px-4 py-3.5 bg-slate-100 dark:bg-slate-800">RFQ Number</th>
+                                    <th className="px-4 py-3.5 sticky top-0 left-0 z-30 bg-slate-100 dark:bg-slate-800 border-r border-slate-200/80 dark:border-slate-700/80">RFQ Number</th>
                                     <th className="px-4 py-3.5 bg-slate-100 dark:bg-slate-800">Target Items</th>
                                     <th className="px-4 py-3.5 text-center bg-slate-100 dark:bg-slate-800">Due Date</th>
                                     <th className="px-4 py-3.5 text-center bg-slate-100 dark:bg-slate-800">Vendors</th>
@@ -539,9 +556,9 @@ export default function OutwardRfqTab({ token, onError, onSuccess }: OutwardRfqT
                                 </tr>
                             </thead>
                             <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-                                {filteredRfqs.map((rfq) => (
+                                {paginatedRfqs.map((rfq) => (
                                     <tr key={rfq._id || rfq.rfqNumber} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/50 transition-colors">
-                                        <td className="px-4 py-3.5 font-mono font-bold text-cyan-600 dark:text-cyan-400">
+                                        <td className="px-4 py-3.5 font-mono font-bold text-cyan-600 dark:text-cyan-400 sticky left-0 z-10 bg-white dark:bg-slate-900 border-r border-slate-100 dark:border-slate-800 whitespace-nowrap">
                                             {rfq.rfqNumber}
                                             <span className="block text-[10px] text-slate-400 font-sans font-normal">{new Date(rfq.createdAt || Date.now()).toLocaleDateString('en-GB')}</span>
                                         </td>
@@ -637,8 +654,8 @@ export default function OutwardRfqTab({ token, onError, onSuccess }: OutwardRfqT
                     </div>
 
                     {/* Mobile Card View */}
-                    <div className="block md:hidden p-3 space-y-3 pb-28 sm:pb-20 bg-gray-50/50 dark:bg-slate-900/40 overflow-y-auto max-h-[calc(100vh-240px)]">
-                        {filteredRfqs.map((rfq) => (
+                    <div className="block md:hidden flex-1 min-h-0 overflow-y-auto p-3 space-y-3 bg-gray-50/50 dark:bg-slate-900/40">
+                        {paginatedRfqs.map((rfq) => (
                             <div key={rfq._id || rfq.rfqNumber} className="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-200 dark:border-slate-800 shadow-sm space-y-3">
                                 <div className="flex justify-between items-start">
                                     <div>
@@ -729,6 +746,19 @@ export default function OutwardRfqTab({ token, onError, onSuccess }: OutwardRfqT
                             </div>
                         ))}
                     </div>
+
+                    {/* 50-Row Default Pagination Bar */}
+                    <TablePaginationBar
+                        currentPage={currentPage}
+                        pageSize={pageSize}
+                        totalItems={filteredRfqs.length}
+                        onPageChange={setCurrentPage}
+                        onPageSizeChange={(size) => {
+                            setPageSize(size);
+                            setCurrentPage(1);
+                        }}
+                        itemLabel="RFQs"
+                    />
                 </div>
             )}
 

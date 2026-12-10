@@ -23,6 +23,7 @@ import MasterExcelImportModal from '../modals/MasterExcelImportModal';
 import { downloadMasterExcelTemplate } from '@/src/utils/excelMasterHelper';
 import OutwardPOItemWiseView from '../views/OutwardPOItemWiseView';
 import ColumnFilter from './ColumnFilter';
+import TablePaginationBar from '@/src/components/TablePaginationBar';
 import { useTimeLockPolicy } from '@/src/hooks/useTimeLockPolicy';
 import { useStoreApprovalSettings } from '@/src/hooks/useStoreApprovalSettings';
 import { resolveLineItemDisplay } from '@/src/utils/dualUomHelper';
@@ -208,6 +209,7 @@ export default function POTable({ data = [], onEdit, onDelete, onCreatePO, vendo
     });
     const [startDate, setStartDate] = useState<string>(() => getLastTwoMonthsRange().start);
     const [endDate, setEndDate] = useState<string>(() => getLastTwoMonthsRange().end);
+    const [explicitDatePreset, setExplicitDatePreset] = useState<string | null>(null);
 
     // Column Filters (Excel-style)
     const [poTypeFilter, setPoTypeFilter] = useState<'all' | 'standard' | 'jobwork' | 'service'>('all');
@@ -880,6 +882,7 @@ export default function POTable({ data = [], onEdit, onDelete, onCreatePO, vendo
 
     const handleResetDateFilter = () => {
         setDateMode('all');
+        setExplicitDatePreset(null);
         setSelectedDay('');
         setSelectedMonth('');
         setStartDate('');
@@ -887,6 +890,9 @@ export default function POTable({ data = [], onEdit, onDelete, onCreatePO, vendo
     };
 
     const activeDateDropdownValue = useMemo(() => {
+        if (explicitDatePreset === 'range' && dateMode === 'range') return 'range';
+        if (explicitDatePreset === 'custom_day' && dateMode === 'day') return 'custom_day';
+        if (explicitDatePreset === 'custom_month' && dateMode === 'month') return 'custom_month';
         if (dateMode === 'all') return 'all';
         if (dateMode === 'day') {
             if (selectedDay === getTodayStr()) return 'today';
@@ -905,7 +911,7 @@ export default function POTable({ data = [], onEdit, onDelete, onCreatePO, vendo
             return 'range';
         }
         return 'all';
-    }, [dateMode, selectedDay, selectedMonth, startDate, endDate]);
+    }, [explicitDatePreset, dateMode, selectedDay, selectedMonth, startDate, endDate]);
 
     const handleDateFilterDropdownChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
         const val = e.target.value;
@@ -913,30 +919,39 @@ export default function POTable({ data = [], onEdit, onDelete, onCreatePO, vendo
             handleResetDateFilter();
         } else if (val === 'last_2_months') {
             const l2m = getLastTwoMonthsRange();
+            setExplicitDatePreset(null);
             setDateMode('range');
             setStartDate(l2m.start);
             setEndDate(l2m.end);
         } else if (val === 'today') {
+            setExplicitDatePreset(null);
             setDateMode('day');
             setSelectedDay(getTodayStr());
         } else if (val === 'yesterday') {
+            setExplicitDatePreset(null);
             setDateMode('day');
             setSelectedDay(getYesterdayStr());
         } else if (val === 'this_month') {
+            setExplicitDatePreset(null);
             setDateMode('month');
             setSelectedMonth(getCurrentMonthStr());
         } else if (val === 'last_month') {
+            setExplicitDatePreset(null);
             setDateMode('month');
             setSelectedMonth(getLastMonthStr());
         } else if (val === 'custom_day') {
+            setExplicitDatePreset('custom_day');
             setDateMode('day');
             if (!selectedDay) setSelectedDay(getTodayStr());
         } else if (val === 'custom_month') {
+            setExplicitDatePreset('custom_month');
             setDateMode('month');
             if (!selectedMonth) setSelectedMonth(getCurrentMonthStr());
         } else if (val === 'year') {
+            setExplicitDatePreset(null);
             setDateMode('year');
         } else if (val === 'range') {
+            setExplicitDatePreset('range');
             setDateMode('range');
             if (!startDate && !endDate) {
                 setStartDate(getTodayStr());
@@ -1026,6 +1041,22 @@ export default function POTable({ data = [], onEdit, onDelete, onCreatePO, vendo
             return 0;
         });
     }, [filteredData, tableSortConfig]);
+
+    // 50-Row Default Pagination for Outward PO Table
+    const [currentPage, setCurrentPage] = useState<number>(1);
+    const [pageSize, setPageSize] = useState<number>(50);
+    const totalPages = Math.max(1, Math.ceil(sortedData.length / pageSize));
+    useEffect(() => {
+        setCurrentPage(1);
+    }, [searchTerm, poTypeFilter, dateMode, selectedDay, selectedMonth, selectedYear, startDate, endDate, colFilterType, colFilterVendor, colFilterStatus, tableSortConfig, pageSize]);
+    useEffect(() => {
+        if (currentPage > totalPages) setCurrentPage(1);
+    }, [sortedData.length, totalPages, currentPage]);
+    const paginatedData = useMemo(() => {
+        const safePage = Math.min(Math.max(1, currentPage), totalPages);
+        const start = (safePage - 1) * pageSize;
+        return sortedData.slice(start, start + pageSize);
+    }, [sortedData, currentPage, pageSize, totalPages]);
 
     // Helper to extract Actual (Excl. Tax), Tax (GST), and Total Value for a single PO
     const getPOFinancials = (po: any) => {
@@ -1190,7 +1221,7 @@ export default function POTable({ data = [], onEdit, onDelete, onCreatePO, vendo
     };
 
     return (
-        <div className="w-full h-full flex-1 overflow-y-auto space-y-4 pb-28 sm:pb-20 pr-1 sm:pr-2 scroll-smooth">
+        <div className="w-full flex-1 min-h-0 flex flex-col gap-3 overflow-hidden">
             {/* Top Dashboard: Dynamic KPI & Operations Summary (Lazy: calculated only when KPIs button is clicked) */}
             {showDashboard && metrics && (
                 <div className="space-y-2 animate-in fade-in slide-in-from-top-2 duration-200">
@@ -1669,12 +1700,12 @@ export default function POTable({ data = [], onEdit, onDelete, onCreatePO, vendo
                 </div>
             ) : (
                 <>
-                    {/* Desktop Table View - Scrollable with Sticky Header */}
-                    <div className="hidden md:block bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 shadow-sm overflow-x-auto overflow-y-auto max-h-[calc(100vh-230px)] min-h-[350px]">
+                    {/* Desktop Table View - Single Scrollable List with Sticky Column & Row Headers */}
+                    <div className="hidden md:block flex-1 min-h-0 overflow-auto bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 shadow-sm">
                         <table className="w-full text-left border-collapse relative">
-                            <thead className="sticky top-0 z-10 bg-slate-50 dark:bg-slate-800 shadow-2xs">
+                            <thead className="sticky top-0 z-20 bg-slate-50 dark:bg-slate-800 shadow-2xs">
                                 <tr className="border-b border-gray-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800 text-[11px] uppercase font-bold text-gray-500 dark:text-slate-400 tracking-wider">
-                                    <th className="px-6 py-3.5 bg-slate-50 dark:bg-slate-800">
+                                    <th className="px-6 py-3.5 sticky top-0 left-0 z-30 bg-slate-50 dark:bg-slate-800 border-r border-slate-200/80 dark:border-slate-700/80">
                                         <div className="flex items-center gap-1.5">
                                             <span>PO Details</span>
                                             <button
@@ -1742,7 +1773,7 @@ export default function POTable({ data = [], onEdit, onDelete, onCreatePO, vendo
                                 </tr>
                             </thead>
                             <tbody className="divide-y divide-gray-100 dark:divide-slate-800 text-sm">
-                                {sortedData.map((item) => {
+                                {paginatedData.map((item) => {
                                     const vendorName = getVendorNameStr(item);
                                     const materialName = getMaterialNameStr(item);
                                     const materialDesc = getMaterialDescStr(item);
@@ -1760,7 +1791,7 @@ export default function POTable({ data = [], onEdit, onDelete, onCreatePO, vendo
 
                                     return (
                                         <tr key={item._id} className="hover:bg-slate-50/80 dark:hover:bg-slate-800/50 transition-colors">
-                                            <td className="px-6 py-4">
+                                            <td className="px-6 py-4 sticky left-0 z-10 bg-white dark:bg-slate-900 border-r border-slate-100 dark:border-slate-800">
                                                 <div className="flex flex-col">
                                                     <div className="flex items-center gap-1.5 flex-wrap">
                                                         <span 
@@ -1971,6 +2002,22 @@ export default function POTable({ data = [], onEdit, onDelete, onCreatePO, vendo
                                                     <span className="text-[10px] text-slate-400 font-medium">
                                                         Updated {new Date(item.updatedAt || item.date || Date.now()).toLocaleDateString('en-GB')}
                                                     </span>
+                                                    {isJobWorkPO(item) && item.billingStatus === 'Fully Billed' && (
+                                                        <span
+                                                            className="inline-flex items-center px-2 py-0.5 rounded-full text-[9.5px] font-extrabold bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800"
+                                                            title={item.serviceBillReference ? `Billed via: ${item.serviceBillReference}` : 'Fully Billed'}
+                                                        >
+                                                            Fully Billed
+                                                        </span>
+                                                    )}
+                                                    {isJobWorkPO(item) && item.billingStatus === 'Partially Billed' && (
+                                                        <span
+                                                            className="inline-flex items-center px-2 py-0.5 rounded-full text-[9.5px] font-extrabold bg-indigo-50 text-indigo-700 border border-indigo-200 dark:bg-indigo-950/60 dark:text-indigo-300 dark:border-indigo-800"
+                                                            title={item.serviceBillReference ? `Partially Billed via: ${item.serviceBillReference}` : 'Partially Billed'}
+                                                        >
+                                                            Part. Billed
+                                                        </span>
+                                                    )}
                                                 </div>
                                             </td>
 
@@ -2122,7 +2169,7 @@ export default function POTable({ data = [], onEdit, onDelete, onCreatePO, vendo
 
                     {/* Mobile Card View */}
                     <div className="block md:hidden space-y-3 pb-24 sm:pb-20">
-                        {sortedData.map((item) => {
+                        {paginatedData.map((item) => {
                             const vendorName = getVendorNameStr(item);
                             const materialName = getMaterialNameStr(item);
                             const materialDesc = getMaterialDescStr(item);
@@ -2431,6 +2478,21 @@ export default function POTable({ data = [], onEdit, onDelete, onCreatePO, vendo
                                 </div>
                             );
                         })}
+                    </div>
+
+                    {/* 50-Row Default Pagination Bar */}
+                    <div className="rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-800 shadow-2xs shrink-0">
+                        <TablePaginationBar
+                            currentPage={currentPage}
+                            pageSize={pageSize}
+                            totalItems={sortedData.length}
+                            onPageChange={setCurrentPage}
+                            onPageSizeChange={(size) => {
+                                setPageSize(size);
+                                setCurrentPage(1);
+                            }}
+                            itemLabel="POs"
+                        />
                     </div>
                 </>
             )}

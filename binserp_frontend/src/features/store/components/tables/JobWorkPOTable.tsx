@@ -6,15 +6,17 @@ import {
   Search, Plus, Filter, Calendar, Download, Eye, Edit2, Trash2, 
   Truck, CheckCircle2, Clock, AlertCircle, Wrench, RefreshCw, 
   ExternalLink, Layers, ArrowUpRight, IndianRupee, FileText,
-  LayoutDashboard, ChevronDown, ChevronUp, ChevronLeft, ChevronRight, RotateCcw
+  LayoutDashboard, ChevronDown, ChevronUp, ChevronLeft, ChevronRight, RotateCcw,
+  MessageSquare, Send, User, X, History, Building2, ShieldCheck
 } from 'lucide-react';
 import { ItemNameAndDescription } from '@/src/utils/itemDisplayHelper';
 import { isSpaceFreeMatch } from '@/src/utils/spaceFreeSearchHelper';
 import { generateDocument } from '@/src/utils/documentHelper';
+import { API_BASE_URL } from '@/src/utils/config';
 import JobWorkPOModal from '../modals/JobWorkPOModal';
 import { useTimeLockPolicy } from '@/src/hooks/useTimeLockPolicy';
 import { useStoreApprovalSettings } from '@/src/hooks/useStoreApprovalSettings';
-import { showDestructiveConfirm, showSuccessToast, showErrorDialog } from '@/src/features/store/utils/storeDialogHelper';
+import { showDestructiveConfirm, showSuccessToast, showErrorDialog, showWarningDialog } from '@/src/features/store/utils/storeDialogHelper';
 import { apiDelete } from '@/src/lib/api';
 
 const formatDateTime = (dateStr?: string | Date): string => {
@@ -25,6 +27,18 @@ const formatDateTime = (dateStr?: string | Date): string => {
     day: '2-digit',
     month: 'short',
     year: 'numeric'
+  });
+};
+
+const formatNoteTime = (d?: string | Date): string => {
+  if (!d) return '';
+  const dt = new Date(d);
+  if (isNaN(dt.getTime())) return '';
+  return dt.toLocaleString('en-IN', {
+    day: '2-digit',
+    month: 'short',
+    hour: '2-digit',
+    minute: '2-digit'
   });
 };
 
@@ -65,7 +79,19 @@ export default function JobWorkPOTable({
 }: JobWorkPOTableProps) {
   const token = typeof window !== 'undefined' ? getSessionAuthFlag() || '' : '';
   const { isTimeLockExpired, formatRemainingTime } = useTimeLockPolicy(token);
-  const { isApprovalRequired } = useStoreApprovalSettings(token);
+  const { isApprovalRequired, canUserApprove, getApproverDisplay } = useStoreApprovalSettings(token);
+
+  const currentUser = useMemo(() => {
+    try {
+      const raw = typeof window !== 'undefined' ? localStorage.getItem('userInfo') : null;
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
+    }
+  }, []);
+  const userType = useMemo(() => {
+    return typeof window !== 'undefined' ? (localStorage.getItem('userType') || 'user') : 'user';
+  }, []);
 
   const formatLocalYMD = (d: Date) => {
     const y = d.getFullYear();
@@ -135,9 +161,15 @@ export default function JobWorkPOTable({
   const [selectedTotals, setSelectedTotals] = useState<string[]>([]);
   const [selectedStatuses, setSelectedStatuses] = useState<string[]>([]);
 
-  // Modal States
+  // Modal & Follow-Up / Status States
   const [isPOModalOpen, setIsPOModalOpen] = useState<boolean>(false);
   const [editingPO, setEditingPO] = useState<any | null>(null);
+  const [selectedPoPreview, setSelectedPoPreview] = useState<any | null>(null);
+  const [localFollowUpsMap, setLocalFollowUpsMap] = useState<Record<string, any[]>>({});
+  const [newCommentText, setNewCommentText] = useState<string>('');
+  const [newCommentCategory, setNewCommentCategory] = useState<string>('General');
+  const [isSubmittingComment, setIsSubmittingComment] = useState<boolean>(false);
+  const [updatingStatusId, setUpdatingStatusId] = useState<string | null>(null);
   const autoOpenedPoRef = useRef<string>('');
 
   // When routed from Job Work Challan with ?poNumber=...&edit=true, filter to that PO and open Edit modal
@@ -481,6 +513,133 @@ export default function JobWorkPOTable({
     }
   };
 
+  // Open PO Preview Modal with latest local follow-ups merged
+  const openPoPreview = (po: any) => {
+    const poId = po._id || po.id;
+    const mergedFollowUps = localFollowUpsMap[poId] || po.followUps || [];
+    setSelectedPoPreview({ ...po, followUps: mergedFollowUps });
+  };
+
+  // Add Follow-Up Note (identical API & behavior to Outward PO)
+  const handleAddFollowUp = async () => {
+    if (!newCommentText.trim() || !selectedPoPreview) return;
+    setIsSubmittingComment(true);
+    try {
+      const poId = selectedPoPreview._id || selectedPoPreview.id;
+      let res = await fetch(`${API_BASE_URL}/api/purchase/po/${poId}/follow-up`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${token}`
+        },
+        body: JSON.stringify({
+          comment: newCommentText.trim(),
+          category: newCommentCategory
+        })
+      });
+
+      if (!res.ok && res.status === 404) {
+        res = await fetch(`${API_BASE_URL}/api/purchase/po/${poId}`, {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${token}`
+          },
+          body: JSON.stringify({
+            newFollowUp: {
+              comment: newCommentText.trim(),
+              category: newCommentCategory
+            }
+          })
+        });
+      }
+
+      if (res.ok) {
+        const json = await res.json();
+        const payload = json.data || json;
+        const authorName = currentUser?.name || currentUser?.username || 'You';
+        const newEntry = payload?.newFollowUp || {
+          comment: newCommentText.trim(),
+          category: newCommentCategory,
+          author: authorName,
+          createdAt: new Date().toISOString()
+        };
+        const newFollowUpsList = payload?.followUps || [...(selectedPoPreview?.followUps || []), newEntry];
+
+        setSelectedPoPreview((prev: any) => prev ? ({ ...prev, followUps: newFollowUpsList }) : null);
+        setLocalFollowUpsMap(prev => ({ ...prev, [poId]: newFollowUpsList }));
+        setNewCommentText('');
+        showSuccessToast('Follow-up note added');
+      } else {
+        const errJson = await res.json().catch(() => ({}));
+        await showErrorDialog('Error', errJson.message || 'Failed to add follow-up note.');
+      }
+    } catch (e) {
+      console.error('Failed to add follow-up:', e);
+      await showErrorDialog('Error', 'Error posting follow-up note.');
+    } finally {
+      setIsSubmittingComment(false);
+    }
+  };
+
+  // Manual Inline Status Change (identical to Outward PO)
+  const handleUpdateStatus = async (poId: string, newStatus: string) => {
+    if (newStatus === 'Approved' && isApprovalRequired('jobWorkPo')) {
+      if (!canUserApprove('jobWorkPo', currentUser, userType)) {
+        const approverListStr = getApproverDisplay('jobWorkPo');
+        await showWarningDialog(
+          'Approval Restricted',
+          `Only ${approverListStr} can approve this Job Work Purchase Order. Please ask ${approverListStr} to approve it.`
+        );
+        return;
+      }
+    }
+
+    setUpdatingStatusId(poId);
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/purchase/po/${poId}`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${token}`
+        },
+        body: JSON.stringify({ status: newStatus })
+      });
+
+      if (res.ok) {
+        const json = await res.json();
+        const updatedPO = json.data || json;
+
+        if (selectedPoPreview && (selectedPoPreview._id === poId || selectedPoPreview.id === poId)) {
+          setSelectedPoPreview((prev: any) => prev ? ({
+            ...prev,
+            status: newStatus,
+            isApproved: updatedPO.isApproved ?? prev?.isApproved ?? (newStatus === 'Approved'),
+            approvedBy: updatedPO.approvedBy ?? prev?.approvedBy,
+            approvedByName: updatedPO.approvedByName || prev?.approvedByName || (newStatus === 'Approved' ? (currentUser?.name || currentUser?.username || 'You') : undefined),
+            approvedAt: updatedPO.approvedAt || prev?.approvedAt || (newStatus === 'Approved' ? new Date().toISOString() : undefined),
+            updatedAt: new Date().toISOString(),
+            history: updatedPO.history || [
+              ...(prev?.history || []),
+              { status: newStatus, updatedBy: currentUser?.name || currentUser?.username || 'You', updatedAt: new Date().toISOString() }
+            ]
+          }) : null);
+        }
+
+        showSuccessToast(`Job Work PO status updated to ${newStatus}`);
+        onRefresh();
+      } else {
+        const errJson = await res.json().catch(() => ({}));
+        await showErrorDialog('Status Update Failed', errJson.message || 'Failed to update Job Work PO status');
+      }
+    } catch (e) {
+      console.error('Failed to update Job Work PO status:', e);
+      await showErrorDialog('Error', 'Error updating status');
+    } finally {
+      setUpdatingStatusId(null);
+    }
+  };
+
   // Handle Download PDF with Approval Guard
   const handleDownloadPDF = (po: any) => {
     const alreadyApproved = Boolean(
@@ -708,6 +867,7 @@ export default function JobWorkPOTable({
           >
             <option value="all">All Statuses</option>
             <option value="released">Released</option>
+            <option value="approved">Approved</option>
             <option value="partially received">Partially Received</option>
             <option value="completed">Completed</option>
             <option value="cancelled">Cancelled</option>
@@ -869,16 +1029,17 @@ export default function JobWorkPOTable({
                 {renderExcelHeader('vendor', 'Subcontractor / Vendor', 'left')}
                 {renderExcelHeader('process', 'Process / SAC', 'left')}
                 {renderExcelHeader('items', 'Items & Specifications', 'left', 'min-w-[220px]')}
+                <th className="py-3 px-3.5 text-left min-w-[200px]">Follow-Up / Notes</th>
                 {renderExcelHeader('progress', 'Progress (Rec / Ord)', 'center')}
                 {renderExcelHeader('total', 'Grand Total (₹)', 'right')}
                 {renderExcelHeader('status', 'Status', 'center')}
-                <th className="py-3 px-3.5 text-right min-w-[110px]">Actions</th>
+                <th className="py-3 px-3.5 text-right min-w-[130px]">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60">
               {filteredData.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="py-12 text-center text-slate-400">
+                  <td colSpan={9} className="py-12 text-center text-slate-400">
                     <div className="flex flex-col items-center justify-center gap-2">
                       <Wrench size={32} className="text-slate-300 dark:text-slate-700" />
                       <p className="font-semibold text-xs">No Job Work Outward POs found</p>
@@ -910,10 +1071,17 @@ export default function JobWorkPOTable({
                   return (
                     <tr key={po._id} className="hover:bg-slate-50/60 dark:hover:bg-slate-800/40 transition-colors">
                       
-                      {/* PO Number & Date */}
+                      {/* PO Number & Date (Clickable Preview) */}
                       <td className="py-3 px-3.5">
                         <div className="font-black text-slate-900 dark:text-white flex items-center gap-1.5">
-                          <span>{po.poNumber}</span>
+                          <button
+                            type="button"
+                            onClick={() => openPoPreview(po)}
+                            className="font-mono font-extrabold text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer text-left"
+                            title="Click to preview Job Work PO details"
+                          >
+                            {po.poNumber}
+                          </button>
                         </div>
                         {po.challanNumber && (
                           <div className="mt-1">
@@ -987,6 +1155,86 @@ export default function JobWorkPOTable({
                         </div>
                       </td>
 
+                      {/* Follow-Up / Notes (Top 2 Notes + Add Note) */}
+                      <td className="py-3 px-3.5">
+                        {(() => {
+                          const rawFollowUps = localFollowUpsMap[po._id || po.id] || po.followUps || [];
+                          const sortedFollowUps = [...rawFollowUps].sort(
+                            (a: any, b: any) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
+                          );
+                          const topTwo = sortedFollowUps.slice(0, 2);
+                          const extraCount = Math.max(0, sortedFollowUps.length - 2);
+
+                          if (topTwo.length === 0) {
+                            return (
+                              <button
+                                type="button"
+                                onClick={() => openPoPreview(po)}
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 dark:hover:bg-slate-800 rounded-lg text-xs font-medium border border-dashed border-slate-200 dark:border-slate-700 transition-colors cursor-pointer"
+                                title="Add follow-up note"
+                              >
+                                <MessageSquare size={12} className="text-slate-400" />
+                                <span>Add Note</span>
+                              </button>
+                            );
+                          }
+
+                          return (
+                            <div className="space-y-1.5 max-w-[250px]">
+                              {topTwo.map((fu: any, fIdx: number) => {
+                                const authorName = fu.author || fu.authorId?.name || fu.authorId?.username || 'User';
+                                const cat = fu.category || 'General';
+                                return (
+                                  <div
+                                    key={fIdx}
+                                    onClick={() => openPoPreview(po)}
+                                    className="bg-slate-50/90 dark:bg-slate-800/80 p-2 rounded-xl border border-slate-200/80 dark:border-slate-800 text-xs space-y-0.5 shadow-2xs cursor-pointer hover:border-indigo-300 dark:hover:border-indigo-700 transition-colors"
+                                  >
+                                    <div className="flex items-center justify-between text-[10px]">
+                                      <span className={`px-1.5 py-0.2 rounded font-bold uppercase tracking-wide text-[9px] ${
+                                        cat === 'Vendor Follow-up' ? 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300' :
+                                        cat === 'Dispatch Update' ? 'bg-cyan-100 text-cyan-800 dark:bg-cyan-950 dark:text-cyan-300' :
+                                        cat === 'Payment Note' ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300' :
+                                        cat === 'Urgent' ? 'bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300' :
+                                        'bg-indigo-50 text-indigo-700 dark:bg-indigo-950 dark:text-indigo-300'
+                                      }`}>
+                                        {cat}
+                                      </span>
+                                      <span className="text-slate-400 font-mono text-[9px]">{formatNoteTime(fu.createdAt)}</span>
+                                    </div>
+                                    <p className="text-[11px] text-slate-800 dark:text-slate-200 line-clamp-1 font-medium" title={fu.comment}>
+                                      {fu.comment}
+                                    </p>
+                                    <div className="text-[10px] text-slate-400 flex items-center gap-1 truncate">
+                                      <User size={10} className="shrink-0 text-slate-400" />
+                                      <span>By: <strong className="text-slate-600 dark:text-slate-300 font-semibold">{authorName}</strong></span>
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                              <div className="flex items-center gap-2 pl-0.5">
+                                {extraCount > 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => openPoPreview(po)}
+                                    className="text-[10.5px] font-bold text-indigo-600 dark:text-indigo-400 hover:underline flex items-center gap-1 cursor-pointer"
+                                  >
+                                    <MessageSquare size={11} /> +{extraCount} more
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => openPoPreview(po)}
+                                  className="text-[10.5px] font-bold text-slate-500 hover:text-indigo-600 dark:hover:text-indigo-400 hover:underline cursor-pointer"
+                                >
+                                  + Add Note
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })()}
+                      </td>
+
                       {/* Progress (Received / Ordered) */}
                       <td className="py-3 px-3.5 text-center">
                         <div className="font-bold text-slate-700 dark:text-slate-300">
@@ -1010,11 +1258,51 @@ export default function JobWorkPOTable({
                         </div>
                       </td>
 
-                      {/* Status Badge */}
+                      {/* Status Dropdown (Identical to Outward PO) & Billing Badge */}
                       <td className="py-3 px-3.5 text-center">
-                        <span className={`inline-flex items-center px-2.5 py-1 rounded-full text-[10px] font-extrabold border ${badgeClass}`}>
-                          {status}
-                        </span>
+                        <div className="flex flex-col items-center gap-1">
+                          <select
+                            disabled={updatingStatusId === po._id}
+                            value={status}
+                            onChange={(e) => handleUpdateStatus(po._id, e.target.value)}
+                            className={`px-2.5 py-1 rounded-full text-[11px] font-bold border outline-none cursor-pointer shadow-xs transition-all disabled:opacity-60 ${
+                              status === 'Released' || status === 'Approved'
+                                ? 'bg-purple-100 text-purple-800 border-purple-200 dark:bg-purple-950 dark:text-purple-300 dark:border-purple-800'
+                                : status === 'Completed'
+                                ? 'bg-emerald-100 text-emerald-800 border-emerald-200 dark:bg-emerald-950 dark:text-emerald-300 dark:border-emerald-800'
+                                : status === 'Partially Received'
+                                ? 'bg-blue-100 text-blue-800 border-blue-200 dark:bg-blue-950 dark:text-blue-300 dark:border-blue-800'
+                                : status === 'Cancelled'
+                                ? 'bg-rose-100 text-rose-800 border-rose-200 dark:bg-rose-950 dark:text-rose-300 dark:border-rose-800'
+                                : 'bg-gray-100 text-gray-800 border-gray-200'
+                            }`}
+                          >
+                            <option value="Released">Released</option>
+                            <option value="Approved">Approved</option>
+                            <option value="Partially Received">Partially Received</option>
+                            <option value="Completed">Completed</option>
+                            <option value="Cancelled">Cancelled</option>
+                          </select>
+                          <span className="text-[10px] text-slate-400 font-medium">
+                            Updated {new Date(po.updatedAt || po.date || Date.now()).toLocaleDateString('en-GB')}
+                          </span>
+                          {po.billingStatus === 'Fully Billed' && (
+                            <span
+                              className="inline-flex items-center px-2 py-0.5 rounded-full text-[9.5px] font-extrabold bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800"
+                              title={po.serviceBillReference ? `Billed via: ${po.serviceBillReference}` : 'Fully Billed'}
+                            >
+                              Fully Billed
+                            </span>
+                          )}
+                          {po.billingStatus === 'Partially Billed' && (
+                            <span
+                              className="inline-flex items-center px-2 py-0.5 rounded-full text-[9.5px] font-extrabold bg-indigo-50 text-indigo-700 border border-indigo-200 dark:bg-indigo-950/60 dark:text-indigo-300 dark:border-indigo-800"
+                              title={po.serviceBillReference ? `Partially Billed via: ${po.serviceBillReference}` : 'Partially Billed'}
+                            >
+                              Part. Billed
+                            </span>
+                          )}
+                        </div>
                       </td>
 
                                             {/* Actions (Download PDF, Edit, Delete) */}
@@ -1039,6 +1327,15 @@ export default function JobWorkPOTable({
                               </span>
                             );
                           })()}
+
+                          {/* Preview PO Details */}
+                          <button
+                            onClick={() => openPoPreview(po)}
+                            title="Preview PO Details & Notes"
+                            className="p-1.5 text-slate-600 hover:text-indigo-600 hover:bg-indigo-50 dark:text-slate-300 dark:hover:bg-indigo-950/40 rounded-lg transition-colors cursor-pointer border border-slate-200 dark:border-slate-700"
+                          >
+                            <Eye size={14} />
+                          </button>
 
                           {/* Download PDF */}
                           <button
@@ -1106,6 +1403,309 @@ export default function JobWorkPOTable({
           </div>
         )}
       </div>
+
+      {/* PO Preview & Follow-Up Notes Modal */}
+      {selectedPoPreview && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 lg:p-6 bg-slate-900/60 backdrop-blur-sm animate-in fade-in duration-200"
+          onClick={() => setSelectedPoPreview(null)}
+        >
+          <div
+            onClick={e => e.stopPropagation()}
+            className="relative w-full max-w-5xl max-h-[94vh] flex flex-col bg-white dark:bg-slate-900 rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden"
+          >
+            {/* Modal Header */}
+            <div className="flex flex-wrap items-center justify-between gap-3 px-6 py-4 border-b border-slate-200 dark:border-slate-800 bg-gradient-to-r from-indigo-50/70 to-blue-50/70 dark:from-slate-800/80 dark:to-slate-800/40 shrink-0">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="p-2.5 rounded-2xl bg-indigo-600 text-white shadow-md shadow-indigo-500/25 shrink-0">
+                  <Wrench size={18} />
+                </div>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <h3 className="text-lg font-black text-slate-900 dark:text-white font-mono">
+                      PO #{selectedPoPreview.poNumber}
+                    </h3>
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300">
+                      Job Work PO
+                    </span>
+                    {selectedPoPreview.challanNumber && (
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">
+                        DC: {selectedPoPreview.challanNumber}
+                      </span>
+                    )}
+                    {selectedPoPreview.billingStatus === 'Fully Billed' && (
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800">
+                        Fully Billed
+                      </span>
+                    )}
+                    {selectedPoPreview.billingStatus === 'Partially Billed' && (
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-indigo-50 text-indigo-700 border border-indigo-200 dark:bg-indigo-950/60 dark:text-indigo-300 dark:border-indigo-800">
+                        Part. Billed
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    Date: {formatDateTime(selectedPoPreview.date)}
+                    {selectedPoPreview.expectedDeliveryDate ? ` • Expected: ${formatDateTime(selectedPoPreview.expectedDeliveryDate)}` : ''}
+                    {selectedPoPreview.serviceBillReference ? ` • Bill Ref: ${selectedPoPreview.serviceBillReference}` : ''}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <select
+                  disabled={updatingStatusId === selectedPoPreview._id}
+                  value={selectedPoPreview.status || 'Released'}
+                  onChange={e => handleUpdateStatus(selectedPoPreview._id, e.target.value)}
+                  className="px-3 py-1.5 rounded-xl text-xs font-bold border border-indigo-200 dark:border-indigo-800 bg-white dark:bg-slate-800 text-indigo-700 dark:text-indigo-300 outline-none cursor-pointer"
+                >
+                  <option value="Released">Released</option>
+                  <option value="Approved">Approved</option>
+                  <option value="Partially Received">Partially Received</option>
+                  <option value="Completed">Completed</option>
+                  <option value="Cancelled">Cancelled</option>
+                </select>
+                <button
+                  type="button"
+                  onClick={() => handleDownloadPDF(selectedPoPreview)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white shadow-xs cursor-pointer"
+                >
+                  <FileText size={13} />
+                  <span>PDF</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedPoPreview(null)}
+                  className="p-2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 rounded-xl hover:bg-white dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+            </div>
+
+            {/* Modal Body */}
+            <div className="flex-1 overflow-y-auto p-6 space-y-5">
+              {/* Vendor & Process Summary Grid */}
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
+                <div className="bg-slate-50/70 dark:bg-slate-800/40 rounded-2xl p-4 border border-slate-200/70 dark:border-slate-800">
+                  <div className="flex items-center gap-1.5 text-[11px] font-black uppercase tracking-wider text-slate-500 mb-1.5">
+                    <Building2 size={13} className="text-indigo-500" />
+                    <span>Subcontractor / Vendor</span>
+                  </div>
+                  <div className="font-bold text-sm text-slate-900 dark:text-white">
+                    {selectedPoPreview.vendorName || selectedPoPreview.vendor?.name || 'Subcontractor'}
+                  </div>
+                  {(selectedPoPreview.vendor?.gst || selectedPoPreview.vendor?.gstin) && (
+                    <div className="text-[11px] text-slate-500 mt-0.5 font-mono">
+                      GST: {selectedPoPreview.vendor?.gst || selectedPoPreview.vendor?.gstin}
+                    </div>
+                  )}
+                </div>
+
+                <div className="bg-slate-50/70 dark:bg-slate-800/40 rounded-2xl p-4 border border-slate-200/70 dark:border-slate-800">
+                  <div className="flex items-center gap-1.5 text-[11px] font-black uppercase tracking-wider text-slate-500 mb-1.5">
+                    <Wrench size={13} className="text-indigo-500" />
+                    <span>Process & SAC</span>
+                  </div>
+                  <div className="font-bold text-sm text-indigo-700 dark:text-indigo-300">
+                    {selectedPoPreview.processType || 'Standard Job Work'}
+                  </div>
+                  <div className="text-[11px] text-slate-500 mt-0.5">
+                    SAC Code: <strong className="font-mono">{selectedPoPreview.sacCode || '9988'}</strong>
+                  </div>
+                </div>
+
+                <div className="bg-slate-50/70 dark:bg-slate-800/40 rounded-2xl p-4 border border-slate-200/70 dark:border-slate-800">
+                  <div className="flex items-center gap-1.5 text-[11px] font-black uppercase tracking-wider text-slate-500 mb-1.5">
+                    <ShieldCheck size={13} className="text-emerald-500" />
+                    <span>Audit & Approval</span>
+                  </div>
+                  <div className="text-xs text-slate-700 dark:text-slate-300">
+                    Created By: <strong>{selectedPoPreview.createdByName || selectedPoPreview.createdBy?.name || 'User'}</strong>
+                  </div>
+                  {selectedPoPreview.approvedByName && (
+                    <div className="text-xs text-emerald-700 dark:text-emerald-400 mt-0.5">
+                      Approved By: <strong>{selectedPoPreview.approvedByName}</strong>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Line Items Table */}
+              <div className="bg-slate-50/60 dark:bg-slate-800/40 rounded-2xl p-4 border border-slate-200/70 dark:border-slate-800 space-y-3">
+                <div className="flex items-center gap-2">
+                  <div className="w-1.5 h-4 bg-indigo-600 rounded-full shrink-0" />
+                  <span className="text-xs font-black text-slate-800 dark:text-slate-200 uppercase tracking-wider">
+                    Job Work Line Items ({(selectedPoPreview.items || []).length})
+                  </span>
+                </div>
+                <div className="overflow-x-auto bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800">
+                  <table className="w-full text-left text-xs border-collapse">
+                    <thead className="bg-slate-50 dark:bg-slate-800/80 text-slate-500 font-bold border-b border-slate-200 dark:border-slate-800">
+                      <tr>
+                        <th className="py-2.5 px-3 w-10 text-center">#</th>
+                        <th className="py-2.5 px-3 min-w-[240px]">Item Name & Description</th>
+                        <th className="py-2.5 px-3">Process</th>
+                        <th className="py-2.5 px-3 text-right">Qty</th>
+                        <th className="py-2.5 px-3 text-right">Rate (₹)</th>
+                        <th className="py-2.5 px-3 text-right">Amount (₹)</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                      {(selectedPoPreview.items || []).map((it: any, idx: number) => {
+                        const desc = it.description || it.descriptions || it.material?.descriptions || it.material?.description || '';
+                        const activeUnit = it.selectedUnit || it.unit || 'PCS';
+                        const activeQty = it.rateUnit === 'secondary' && it.secondaryQuantity ? it.secondaryQuantity : it.quantity;
+                        const amt = Number(it.amount ?? ((Number(activeQty) || 0) * (Number(it.rate) || 0)));
+                        return (
+                          <tr key={idx}>
+                            <td className="py-2.5 px-3 text-center text-slate-400 font-bold">{idx + 1}</td>
+                            <td className="py-2.5 px-3">
+                              <ItemNameAndDescription
+                                name={it.materialName || it.material?.name || 'Process Item'}
+                                description={desc}
+                              />
+                            </td>
+                            <td className="py-2.5 px-3 text-indigo-700 dark:text-indigo-300 font-semibold">
+                              {it.processType || selectedPoPreview.processType || '-'}
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-bold">
+                              {activeQty} {activeUnit}
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-mono">
+                              ₹{Number(it.rate || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-mono font-bold text-slate-900 dark:text-white">
+                              ₹{amt.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+                <div className="flex flex-wrap items-center justify-end gap-5 pt-1 text-xs">
+                  <div className="text-slate-500">
+                    Subtotal: <strong className="text-slate-800 dark:text-slate-200 font-mono">₹{Number(selectedPoPreview.subtotal || selectedPoPreview.totalAmount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</strong>
+                  </div>
+                  <div className="text-slate-500">
+                    Tax: <strong className="text-slate-800 dark:text-slate-200 font-mono">₹{Number(selectedPoPreview.taxAmount ?? selectedPoPreview.totalTax ?? 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</strong>
+                  </div>
+                  <div className="text-sm font-black text-indigo-700 dark:text-indigo-300 font-mono">
+                    Grand Total: ₹{Number(selectedPoPreview.grandTotal || selectedPoPreview.totalAmount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                  </div>
+                </div>
+              </div>
+
+              {/* Follow-Up Notes Tracker (Identical to Outward PO) */}
+              <div className="bg-slate-50/60 dark:bg-slate-800/40 rounded-2xl p-4 border border-slate-200/70 dark:border-slate-800 space-y-3">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <div className="w-1.5 h-4 bg-indigo-600 rounded-full shrink-0" />
+                    <span className="text-xs font-black text-slate-800 dark:text-slate-200 uppercase tracking-wider">
+                      Follow-Up Notes ({(selectedPoPreview.followUps || []).length})
+                    </span>
+                  </div>
+                </div>
+
+                {/* Add Note Composer */}
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <select
+                    value={newCommentCategory}
+                    onChange={e => setNewCommentCategory(e.target.value)}
+                    className="px-3 py-2 text-xs font-bold rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-200 outline-none shrink-0"
+                  >
+                    <option value="General">General</option>
+                    <option value="Vendor Follow-up">Vendor Follow-up</option>
+                    <option value="Dispatch Update">Dispatch Update</option>
+                    <option value="Payment Note">Payment Note</option>
+                    <option value="Urgent">Urgent</option>
+                  </select>
+                  <input
+                    type="text"
+                    value={newCommentText}
+                    onChange={e => setNewCommentText(e.target.value)}
+                    onKeyDown={e => {
+                      if (e.key === 'Enter' && !e.shiftKey) {
+                        e.preventDefault();
+                        handleAddFollowUp();
+                      }
+                    }}
+                    placeholder="Type a follow-up note or vendor update and press Enter..."
+                    className="flex-1 px-3 py-2 text-xs font-medium rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                  <button
+                    type="button"
+                    disabled={isSubmittingComment || !newCommentText.trim()}
+                    onClick={handleAddFollowUp}
+                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-700 hover:to-blue-700 rounded-xl shadow-xs disabled:opacity-50 cursor-pointer shrink-0"
+                  >
+                    <Send size={13} />
+                    <span>{isSubmittingComment ? 'Posting...' : 'Post Note'}</span>
+                  </button>
+                </div>
+
+                {/* Notes List */}
+                {(!selectedPoPreview.followUps || selectedPoPreview.followUps.length === 0) ? (
+                  <p className="text-xs text-slate-400 italic py-2">No follow-up notes recorded yet.</p>
+                ) : (
+                  <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
+                    {[...(selectedPoPreview.followUps || [])]
+                      .sort((a: any, b: any) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime())
+                      .map((fu: any, idx: number) => {
+                        const cat = fu.category || 'General';
+                        const authorName = fu.author || fu.authorId?.name || fu.authorId?.username || 'User';
+                        return (
+                          <div key={idx} className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 space-y-1">
+                            <div className="flex items-center justify-between text-[10px]">
+                              <span className={`px-2 py-0.5 rounded font-bold uppercase tracking-wide ${
+                                cat === 'Vendor Follow-up' ? 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300' :
+                                cat === 'Dispatch Update' ? 'bg-cyan-100 text-cyan-800 dark:bg-cyan-950 dark:text-cyan-300' :
+                                cat === 'Payment Note' ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300' :
+                                cat === 'Urgent' ? 'bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300' :
+                                'bg-indigo-50 text-indigo-700 dark:bg-indigo-950 dark:text-indigo-300'
+                              }`}>
+                                {cat}
+                              </span>
+                              <span className="text-slate-400 font-mono">{formatNoteTime(fu.createdAt)}</span>
+                            </div>
+                            <p className="text-xs text-slate-800 dark:text-slate-200 font-medium whitespace-pre-wrap">{fu.comment}</p>
+                            <div className="text-[10px] text-slate-400 flex items-center gap-1">
+                              <User size={10} />
+                              <span>By <strong className="text-slate-600 dark:text-slate-300">{authorName}</strong></span>
+                            </div>
+                          </div>
+                        );
+                      })}
+                  </div>
+                )}
+              </div>
+
+              {/* Status History */}
+              {Array.isArray(selectedPoPreview.history) && selectedPoPreview.history.length > 0 && (
+                <div className="bg-slate-50/60 dark:bg-slate-800/40 rounded-2xl p-4 border border-slate-200/70 dark:border-slate-800 space-y-2">
+                  <div className="flex items-center gap-2">
+                    <History size={14} className="text-indigo-500" />
+                    <span className="text-xs font-black text-slate-800 dark:text-slate-200 uppercase tracking-wider">
+                      Status History
+                    </span>
+                  </div>
+                  <div className="space-y-1.5">
+                    {selectedPoPreview.history.map((h: any, idx: number) => (
+                      <div key={idx} className="flex items-center justify-between text-xs bg-white dark:bg-slate-900 px-3 py-1.5 rounded-lg border border-slate-200/70 dark:border-slate-800">
+                        <span className="font-bold text-slate-800 dark:text-slate-200">{h.status}</span>
+                        <span className="text-[11px] text-slate-500">
+                          {h.updatedBy || 'System'} • {formatNoteTime(h.updatedAt)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* PO Modal */}
       {isPOModalOpen && (

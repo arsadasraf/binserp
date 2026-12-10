@@ -54,7 +54,7 @@ export default function SalesBillingPage() {
   if (billsLoading) return <LoadingSpinner />;
 
   return (
-    <div className="space-y-4">
+    <div className="flex-1 min-h-0 flex flex-col gap-3 overflow-hidden">
       <BillingTable
         data={bills}
         companyInfo={companyInfo}

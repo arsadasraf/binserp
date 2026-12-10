@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import Link from 'next/link';
-import { Inbox, Plus, Search, Calendar, User, Eye, FileText, CheckCircle2, Clock, Filter, ArrowRight, X, Building2, Printer, LayoutGrid, List, Edit2, Trash2, UserCheck, History, ShieldCheck, Download, AlertTriangle, IndianRupee, ChevronDown, ChevronUp, RotateCcw, Tag, Settings } from 'lucide-react';
+import { Inbox, Plus, Search, Calendar, User, Eye, FileText, CheckCircle2, Clock, Filter, ArrowRight, X, Building2, Printer, LayoutGrid, List, Edit2, Trash2, UserCheck, History, ShieldCheck, Download, AlertTriangle, IndianRupee, ChevronDown, ChevronUp, RotateCcw, Tag, Settings, FileSpreadsheet } from 'lucide-react';
 import { apiGet, apiPost, apiPut, apiDelete } from '@/src/lib/api';
 import SearchableSelect from '../SearchableSelect';
 import SearchableMultiSelect from '../SearchableMultiSelect';
@@ -9,6 +9,8 @@ import { getCurrencySymbol, CURRENCY_OPTIONS, normalizeCurrencyCode } from '@/sr
 import { useExchangeRates } from '@/src/hooks/useExchangeRates';
 import { isSpaceFreeMatch } from '@/src/utils/spaceFreeSearchHelper';
 import { showDestructiveConfirm, showSuccessToast, showErrorDialog } from '@/src/features/store/utils/storeDialogHelper';
+import TablePaginationBar from '@/src/components/TablePaginationBar';
+import { exportInwardRfqsToExcel } from '@/src/utils/salesTabsExcelHelper';
 
 interface InwardRfqTabProps {
     token: string | null;
@@ -33,6 +35,10 @@ export default function InwardRfqTab({ token, onError, onSuccess }: InwardRfqTab
     const [filterMonth, setFilterMonth] = useState<string>(''); // format: 'YYYY-MM'
     const [showDashboard, setShowDashboard] = useState<boolean>(false);
     const [showFilters, setShowFilters] = useState<boolean>(false);
+    const [currentPage, setCurrentPage] = useState<number>(1);
+    const [pageSize, setPageSize] = useState<number>(50);
+    const [isExportingExcel, setIsExportingExcel] = useState<boolean>(false);
+    const mastersLoadedRef = React.useRef<boolean>(false);
 
     // Create/Edit RFQ Modal State
     const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
@@ -67,27 +73,39 @@ export default function InwardRfqTab({ token, onError, onSuccess }: InwardRfqTab
     // View Modal State
     const [selectedRfq, setSelectedRfq] = useState<any | null>(null);
 
+    // Lazy-load heavy master lists (FG Items, Customers, Price List) only when Create/Edit modal or Filters open
+    const loadModalMasters = useCallback(async () => {
+        if (!token || mastersLoadedRef.current) return;
+        mastersLoadedRef.current = true;
+        try {
+            const [fgRes, custRes, priceRes] = await Promise.all([
+                apiGet('/api/store/fg-item', token).catch(() => []),
+                apiGet('/api/store/customer', token).catch(() => []),
+                apiGet('/api/sales/price-list', token).catch(() => ({ priceLists: [] }))
+            ]);
+            const fgList = Array.isArray(fgRes?.fgItems) ? fgRes.fgItems : (Array.isArray(fgRes) ? fgRes : []);
+            const custList = Array.isArray(custRes?.customers) ? custRes.customers : (Array.isArray(custRes) ? custRes : []);
+            const priceList = Array.isArray(priceRes?.priceLists) ? priceRes.priceLists : (Array.isArray(priceRes?.data) ? priceRes.data : (Array.isArray(priceRes) ? priceRes : []));
+            setFgItems(fgList);
+            setCustomers(custList);
+            setPriceLists(priceList);
+        } catch (err) {
+            mastersLoadedRef.current = false;
+            console.error("Failed to load RFQ master data:", err);
+        }
+    }, [token]);
+
     const fetchData = async () => {
         if (!token) return;
         try {
             setLoading(true);
-            const [rfqRes, fgRes, custRes, compRes, priceRes] = await Promise.all([
+            const [rfqRes, compRes] = await Promise.all([
                 apiGet('/api/sales/incoming-rfq', token).catch(() => ({ rfqs: [] })),
-                apiGet('/api/store/fg-item', token).catch(() => []),
-                apiGet('/api/store/customer', token).catch(() => []),
                 apiGet('/api/store/company-info', token).catch(() => null),
-                apiGet('/api/sales/price-list', token).catch(() => ({ priceLists: [] }))
             ]);
 
             const rfqsList = Array.isArray(rfqRes?.rfqs) ? rfqRes.rfqs : (Array.isArray(rfqRes?.data) ? rfqRes.data : (Array.isArray(rfqRes) ? rfqRes : []));
-            const fgList = Array.isArray(fgRes?.fgItems) ? fgRes.fgItems : (Array.isArray(fgRes) ? fgRes : []);
-            const custList = Array.isArray(custRes?.customers) ? custRes.customers : (Array.isArray(custRes) ? custRes : []);
-            const priceList = Array.isArray(priceRes?.priceLists) ? priceRes.priceLists : (Array.isArray(priceRes?.data) ? priceRes.data : (Array.isArray(priceRes) ? priceRes : []));
-
             setRfqs(rfqsList);
-            setFgItems(fgList);
-            setCustomers(custList);
-            setPriceLists(priceList);
             setCompanyInfo(compRes?.companyInfo || compRes);
         } catch (err: any) {
             console.error("Inward RFQ Fetch error:", err);
@@ -98,8 +116,15 @@ export default function InwardRfqTab({ token, onError, onSuccess }: InwardRfqTab
     };
 
     useEffect(() => {
+        mastersLoadedRef.current = false;
         fetchData();
     }, [token]);
+
+    useEffect(() => {
+        if (isCreateModalOpen || showFilters) {
+            loadModalMasters();
+        }
+    }, [isCreateModalOpen, showFilters, loadModalMasters]);
 
     const generateRfqNumber = () => {
         const dateStr = new Date().toISOString().slice(0, 10).replace(/-/g, '');
@@ -413,6 +438,16 @@ export default function InwardRfqTab({ token, onError, onSuccess }: InwardRfqTab
         });
     }, [rfqs, searchTerm, filterStatus, filterCustomers, filterMonth, filterDateType]);
 
+    useEffect(() => {
+        setCurrentPage(1);
+    }, [searchTerm, filterStatus, filterCustomers, filterMonth, filterDateType, pageSize]);
+
+    const paginatedRfqs = useMemo(() => {
+        if (pageSize <= 0) return filteredRfqs;
+        const start = (currentPage - 1) * pageSize;
+        return filteredRfqs.slice(start, start + pageSize);
+    }, [filteredRfqs, currentPage, pageSize]);
+
     const activeFilterCount = useMemo(() => {
         let count = 0;
         if (filterStatus !== 'All') count++;
@@ -566,10 +601,10 @@ export default function InwardRfqTab({ token, onError, onSuccess }: InwardRfqTab
     };
 
     return (
-        <div className="space-y-4 animate-in fade-in duration-300">
+        <div className="flex-1 min-h-0 flex flex-col gap-3 overflow-hidden animate-in fade-in duration-300">
             {/* 1. EXECUTIVE INWARD RFQ DASHBOARD - CONVERTED PIPELINE VALUATIONS & METRICS (Shown only on demand) */}
             {showDashboard && (
-                <div className="space-y-3">
+                <div className="space-y-3 shrink-0">
                     {/* Top Dashboard Header with Title and Accessible Hide / Collapse Button */}
                         <div className="flex items-center justify-between pb-1 px-1">
                             <div className="flex items-center gap-2">
@@ -874,6 +909,36 @@ export default function InwardRfqTab({ token, onError, onSuccess }: InwardRfqTab
                         {/* Primary Action Button */}
                         <button
                             type="button"
+                            disabled={isExportingExcel || filteredRfqs.length === 0}
+                            onClick={async () => {
+                                if (filteredRfqs.length === 0) return;
+                                setIsExportingExcel(true);
+                                try {
+                                    await exportInwardRfqsToExcel({
+                                        rfqs: filteredRfqs,
+                                        companyInfo,
+                                        filters: {
+                                            searchTerm,
+                                            status: filterStatus,
+                                            month: filterMonth,
+                                            customerCount: filterCustomers.length,
+                                        },
+                                    });
+                                    showSuccessToast(`Exported ${filteredRfqs.length} Inward RFQ(s) to Excel`);
+                                } catch (err: any) {
+                                    onError(err?.message || 'Failed to export Inward RFQs');
+                                } finally {
+                                    setIsExportingExcel(false);
+                                }
+                            }}
+                            title={`Export ${filteredRfqs.length} filtered Inward RFQ(s) to Excel`}
+                            className="px-2.5 sm:px-3 py-1.5 sm:py-2 bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/50 dark:hover:bg-emerald-900/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 font-bold text-xs rounded-xl shadow-2xs transition-all flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed"
+                        >
+                            <FileSpreadsheet size={15} />
+                            <span className="hidden sm:inline">{isExportingExcel ? 'Exporting...' : 'Export Excel'}</span>
+                        </button>
+                        <button
+                            type="button"
                             onClick={handleOpenCreateModal}
                             className="px-2.5 sm:px-3.5 py-1.5 sm:py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs rounded-xl shadow-xs transition-all flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
                         >
@@ -1021,15 +1086,15 @@ export default function InwardRfqTab({ token, onError, onSuccess }: InwardRfqTab
                 </div>
             ) : (
                 /* Table & Cards View */
-                <div className="space-y-3">
+                <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
 
-                    <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-sm">
-                        {/* Desktop Table View - Scrollable with Sticky Header */}
-                        <div className="hidden md:block overflow-x-auto overflow-y-auto max-h-[calc(100vh-270px)] min-h-[350px]">
+                    <div className="flex-1 min-h-0 flex flex-col bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-sm">
+                        {/* Desktop Table View - Single Scrollable List with Sticky Column & Row Headers */}
+                        <div className="hidden md:block flex-1 min-h-0 overflow-auto">
                             <table className="w-full text-sm text-left relative">
-                                <thead className="sticky top-0 z-10 bg-slate-100 dark:bg-slate-800 text-xs font-bold text-slate-600 dark:text-slate-400 uppercase tracking-wider border-b border-slate-200 dark:border-slate-700 shadow-2xs">
+                                <thead className="sticky top-0 z-20 bg-slate-100 dark:bg-slate-800 text-xs font-bold text-slate-600 dark:text-slate-400 uppercase tracking-wider border-b border-slate-200 dark:border-slate-700 shadow-2xs">
                                     <tr>
-                                        <th className="px-4 py-3.5">RFQ Number</th>
+                                        <th className="px-4 py-3.5 sticky top-0 left-0 z-30 bg-slate-100 dark:bg-slate-800 border-r border-slate-200/80 dark:border-slate-700/80">RFQ Number</th>
                                         <th className="px-4 py-3.5">Target Items</th>
                                         <th className="px-4 py-3.5 text-right">Target Value</th>
                                         <th className="px-4 py-3.5 text-center">Expected Date</th>
@@ -1040,13 +1105,13 @@ export default function InwardRfqTab({ token, onError, onSuccess }: InwardRfqTab
                                     </tr>
                                 </thead>
                             <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-                                {filteredRfqs.map((rfq) => {
+                                {paginatedRfqs.map((rfq) => {
                                     const firstItemName = rfq.items?.[0]?.fgItem?.name || rfq.items?.[0]?.itemName || 'FG Item';
                                     const extraCount = (rfq.items?.length || 1) - 1;
 
                                     return (
                                         <tr key={rfq._id || rfq.rfqNumber} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/50 transition-colors">
-                                            <td className="px-4 py-3.5 font-mono font-bold text-indigo-600 dark:text-indigo-400">
+                                            <td className="px-4 py-3.5 font-mono font-bold text-indigo-600 dark:text-indigo-400 sticky left-0 z-10 bg-white dark:bg-slate-900 border-r border-slate-100 dark:border-slate-800 whitespace-nowrap">
                                                 {rfq.rfqNumber}
                                                 <span className="block text-[10px] text-slate-400 font-sans font-normal">{new Date(rfq.date || rfq.createdAt || Date.now()).toLocaleDateString('en-GB')}</span>
                                             </td>
@@ -1166,8 +1231,8 @@ export default function InwardRfqTab({ token, onError, onSuccess }: InwardRfqTab
                     </div>
 
                     {/* Mobile Card View - Scrollable */}
-                    <div className="block md:hidden p-3 space-y-3 pb-28 sm:pb-20 bg-gray-50/50 dark:bg-slate-900/40 max-h-[calc(100vh-270px)] overflow-y-auto">
-                        {filteredRfqs.map((rfq) => {
+                    <div className="block md:hidden flex-1 min-h-0 overflow-y-auto p-3 space-y-3 bg-gray-50/50 dark:bg-slate-900/40">
+                        {paginatedRfqs.map((rfq) => {
                             const firstItemName = rfq.items?.[0]?.fgItem?.name || rfq.items?.[0]?.itemName || 'FG Item';
                             const extraCount = (rfq.items?.length || 1) - 1;
 
@@ -1273,6 +1338,17 @@ export default function InwardRfqTab({ token, onError, onSuccess }: InwardRfqTab
                             );
                         })}
                     </div>
+                    <TablePaginationBar
+                        totalItems={filteredRfqs.length}
+                        currentPage={currentPage}
+                        pageSize={pageSize}
+                        onPageChange={setCurrentPage}
+                        onPageSizeChange={(size) => {
+                            setPageSize(size);
+                            setCurrentPage(1);
+                        }}
+                        itemLabel="RFQs"
+                    />
                 </div>
             </div>
             )}

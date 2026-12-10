@@ -1,11 +1,12 @@
 import mongoose from "mongoose";
-import { purchaseBillSchema } from "../../models/purchase/index.js";
+import { purchaseBillSchema, purchaseOrderSchema } from "../../models/purchase/index.js";
 import { 
   jobWorkSchema, vendorSchema, fgItemSchema, 
   fgInventoryMonthlySchema, rmInventoryMonthlySchema 
 } from "../../models/store/index.js";
 import { updateInventoryStock } from "./updateInventoryStock.controller.js";
 import { recordStockTransaction } from "../../services/stockTransaction.service.js";
+import { reconcileJobWorkBilling } from "../../services/jobWorkBillingReconciler.service.js";
 import { jobSchema, componentSchema } from "../../models/ppc/index.js";
 
 const getCompanyId = (req) => {
@@ -33,7 +34,7 @@ export const receiveJobWorkItems = async (req, res) => {
       invoiceDate,
       pdfDocument,
       vehicleNo,
-      qcRequired = true,
+      qcRequired = false,
       qcStatus,
       remarks,
       documents = [],
@@ -265,6 +266,17 @@ export const receiveJobWorkItems = async (req, res) => {
             break;
           }
         }
+      }
+
+      // Allow user-edited rate from Return Inward modal to override default Challan rate
+      const submittedRate =
+        recItem.rate !== undefined && recItem.rate !== null && recItem.rate !== ""
+          ? Number(recItem.rate)
+          : recItem.processRate !== undefined && recItem.processRate !== null && recItem.processRate !== ""
+          ? Number(recItem.processRate)
+          : undefined;
+      if (submittedRate !== undefined && !isNaN(submittedRate) && submittedRate >= 0) {
+        matchedItemRate = submittedRate;
       }
 
       // 2. STOCK UPDATE LOGIC:
@@ -511,55 +523,103 @@ export const receiveJobWorkItems = async (req, res) => {
     }
     jobWork.status = anyPending ? "Partial" : "Closed";
 
-    // Auto-create Job Work Service Bill if requested or document type is invoice
+    // Auto-create Job Work Service Bill ONLY when return comes with an Invoice (invoice / both) and user opted in (NEVER for DC-only)
     let createdBill = null;
-    const shouldCreateBill = Boolean(autoCreateBill === true || autoCreateBill === 'true' || returnDocType === 'invoice' || returnDocType === 'both');
+    const hasInvoiceDoc =
+      (returnDocType === "invoice" || returnDocType === "both") &&
+      Boolean(String(invoiceNumber || "").trim());
+    const shouldCreateBill =
+      hasInvoiceDoc && Boolean(autoCreateBill === true || autoCreateBill === "true");
+
     if (shouldCreateBill && collectedBillItems.length > 0) {
       try {
         const PurchaseBill = req.getModel("PurchaseBill", purchaseBillSchema);
+        const PurchaseOrder = req.getModel("PurchaseOrder", purchaseOrderSchema);
+
+        // Resolve linked Job Work PO (by poId, poNumber, jobWorkChallan._id, or challanNumber)
+        const poLookupOr = [];
+        const requestedPoId = req.body.poId && mongoose.Types.ObjectId.isValid(String(req.body.poId)) ? req.body.poId : null;
+        const requestedPoNum = String(req.body.poNumber || jobWork.poNumber || "").trim();
+        if (requestedPoId) poLookupOr.push({ _id: requestedPoId });
+        if (requestedPoNum) poLookupOr.push({ poNumber: requestedPoNum });
+        poLookupOr.push({ jobWorkChallan: jobWork._id });
+        if (jobWork.challanNumber) poLookupOr.push({ challanNumber: jobWork.challanNumber });
+
+        const linkedPO = poLookupOr.length > 0
+          ? await PurchaseOrder.findOne({
+              company: companyId,
+              poType: "jobwork",
+              $or: poLookupOr,
+            })
+          : null;
+
         const todayStr = new Date().toISOString().slice(0, 10).replace(/-/g, "");
         const randomSuffix = Math.floor(1000 + Math.random() * 9000);
         const finalBillNumber = (customBillNumber || "").trim() || `JWBILL-${todayStr}-${randomSuffix}`;
         const taxPct = Number(customTaxRate) >= 0 ? Number(customTaxRate) : 18;
 
         const billLineItems = collectedBillItems.map(it => {
-          const lineAmt = (it.qtyNum || 0) * (it.matchedItemRate || 0);
-          const lineTax = (lineAmt * taxPct) / 100;
+          let effectiveRate = Number(it.matchedItemRate || 0);
+          if (effectiveRate <= 0 && linkedPO && Array.isArray(linkedPO.items)) {
+            const normName = String(it.matchedItemName || "").trim().toLowerCase();
+            const poMatch =
+              linkedPO.items.find((pi) => String(pi.materialName || "").trim().toLowerCase() === normName) ||
+              (linkedPO.items.length === 1 ? linkedPO.items[0] : null);
+            if (poMatch && Number(poMatch.rate || 0) > 0) {
+              effectiveRate = Number(poMatch.rate);
+            }
+          }
+          const lineAmt = Number(((it.qtyNum || 0) * effectiveRate).toFixed(2));
+          const lineTax = Number(((lineAmt * taxPct) / 100).toFixed(2));
           return {
             material: (it.targetItemType === 'rm' || it.targetItemType === 'bo') && mongoose.Types.ObjectId.isValid(it.targetItemDoc) ? it.targetItemDoc : undefined,
             materialName: it.matchedItemName,
-            serviceName: jobWork.natureOfProcess || "Job Work Service",
-            processType: jobWork.natureOfProcess || "",
+            serviceName: jobWork.purpose || jobWork.natureOfProcess || "Job Work Service",
+            processType: jobWork.purpose || jobWork.natureOfProcess || "",
             processNote: remarks || "",
             description: it.matchedItemName,
             quantity: it.qtyNum,
             unit: it.matchedItemUnit || "PCS",
-            rate: it.matchedItemRate || 0,
+            rate: effectiveRate,
             amount: lineAmt,
             taxRate: taxPct,
-            taxAmount: lineTax
+            taxAmount: lineTax,
+            sourceChallanId: jobWork._id,
+            sourceChallanNumber: jobWork.challanNumber || "",
+            sourcePoId: linkedPO?._id || undefined,
+            sourcePoNumber: linkedPO?.poNumber || requestedPoNum || "",
           };
         });
 
-        const subtotal = billLineItems.reduce((sum, item) => sum + (item.amount || 0), 0);
-        const totalTax = billLineItems.reduce((sum, item) => sum + (item.taxAmount || 0), 0);
+        const subtotal = Number(billLineItems.reduce((sum, item) => sum + (item.amount || 0), 0).toFixed(2));
+        const totalTax = Number(billLineItems.reduce((sum, item) => sum + (item.taxAmount || 0), 0).toFixed(2));
         const grandTotal = Math.round((subtotal + totalTax) * 100) / 100;
+        const resolvedPoNumber = linkedPO?.poNumber || requestedPoNum || "";
+        const resolvedPoRef = linkedPO?._id ? String(linkedPO._id) : "";
+
+        const billDateVal = invoiceDate && !isNaN(new Date(invoiceDate).getTime()) ? new Date(invoiceDate) : now;
+        const rawCreatorId = req.user?.id || req.user?._id;
+        const validCreatorId = rawCreatorId && mongoose.Types.ObjectId.isValid(String(rawCreatorId)) ? rawCreatorId : undefined;
 
         createdBill = new PurchaseBill({
           company: companyId,
           billNumber: finalBillNumber,
-          supplierInvoiceNumber: invoiceNumber || effectiveDcNumber || generatedGrnNumber,
-          date: effectiveInvDate || now,
+          supplierInvoiceNumber: String(invoiceNumber).trim(),
+          date: billDateVal,
           vendor: jobWork.vendor?._id || jobWork.vendor,
           vendorName: vendorName,
           vendorAddress: jobWork.vendor?.address || "",
           vendorGst: jobWork.vendor?.gstNumber || jobWork.vendor?.gstin || "",
-          poNumber: jobWork.poNumber || "",
-          poReference: jobWork.poNumber || "",
+          poNumber: resolvedPoNumber,
+          poReference: resolvedPoRef,
+          poReferences: linkedPO?._id ? [linkedPO._id] : [],
+          poNumbers: resolvedPoNumber ? [resolvedPoNumber] : [],
           billType: "job-work-service",
-          serviceCategory: jobWork.natureOfProcess || "Job Work Service",
+          serviceCategory: jobWork.purpose || jobWork.natureOfProcess || "Job Work Service",
           jobWorkChallan: jobWork._id,
           jobWorkChallanNumber: jobWork.challanNumber,
+          jobWorkChallans: [jobWork._id],
+          jobWorkChallanNumbers: jobWork.challanNumber ? [jobWork.challanNumber] : [],
           jobWorkGrnNumber: generatedGrnNumber,
           items: billLineItems,
           subtotal,
@@ -568,10 +628,12 @@ export const receiveJobWorkItems = async (req, res) => {
           totalTax,
           grandTotal,
           netPayableAmount: grandTotal,
+          balanceAmount: grandTotal,
           paymentTerms: "30 Days Net",
           creditDays: 30,
-          remarks: remarks || `Auto-created from Job Work Return Challan #${jobWork.challanNumber}`,
-          createdBy: req.user?.id || req.user?._id
+          remarks: remarks || `Auto-created from Job Work Return Challan #${jobWork.challanNumber}${resolvedPoNumber ? ` / PO #${resolvedPoNumber}` : ""}`,
+          ...(validCreatorId ? { createdBy: validCreatorId } : {}),
+          createdByName: req.user?.name || req.user?.username || "User",
         });
         await createdBill.save();
 
@@ -588,8 +650,28 @@ export const receiveJobWorkItems = async (req, res) => {
       }
     }
 
-
     await jobWork.save();
+
+    // Bidirectional reconciliation of Job Work Challan + linked Job Work PO after auto-bill creation
+    if (createdBill) {
+      try {
+        const PurchaseBill = req.getModel("PurchaseBill", purchaseBillSchema);
+        const PurchaseOrder = req.getModel("PurchaseOrder", purchaseOrderSchema);
+        await reconcileJobWorkBilling({
+          PurchaseBill,
+          JobWorkChallan,
+          PurchaseOrder,
+          companyId,
+          challanIds: [jobWork._id],
+          challanNumbers: [jobWork.challanNumber].filter(Boolean),
+          poIds: createdBill.poReferences || [],
+          poNumbers: createdBill.poNumbers || [jobWork.poNumber].filter(Boolean),
+          actorName: req.user?.name || req.user?.username || "User",
+        });
+      } catch (recErr) {
+        console.error("Error reconciling Job Work PO/Challan status after return bill:", recErr);
+      }
+    }
 
     res.status(200).json({
       message: qcRequired 

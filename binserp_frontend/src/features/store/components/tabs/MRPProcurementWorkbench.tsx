@@ -16,6 +16,7 @@ import LinkedCustomerPOsModal from '@/src/features/store/components/modals/Linke
 import ColumnFilter from '../tables/ColumnFilter';
 import Swal from 'sweetalert2';
 import { isSpaceFreeMatch } from '@/src/utils/spaceFreeSearchHelper';
+import TablePaginationBar from '@/src/components/TablePaginationBar';
 
 interface MRPProcurementWorkbenchProps {
   token: string;
@@ -911,6 +912,31 @@ export default function MRPProcurementWorkbench({
       return true;
     });
   }, [currentBuckets, searchTerm, selectedVendorFilter, onlyShortages]);
+
+  const [bucketPage, setBucketPage] = useState<number>(1);
+  const [bucketPageSize, setBucketPageSize] = useState<number>(50);
+  const [matPage, setMatPage] = useState<number>(1);
+  const [matPageSize, setMatPageSize] = useState<number>(50);
+
+  useEffect(() => {
+    setBucketPage(1);
+  }, [filteredBuckets.length, bucketPageSize]);
+
+  useEffect(() => {
+    setMatPage(1);
+  }, [filteredConsolidatedList.length, matPageSize]);
+
+  const paginatedBuckets = useMemo(() => {
+    if (bucketPageSize <= 0) return filteredBuckets;
+    const start = (bucketPage - 1) * bucketPageSize;
+    return filteredBuckets.slice(start, start + bucketPageSize);
+  }, [filteredBuckets, bucketPage, bucketPageSize]);
+
+  const paginatedConsolidatedList = useMemo(() => {
+    if (matPageSize <= 0) return filteredConsolidatedList;
+    const start = (matPage - 1) * matPageSize;
+    return filteredConsolidatedList.slice(start, start + matPageSize);
+  }, [filteredConsolidatedList, matPage, matPageSize]);
 
   const toggleSelectAll = () => {
     if (isBucketSubView) {
@@ -2052,7 +2078,7 @@ export default function MRPProcurementWorkbench({
                     </td>
                   </tr>
                 ) : (
-                  filteredBuckets.map((bucket: any, bIdx: number) => {
+                  paginatedBuckets.map((bucket: any, bIdx: number) => {
                     const bKey = bucket.bucketKey || `bucket_${bucket.targetPurchaseItemId || bIdx}`;
                     const isSelected = selectedKeys.has(bKey);
                     const isExpanded = expandedBucketIds.has(bKey);
@@ -2372,7 +2398,7 @@ export default function MRPProcurementWorkbench({
                 No purchase buckets created yet. Switch to "BOM Cut Sizes" tab and click "+ Convert to Purchase {activeTypeTab === 'rm' ? 'RM' : 'BO'}" on any cut size to create a purchase bucket.
               </div>
             ) : (
-              filteredBuckets.map((bucket: any, bIdx: number) => {
+              paginatedBuckets.map((bucket: any, bIdx: number) => {
                 const bKey = bucket.bucketKey || `bucket_${bucket.targetPurchaseItemId || bIdx}`;
                 const isSelected = selectedKeys.has(bKey);
                 const isExpanded = expandedBucketIds.has(bKey);
@@ -2567,6 +2593,17 @@ export default function MRPProcurementWorkbench({
               })
             )}
           </div>
+          <TablePaginationBar
+            totalItems={filteredBuckets.length}
+            currentPage={bucketPage}
+            pageSize={bucketPageSize}
+            onPageChange={setBucketPage}
+            onPageSizeChange={(size) => {
+              setBucketPageSize(size);
+              setBucketPage(1);
+            }}
+            itemLabel="buckets"
+          />
         </div>
       ) : (
         <div className="flex-1 min-h-0 flex flex-col bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-xs">
@@ -2726,7 +2763,7 @@ export default function MRPProcurementWorkbench({
                     </td>
                   </tr>
                 ) : (
-                  filteredConsolidatedList.map((item: any, idx: number) => {
+                  paginatedConsolidatedList.map((item: any, idx: number) => {
                     const rowKey = item.materialKey || item.materialId || item._id || `mat_row_${idx}`;
                     const isSelected = selectedKeys.has(rowKey);
                     const currentStatus = item.status || 'Pending';
@@ -3050,7 +3087,7 @@ export default function MRPProcurementWorkbench({
                 No {activeTypeTab.toUpperCase()} items found matching the selected filters.
               </div>
             ) : (
-              filteredConsolidatedList.map((item: any, idx: number) => {
+              paginatedConsolidatedList.map((item: any, idx: number) => {
                 const rowKey = item.materialKey || item.materialId || item._id || `mat_row_${idx}`;
                 const isSelected = selectedKeys.has(rowKey);
                 const currentStatus = item.status || 'Pending';
@@ -3278,6 +3315,17 @@ export default function MRPProcurementWorkbench({
               })
             )}
           </div>
+          <TablePaginationBar
+            totalItems={filteredConsolidatedList.length}
+            currentPage={matPage}
+            pageSize={matPageSize}
+            onPageChange={setMatPage}
+            onPageSizeChange={(size) => {
+              setMatPageSize(size);
+              setMatPage(1);
+            }}
+            itemLabel="materials"
+          />
         </div>
       )}
 

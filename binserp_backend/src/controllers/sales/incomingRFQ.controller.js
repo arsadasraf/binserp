@@ -47,7 +47,8 @@ export const getAllIncomingRFQs = asyncHandler(async (req, res) => {
     .populate("createdBy", "name email")
     .populate("updatedBy", "name email")
     .populate("statusHistory.updatedBy", "name email")
-    .populate("items.fgItem", "name unit code");
+    .populate("items.fgItem", "name unit code description descriptions specification")
+    .lean();
   res.status(200).json({ rfqs });
 });
 

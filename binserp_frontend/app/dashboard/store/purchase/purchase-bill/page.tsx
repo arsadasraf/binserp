@@ -105,7 +105,7 @@ export default function PurchaseBillPage() {
   }, [fetchBills]);
 
   return (
-    <div className="space-y-4 animate-in fade-in duration-200">
+    <div className="flex-1 min-h-0 flex flex-col gap-3 overflow-hidden animate-in fade-in duration-200">
       <PurchaseBillTable
         bills={bills}
         metrics={metrics}

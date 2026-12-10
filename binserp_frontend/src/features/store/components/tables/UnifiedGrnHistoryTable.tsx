@@ -1,7 +1,8 @@
 "use client";
 
 import { getSessionAuthFlag } from "@/src/lib/session";
-import React, { useState, useMemo } from "react";
+import React, { useState, useMemo, useEffect } from "react";
+import TablePaginationBar from "@/src/components/TablePaginationBar";
 import {
   Search,
   Download,
@@ -260,9 +261,9 @@ export default function UnifiedGrnHistoryTable({ onEdit, onDelete, initialTypeFi
   const [startDate, setStartDate] = useState<string>("");
   const [endDate, setEndDate] = useState<string>("");
 
-  // Pagination
+  // Pagination (50 rows default)
   const [currentPage, setCurrentPage] = useState<number>(1);
-  const itemsPerPage = 20;
+  const [pageSize, setPageSize] = useState<number>(50);
 
   // Unified normalized list of GRNs
   const allNormalizedGrns = useMemo(() => {
@@ -581,11 +582,18 @@ export default function UnifiedGrnHistoryTable({ onEdit, onDelete, initialTypeFi
   }, [allNormalizedGrns, columnFilters, sortConfig, qtyCondition, search, dateMode, singleDate, selectedMonth, startDate, endDate, activePreset]);
 
   // Pagination slice
-  const totalPages = Math.ceil(filteredGrns.length / itemsPerPage) || 1;
+  const totalPages = Math.max(1, Math.ceil(filteredGrns.length / pageSize));
+  useEffect(() => {
+    if (currentPage > totalPages) {
+      setCurrentPage(1);
+    }
+  }, [filteredGrns.length, pageSize, totalPages, currentPage]);
+
   const paginatedGrns = useMemo(() => {
-    const start = (currentPage - 1) * itemsPerPage;
-    return filteredGrns.slice(start, start + itemsPerPage);
-  }, [filteredGrns, currentPage]);
+    const safePage = Math.min(Math.max(1, currentPage), totalPages);
+    const start = (safePage - 1) * pageSize;
+    return filteredGrns.slice(start, start + pageSize);
+  }, [filteredGrns, currentPage, pageSize, totalPages]);
 
   const handleResetFilters = () => {
     setSearch("");
@@ -1669,30 +1677,18 @@ export default function UnifiedGrnHistoryTable({ onEdit, onDelete, initialTypeFi
               })}
             </div>
 
-            {/* Pagination Controls */}
-            {totalPages > 1 && (
-              <div className="flex items-center justify-between p-3 bg-gray-50/60 dark:bg-gray-800/40 border-t border-gray-100 dark:border-gray-800 text-xs">
-                <button
-                  disabled={currentPage <= 1}
-                  onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-                  className="flex items-center gap-1 px-3 py-1.5 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg text-gray-700 dark:text-gray-300 disabled:opacity-40 disabled:cursor-not-allowed hover:bg-gray-100 transition-all font-medium"
-                >
-                  <ChevronLeft size={14} /> Previous
-                </button>
-
-                <span className="text-gray-500 dark:text-gray-400">
-                  Page <strong className="text-gray-800 dark:text-gray-200">{currentPage}</strong> of {totalPages}
-                </span>
-
-                <button
-                  disabled={currentPage >= totalPages}
-                  onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
-                  className="flex items-center gap-1 px-3 py-1.5 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg text-gray-700 dark:text-gray-300 disabled:opacity-40 disabled:cursor-not-allowed hover:bg-gray-100 transition-all font-medium"
-                >
-                  Next <ChevronRight size={14} />
-                </button>
-              </div>
-            )}
+            {/* 50-Row Default Pagination Controls */}
+            <TablePaginationBar
+              currentPage={currentPage}
+              pageSize={pageSize}
+              totalItems={filteredGrns.length}
+              onPageChange={setCurrentPage}
+              onPageSizeChange={(size) => {
+                setPageSize(size);
+                setCurrentPage(1);
+              }}
+              itemLabel="GRNs"
+            />
           </>
         )}
       </div>

@@ -71,6 +71,23 @@ export const purchaseOrderSchema = new mongoose.Schema(
       type: String,
       default: "",
     },
+    billingStatus: {
+      type: String,
+      enum: ["Unbilled", "Partially Billed", "Fully Billed"],
+      default: "Unbilled",
+    },
+    billedQuantity: {
+      type: Number,
+      default: 0,
+    },
+    billedAmount: {
+      type: Number,
+      default: 0,
+    },
+    serviceBillReference: {
+      type: String,
+      default: "",
+    },
     pricingBasis: {
       type: String,
       enum: ["output", "input"],

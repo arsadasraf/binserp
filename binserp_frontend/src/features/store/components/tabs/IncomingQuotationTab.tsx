@@ -3,6 +3,7 @@ import { FileText, Plus, Search, Calendar, User, Eye, CheckCircle2, Clock, Filte
 import * as XLSX from 'xlsx';
 import { apiGet, apiPost, apiPut } from '@/src/lib/api';
 import SearchableSelect from '../SearchableSelect';
+import TablePaginationBar from '@/src/components/TablePaginationBar';
 import { generateFrontendVendorQuotationPDF } from '@/src/utils/frontendPdfHelper';
 import PoGenerationModal from '../modals/PoGenerationModal';
 import MasterExcelImportModal from '../modals/MasterExcelImportModal';
@@ -610,8 +611,19 @@ export default function IncomingQuotationTab({ token, onError, onSuccess }: Inco
         });
     }, [quotations, searchTerm, filterStatus, filterVendor]);
 
+    // 50-Row Default Pagination for Inward Quotations
+    const [currentPage, setCurrentPage] = useState<number>(1);
+    const [pageSize, setPageSize] = useState<number>(50);
+    const totalPages = Math.max(1, Math.ceil(filteredQuotations.length / pageSize));
+    useEffect(() => {
+        setCurrentPage(1);
+    }, [searchTerm, filterStatus, filterVendor, pageSize]);
+    useEffect(() => {
+        if (currentPage > totalPages) setCurrentPage(1);
+    }, [filteredQuotations.length, totalPages, currentPage]);
+
     return (
-        <div className="space-y-4 animate-in fade-in duration-300">
+        <div className="flex-1 min-h-0 flex flex-col gap-3 overflow-hidden animate-in fade-in duration-300">
 
             {/* Search, Filter & Action Toolbar */}
             <div className="bg-white dark:bg-slate-900 p-3 sm:p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm flex flex-col xl:flex-row justify-between items-stretch xl:items-center gap-3">
@@ -680,13 +692,13 @@ export default function IncomingQuotationTab({ token, onError, onSuccess }: Inco
                 </div>
             ) : (
                 /* Table & Mobile Cards Views */
-                <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-sm">
-                    {/* Desktop Table View - Scrollable with Sticky Header */}
-                    <div className="hidden md:block overflow-x-auto overflow-y-auto max-h-[calc(100vh-230px)] min-h-[350px]">
+                <div className="flex-1 min-h-0 flex flex-col bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-sm">
+                    {/* Desktop Table View - Single Scrollable List with Sticky Column & Row Headers */}
+                    <div className="hidden md:block flex-1 min-h-0 overflow-auto">
                         <table className="w-full text-sm text-left border-collapse relative">
-                            <thead className="sticky top-0 z-10 bg-slate-100 dark:bg-slate-800 shadow-2xs text-xs font-bold text-slate-600 dark:text-slate-400 uppercase tracking-wider border-b border-slate-200 dark:border-slate-700">
+                            <thead className="sticky top-0 z-20 bg-slate-100 dark:bg-slate-800 shadow-2xs text-xs font-bold text-slate-600 dark:text-slate-400 uppercase tracking-wider border-b border-slate-200 dark:border-slate-700">
                                 <tr className="bg-slate-100 dark:bg-slate-800">
-                                    <th className="px-5 py-3.5 bg-slate-100 dark:bg-slate-800">Quotation #</th>
+                                    <th className="px-5 py-3.5 sticky top-0 left-0 z-30 bg-slate-100 dark:bg-slate-800 border-r border-slate-200/80 dark:border-slate-700/80">Quotation #</th>
                                     <th className="px-5 py-3.5 bg-slate-100 dark:bg-slate-800">Linked RFQ #</th>
                                     <th className="px-5 py-3.5 bg-slate-100 dark:bg-slate-800">Vendor Name</th>
                                     <th className="px-5 py-3.5 text-center bg-slate-100 dark:bg-slate-800">Date</th>
@@ -697,7 +709,7 @@ export default function IncomingQuotationTab({ token, onError, onSuccess }: Inco
                                 </tr>
                             </thead>
                             <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-                                {filteredQuotations.map((q) => {
+                                {filteredQuotations.slice((currentPage - 1) * pageSize, currentPage * pageSize).map((q) => {
                                     const qId = (q._id || q.id || q.quotationNumber)?.toString();
                                     const rankInfo = rfqRankMap.get(qId) || { rank: 'L1', l1Total: Number(q.grandTotal || q.subtotal || 0), totalQuotes: 1 };
                                     const isL1 = rankInfo.rank === 'L1';
@@ -705,7 +717,7 @@ export default function IncomingQuotationTab({ token, onError, onSuccess }: Inco
 
                                     return (
                                         <tr key={q._id || q.quotationNumber} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/50 transition-colors">
-                                            <td className="px-5 py-4 font-mono font-bold text-cyan-600 dark:text-cyan-400">
+                                            <td className="px-5 py-4 font-mono font-bold text-cyan-600 dark:text-cyan-400 sticky left-0 z-10 bg-white dark:bg-slate-900 border-r border-slate-100 dark:border-slate-800 whitespace-nowrap">
                                                 {q.quotationNumber}
                                             </td>
 
@@ -779,8 +791,8 @@ export default function IncomingQuotationTab({ token, onError, onSuccess }: Inco
                     </div>
 
                     {/* Mobile Cards View */}
-                    <div className="block md:hidden p-3 space-y-3 pb-28 sm:pb-20 bg-gray-50/50 dark:bg-slate-900/40 overflow-y-auto max-h-[calc(100vh-240px)]">
-                        {filteredQuotations.map((q) => {
+                    <div className="block md:hidden flex-1 min-h-0 overflow-y-auto p-3 space-y-3 bg-gray-50/50 dark:bg-slate-900/40">
+                        {filteredQuotations.slice((currentPage - 1) * pageSize, currentPage * pageSize).map((q) => {
                             const qId = (q._id || q.id || q.quotationNumber)?.toString();
                             const rankInfo = rfqRankMap.get(qId) || { rank: 'L1', l1Total: Number(q.grandTotal || q.subtotal || 0), totalQuotes: 1 };
                             const isL1 = rankInfo.rank === 'L1';
@@ -856,6 +868,19 @@ export default function IncomingQuotationTab({ token, onError, onSuccess }: Inco
                             );
                         })}
                     </div>
+
+                    {/* 50-Row Default Pagination Bar */}
+                    <TablePaginationBar
+                        currentPage={currentPage}
+                        pageSize={pageSize}
+                        totalItems={filteredQuotations.length}
+                        onPageChange={setCurrentPage}
+                        onPageSizeChange={(size) => {
+                            setPageSize(size);
+                            setCurrentPage(1);
+                        }}
+                        itemLabel="quotations"
+                    />
                 </div>
             )}
 

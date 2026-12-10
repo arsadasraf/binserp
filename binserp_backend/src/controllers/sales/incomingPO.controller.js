@@ -201,7 +201,8 @@ export const getAllIncomingPOs = asyncHandler(async (req, res) => {
     .populate("createdBy", "name email")
     .populate("updatedBy", "name email")
     .populate("statusHistory.updatedBy", "name email")
-    .populate("items.fgItem", "name unit description descriptions specification category sellingPrice hsnCode");
+    .populate("items.fgItem", "name unit description descriptions specification category sellingPrice hsnCode")
+    .lean();
 
   // Auto-backfill unique OA numbers for any existing PO missing it or in legacy format
   for (const po of pos) {
@@ -370,7 +371,8 @@ export const updateIncomingPO = asyncHandler(async (req, res) => {
     .populate("createdBy", "name email")
     .populate("updatedBy", "name email")
     .populate("statusHistory.updatedBy", "name email")
-    .populate("items.fgItem", "name unit description descriptions specification category sellingPrice hsnCode");
+    .populate("items.fgItem", "name unit description descriptions specification category sellingPrice hsnCode")
+    .lean();
 
   // Auto-sync linked Sales Order if one was already generated for this PO
   try {
@@ -517,7 +519,8 @@ export const acknowledgeIncomingPO = asyncHandler(async (req, res) => {
     .populate("createdBy", "name email")
     .populate("updatedBy", "name email")
     .populate("statusHistory.updatedBy", "name email")
-    .populate("items.fgItem", "name unit description descriptions specification category sellingPrice hsnCode");
+    .populate("items.fgItem", "name unit description descriptions specification category sellingPrice hsnCode")
+    .lean();
 
   res.status(200).json({
     message: "Order Acknowledgement & Commitment saved successfully",
@@ -650,7 +653,8 @@ export const updatePODeliverySchedule = asyncHandler(async (req, res) => {
 
   const populated = await IncomingPO.findById(incomingPO._id)
     .populate("customer", "name email phone address gstin code")
-    .populate("items.fgItem", "name unit description descriptions specification category sellingPrice hsnCode");
+    .populate("items.fgItem", "name unit description descriptions specification category sellingPrice hsnCode")
+    .lean();
 
   res.status(200).json({
     success: true,

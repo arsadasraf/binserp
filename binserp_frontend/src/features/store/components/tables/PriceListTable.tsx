@@ -1,11 +1,14 @@
 "use client";
 import React, { useState, useRef, useEffect, useMemo, useCallback } from "react";
-import { Edit2, Trash2, Search, Tag, Info, Image as ImageIcon, Plus, Filter, Check, Globe, X, User, Clock } from "lucide-react";
+import { Edit2, Trash2, Search, Tag, Info, Image as ImageIcon, Plus, Filter, Check, Globe, X, User, Clock, FileSpreadsheet } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import { getCurrencySymbol } from "@/src/utils/currencyHelper";
 import { getItemDescription } from "@/src/utils/itemDisplayHelper";
 import { isSpaceFreeMatch } from "@/src/utils/spaceFreeSearchHelper";
 import ColumnFilter from "./ColumnFilter";
+import TablePaginationBar from "@/src/components/TablePaginationBar";
+import { exportFgPriceListToExcel } from "@/src/utils/salesTabsExcelHelper";
+import { showSuccessToast } from "@/src/features/store/utils/storeDialogHelper";
 
 export type FgTypeFilter = "all" | "assembly" | "subassembly" | "component";
 
@@ -41,6 +44,9 @@ export default function PriceListTable({
   const [isTypeFilterOpen, setIsTypeFilterOpen] = useState(false);
   const [subCategoryFilters, setSubCategoryFilters] = useState<string[]>([]);
   const [sortConfig, setSortConfig] = useState<{ key: string; direction: 'asc' | 'desc' } | null>(null);
+  const [currentPage, setCurrentPage] = useState(1);
+  const [pageSize, setPageSize] = useState(50);
+  const [isExportingExcel, setIsExportingExcel] = useState(false);
   const typeFilterRef = useRef<HTMLTableCellElement>(null);
 
   const handleSortChange = (key: string, direction: 'asc' | 'desc') => {
@@ -211,6 +217,16 @@ export default function PriceListTable({
     );
   };
 
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [searchTerm, selectedType, selectedCurrency, subCategoryFilters, sortConfig, pageSize]);
+
+  const paginatedItems = useMemo(() => {
+    if (pageSize <= 0) return filteredItems;
+    const start = (currentPage - 1) * pageSize;
+    return filteredItems.slice(start, start + pageSize);
+  }, [filteredItems, currentPage, pageSize]);
+
   const getAuditUserName = (config: any, item?: any): string => {
     if (!config) return "";
     const resolveObj = (u: any) => {
@@ -244,9 +260,9 @@ export default function PriceListTable({
   };
 
   return (
-    <div className="bg-white dark:bg-gray-900 rounded-2xl shadow-sm border border-gray-100 dark:border-gray-800 overflow-hidden">
+    <div className="flex-1 min-h-0 flex flex-col bg-white dark:bg-gray-900 rounded-2xl shadow-sm border border-gray-100 dark:border-gray-800 overflow-hidden">
       {/* Search Bar, Type Tabs & Actions */}
-      <div className="p-3.5 border-b border-gray-100 dark:border-gray-800 flex flex-col gap-3 bg-gray-50/50 dark:bg-gray-800/50">
+      <div className="p-3.5 border-b border-gray-100 dark:border-gray-800 flex flex-col gap-3 bg-gray-50/50 dark:bg-gray-800/50 shrink-0">
         <div className="flex flex-col sm:flex-row justify-between items-stretch sm:items-center gap-3">
           <div className="relative flex-1 max-w-md">
             <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
@@ -294,6 +310,39 @@ export default function PriceListTable({
               <Info size={14} /> Showing {filteredItems.length} of {fgItems.length} Items
             </div>
 
+            <button
+              type="button"
+              disabled={isExportingExcel || filteredItems.length === 0}
+              onClick={async () => {
+                if (filteredItems.length === 0) return;
+                setIsExportingExcel(true);
+                try {
+                  await exportFgPriceListToExcel({
+                    items: filteredItems,
+                    priceListMap,
+                    getSubCategoryName,
+                    getAuditUserName,
+                    filters: {
+                      searchTerm,
+                      type: selectedType,
+                      currency: selectedCurrency,
+                      subCategories: subCategoryFilters,
+                    },
+                  });
+                  showSuccessToast(`Exported ${filteredItems.length} FG Price List item(s) to Excel`);
+                } catch (err) {
+                  console.error('Failed to export FG Price List:', err);
+                } finally {
+                  setIsExportingExcel(false);
+                }
+              }}
+              title={`Export ${filteredItems.length} filtered FG item(s) to Excel`}
+              className="px-3 py-2 bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/50 dark:hover:bg-emerald-900/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 font-bold text-xs rounded-xl shadow-2xs transition-all flex items-center gap-1.5 cursor-pointer whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              <FileSpreadsheet size={14} />
+              <span className="hidden sm:inline">{isExportingExcel ? 'Exporting...' : 'Export Excel'}</span>
+            </button>
+
             {onAddPriceList && (
               <button
                 type="button"
@@ -339,13 +388,13 @@ export default function PriceListTable({
         </div>
       )}
 
-      {/* Desktop Table View - Scrollable with Sticky Header */}
-      <div className="hidden md:block overflow-x-auto overflow-y-auto max-h-[calc(100vh-270px)] min-h-[350px]">
+      {/* Desktop Table View - Single Scrollable List with Sticky Column & Row Headers */}
+      <div className="hidden md:block flex-1 min-h-0 overflow-auto">
         <table className="w-full text-left border-collapse relative">
-          <thead className="sticky top-0 z-10 bg-gray-50 dark:bg-gray-800 shadow-2xs">
+          <thead className="sticky top-0 z-20 bg-gray-50 dark:bg-gray-800 shadow-2xs">
             <tr className="text-gray-500 dark:text-gray-400 text-xs uppercase tracking-wider border-b border-gray-200 dark:border-gray-700">
               <th className="p-4 font-medium first:pl-6 w-16">Photo</th>
-              <th className="p-4 font-medium">Item Details</th>
+              <th className="p-4 font-medium sticky top-0 left-0 z-30 bg-gray-50 dark:bg-gray-800 border-r border-gray-200/80 dark:border-gray-700/80">Item Details</th>
               <th className="p-4 font-medium relative" ref={typeFilterRef}>
                 <div className="flex items-center gap-1.5">
                   <span>Type</span>
@@ -462,7 +511,7 @@ export default function PriceListTable({
                 </td>
               </tr>
             ) : (
-              filteredItems.map((item, index) => {
+              paginatedItems.map((item, index) => {
                 const priceConfig = priceListMap[item._id?.toString()];
                 const isAssigned = !!priceConfig;
                 // Single source of truth: prioritize master HSN code
@@ -490,7 +539,7 @@ export default function PriceListTable({
                         </div>
                       )}
                     </td>
-                    <td className="p-4 font-medium text-gray-900 dark:text-white">
+                    <td className="p-4 font-medium text-gray-900 dark:text-white sticky left-0 z-10 bg-white dark:bg-gray-900 border-r border-gray-100 dark:border-gray-800">
                       <div>
                         <div className="font-bold text-xs sm:text-sm text-gray-900 dark:text-white">
                           {item.name || "N/A"}
@@ -610,14 +659,14 @@ export default function PriceListTable({
       </div>
 
       {/* Mobile Card View - Scrollable */}
-      <div className="block md:hidden p-3 space-y-3 pb-28 sm:pb-20 bg-gray-50/50 dark:bg-gray-900/40 max-h-[calc(100vh-270px)] overflow-y-auto">
+      <div className="block md:hidden flex-1 min-h-0 overflow-y-auto p-3 space-y-3 bg-gray-50/50 dark:bg-gray-900/40">
         {filteredItems.length === 0 ? (
           <div className="text-center py-10 bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700">
             <Tag className="w-8 h-8 mx-auto mb-2 text-gray-300 dark:text-gray-600" />
             <p className="font-semibold text-xs text-gray-500">No Finished Goods found matching filter.</p>
           </div>
         ) : (
-          filteredItems.map((item) => {
+          paginatedItems.map((item) => {
             const priceConfig = priceListMap[item._id?.toString()];
             const isAssigned = !!priceConfig;
             const hsnDisplay = item.hsnCode || priceConfig?.hsnCode || "-";
@@ -740,6 +789,19 @@ export default function PriceListTable({
           })
         )}
       </div>
+
+      {/* Pagination Bar (Default 50) */}
+      <TablePaginationBar
+        totalItems={filteredItems.length}
+        currentPage={currentPage}
+        pageSize={pageSize}
+        onPageChange={setCurrentPage}
+        onPageSizeChange={(size) => {
+          setPageSize(size);
+          setCurrentPage(1);
+        }}
+        itemLabel="items"
+      />
     </div>
   );
 }

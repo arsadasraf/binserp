@@ -5,10 +5,11 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { 
   X, Plus, Trash2, Truck, FileCheck2, Calculator, IndianRupee, 
   Calendar, Hash, User, AlertCircle, Percent, Clock, CheckCircle2,
-  Layers, ArrowRight
+  Layers, ArrowRight, Search
 } from 'lucide-react';
 import SearchableSelect from '../SearchableSelect';
 import { ItemNameAndDescription } from '@/src/utils/itemDisplayHelper';
+import { matchesAnyField } from '@/src/utils/spaceFreeSearchHelper';
 import { API_BASE_URL } from '@/src/utils/config';
 import { apiGet, apiPost } from '@/src/lib/api';
 
@@ -45,6 +46,10 @@ interface BillLineItem {
   amount: number;
   taxRate: number;
   taxAmount: number;
+  sourceChallanId?: string;
+  sourceChallanNumber?: string;
+  sourcePoId?: string;
+  sourcePoNumber?: string;
 }
 
 export default function JobWorkBillModal({
@@ -68,14 +73,13 @@ export default function JobWorkBillModal({
   const [dueDate, setDueDate] = useState<string>('');
   const [remarks, setRemarks] = useState<string>('');
 
-  // Linked Docs
+  // Linked Docs (Multi-select supported for consolidated vendor bills)
   const [unbilledChallans, setUnbilledChallans] = useState<any[]>([]);
-  const [selectedChallanId, setSelectedChallanId] = useState<string>('');
-  const [selectedChallanDoc, setSelectedChallanDoc] = useState<any | null>(null);
+  const [selectedChallanIds, setSelectedChallanIds] = useState<string[]>([]);
 
   const [activePOs, setActivePOs] = useState<any[]>([]);
-  const [selectedPOId, setSelectedPOId] = useState<string>('');
-  const [selectedPODoc, setSelectedPODoc] = useState<any | null>(null);
+  const [selectedPOIds, setSelectedPOIds] = useState<string[]>([]);
+  const [docSearchTerm, setDocSearchTerm] = useState<string>('');
 
   // Taxes
   const [gstRate, setGstRate] = useState<number>(18);
@@ -140,144 +144,220 @@ export default function JobWorkBillModal({
   useEffect(() => {
     if (!token || !selectedVendorId) {
       setUnbilledChallans([]);
-      setSelectedChallanId('');
-      setSelectedChallanDoc(null);
+      setSelectedChallanIds([]);
       setActivePOs([]);
-      setSelectedPOId('');
-      setSelectedPODoc(null);
+      setSelectedPOIds([]);
+      setDocSearchTerm('');
       return;
     }
 
     setLoadingDocs(true);
+    setSelectedChallanIds([]);
+    setSelectedPOIds([]);
+    setDocSearchTerm('');
 
-    // Fetch unbilled challans
-    const fetchChallansPromise = apiGet(`/api/purchase/bill/unbilled-docs?vendorId=${selectedVendorId}`, token)
+    // Fetch unbilled Challans AND unbilled Job Work POs in one call
+    apiGet(`/api/purchase/bill/unbilled-docs?vendorId=${selectedVendorId}`, token)
       .then(res => {
         const jwList = res?.data?.unbilledJobWorks || [];
+        const jwPoList = res?.data?.unbilledJobWorkPOs || [];
         setUnbilledChallans(jwList);
+        setActivePOs(jwPoList);
       })
       .catch(err => {
-        console.error("Failed to fetch unbilled challans:", err);
+        console.error("Failed to fetch unbilled Job Work documents:", err);
         setUnbilledChallans([]);
-      });
-
-    // Fetch active job work POs
-    const fetchPOsPromise = apiGet(`/api/purchase/po?poType=jobwork`, token)
-      .then(res => {
-        const poList = res?.pos || res?.data || (Array.isArray(res) ? res : []);
-        // Filter by selected vendor
-        const vendorPOs = poList.filter((p: any) => {
-          const pVid = p.vendor?._id || p.vendor;
-          return pVid === selectedVendorId;
-        });
-        setActivePOs(vendorPOs);
-      })
-      .catch(err => {
-        console.error("Failed to fetch active job work POs:", err);
         setActivePOs([]);
+      })
+      .finally(() => {
+        setLoadingDocs(false);
       });
-
-    Promise.all([fetchChallansPromise, fetchPOsPromise]).finally(() => {
-      setLoadingDocs(false);
-    });
   }, [token, selectedVendorId]);
 
-  // Handle Challan Selection
-  const handleSelectChallan = (challanId: string) => {
-    setSelectedChallanId(challanId);
-    if (!challanId) {
-      setSelectedChallanDoc(null);
-      return;
-    }
+  const selectedChallanDocs = useMemo(
+    () => unbilledChallans.filter(c => selectedChallanIds.includes(c._id)),
+    [unbilledChallans, selectedChallanIds]
+  );
 
-    const challan = unbilledChallans.find(c => c._id === challanId);
-    if (!challan) return;
-    setSelectedChallanDoc(challan);
+  const selectedPODocs = useMemo(
+    () => activePOs.filter(p => selectedPOIds.includes(p._id)),
+    [activePOs, selectedPOIds]
+  );
 
-    // Pre-fill bill items from challan
-    const newItems: BillLineItem[] = [];
-    if (Array.isArray(challan.items) && challan.items.length > 0) {
-      challan.items.forEach((it: any, idx: number) => {
-        const qty = Number(it.quantity || it.receivedQuantity || 1);
-        const rate = Number(it.rate || it.jobWorkRate || 0);
-        const amt = Number((qty * rate).toFixed(2));
-        newItems.push({
-          id: `challan-it-${idx}`,
-          name: it.materialName || it.material?.name || 'Job Work Processing',
-          description: it.description || it.descriptions || `Job Work Service against Challan ${challan.challanNumber}`,
-          processType: it.processType || challan.processType || defaultProcessType || COMMON_PROCESSES[0],
-          sacCode: it.sacCode || challan.sacCode || defaultSacCode || '9988',
-          quantity: qty,
-          unit: it.unit || 'PCS',
-          rate: rate,
-          amount: amt,
-          taxRate: 18,
-          taxAmount: Number((amt * 0.18).toFixed(2))
+  const filteredChallans = useMemo(() => {
+    if (!docSearchTerm.trim()) return unbilledChallans;
+    return unbilledChallans.filter(c =>
+      matchesAnyField(
+        c,
+        ['challanNumber', 'poNumber', 'purpose', 'processType', 'billingStatus'],
+        docSearchTerm
+      )
+    );
+  }, [unbilledChallans, docSearchTerm]);
+
+  const filteredPOs = useMemo(() => {
+    if (!docSearchTerm.trim()) return activePOs;
+    return activePOs.filter(p =>
+      matchesAnyField(
+        p,
+        ['poNumber', 'challanNumber', 'processType', 'billingStatus'],
+        docSearchTerm
+      )
+    );
+  }, [activePOs, docSearchTerm]);
+
+  // Build consolidated bill items from one or more selected Challans
+  const buildItemsFromChallans = (challans: any[]): BillLineItem[] => {
+    const built: BillLineItem[] = [];
+    challans.forEach((challan, cIdx) => {
+      const linkedPoNumber = challan.poNumber || '';
+      const matchedPo = linkedPoNumber
+        ? activePOs.find(p => p.poNumber === linkedPoNumber)
+        : undefined;
+      const linkedPoId = matchedPo?._id;
+
+      if (Array.isArray(challan.items) && challan.items.length > 0) {
+        challan.items.forEach((it: any, idx: number) => {
+          const qty = Number(it.quantity || it.receivedQuantity || 1);
+          const rate = Number(it.processRate || it.rate || it.jobWorkRate || 0);
+          const amt = Number((qty * rate).toFixed(2));
+          built.push({
+            id: `challan-${challan._id}-${cIdx}-${idx}`,
+            name: it.itemName || it.materialName || it.material?.name || 'Job Work Processing',
+            description: it.description || it.descriptions || `Job Work Service against Challan ${challan.challanNumber}`,
+            processType: it.processType || challan.processType || defaultProcessType || COMMON_PROCESSES[0],
+            sacCode: it.sacCode || challan.sacCode || defaultSacCode || '9988',
+            quantity: qty,
+            unit: it.unit || 'PCS',
+            rate,
+            amount: amt,
+            taxRate: gstRate,
+            taxAmount: Number((amt * (gstRate / 100)).toFixed(2)),
+            sourceChallanId: challan._id,
+            sourceChallanNumber: challan.challanNumber,
+            sourcePoId: linkedPoId,
+            sourcePoNumber: linkedPoNumber || undefined
+          });
         });
-      });
-    }
-
-    if (newItems.length > 0) {
-      setItems(newItems);
-    } else {
-      // Fallback: Total job work charges from challan
-      const totalCharge = Number(challan.totalJobWorkCharges || 0);
-      setItems([
-        {
-          id: 'challan-total-1',
+      } else {
+        const totalCharge = Number(challan.totalJobWorkCharges || 0);
+        built.push({
+          id: `challan-total-${challan._id}-${cIdx}`,
           name: `Job Work Processing Service (${challan.purpose || 'Job Work'})`,
           description: `Processing charges against Returnable Challan: ${challan.challanNumber}`,
           processType: challan.processType || defaultProcessType || COMMON_PROCESSES[0],
           sacCode: challan.sacCode || defaultSacCode || '9988',
           quantity: 1,
-          unit: 'Job',
+          unit: 'JOB',
           rate: totalCharge,
           amount: totalCharge,
-          taxRate: 18,
-          taxAmount: Number((totalCharge * 0.18).toFixed(2))
-        }
-      ]);
-    }
+          taxRate: gstRate,
+          taxAmount: Number((totalCharge * (gstRate / 100)).toFixed(2)),
+          sourceChallanId: challan._id,
+          sourceChallanNumber: challan.challanNumber,
+          sourcePoId: linkedPoId,
+          sourcePoNumber: linkedPoNumber || undefined
+        });
+      }
+    });
+    return built;
   };
 
-  // Handle PO Selection
-  const handleSelectPO = (poId: string) => {
-    setSelectedPOId(poId);
-    if (!poId) {
-      setSelectedPODoc(null);
+  // Build consolidated bill items from one or more selected Job Work POs
+  const buildItemsFromPOs = (pos: any[]): BillLineItem[] => {
+    const built: BillLineItem[] = [];
+    pos.forEach((po, pIdx) => {
+      const linkedChallanId = po.jobWorkChallan
+        ? (typeof po.jobWorkChallan === 'object' ? po.jobWorkChallan._id : po.jobWorkChallan)
+        : undefined;
+      const linkedChallanNumber = po.challanNumber || undefined;
+
+      if (Array.isArray(po.items) && po.items.length > 0) {
+        po.items.forEach((it: any, idx: number) => {
+          const qty = Number(it.quantity || 1);
+          const rate = Number(it.rate || 0);
+          const amt = Number((qty * rate).toFixed(2));
+          built.push({
+            id: `po-${po._id}-${pIdx}-${idx}`,
+            name: it.itemName || it.materialName || it.material?.name || po.processType || 'Job Work Process',
+            description: it.description || it.processNote || `Job Work Operation (${po.processType || 'SAC 9988'})`,
+            processType: it.processType || po.processType || defaultProcessType || COMMON_PROCESSES[0],
+            sacCode: po.sacCode || it.sacCode || defaultSacCode || '9988',
+            quantity: qty,
+            unit: it.unit || 'PCS',
+            rate,
+            amount: amt,
+            taxRate: gstRate,
+            taxAmount: Number((amt * (gstRate / 100)).toFixed(2)),
+            sourcePoId: po._id,
+            sourcePoNumber: po.poNumber,
+            sourceChallanId: linkedChallanId,
+            sourceChallanNumber: linkedChallanNumber
+          });
+        });
+      }
+    });
+    return built;
+  };
+
+  const applySelectedChallans = (nextIds: string[]) => {
+    setSelectedChallanIds(nextIds);
+    const chosen = unbilledChallans.filter(c => nextIds.includes(c._id));
+    if (chosen.length === 0) {
+      setItems([{
+        id: `jw-bill-${Date.now()}`,
+        name: '',
+        description: '',
+        processType: defaultProcessType || COMMON_PROCESSES[0],
+        sacCode: defaultSacCode || '9988',
+        quantity: 1,
+        unit: 'PCS',
+        rate: 0,
+        amount: 0,
+        taxRate: gstRate,
+        taxAmount: 0
+      }]);
       return;
     }
+    const built = buildItemsFromChallans(chosen);
+    if (built.length > 0) setItems(built);
+  };
 
-    const po = activePOs.find(p => p._id === poId);
-    if (!po) return;
-    setSelectedPODoc(po);
-
-    // Pre-fill items from PO
-    const newItems: BillLineItem[] = [];
-    if (Array.isArray(po.items) && po.items.length > 0) {
-      po.items.forEach((it: any, idx: number) => {
-        const qty = Number(it.quantity || 1);
-        const rate = Number(it.rate || 0);
-        const amt = Number((qty * rate).toFixed(2));
-        newItems.push({
-          id: `po-it-${idx}`,
-          name: it.materialName || it.material?.name || po.processType || 'Job Work Process',
-          description: it.description || it.processNote || `Job Work Operation (${po.processType || 'SAC 9988'})`,
-          processType: it.processType || po.processType || defaultProcessType || COMMON_PROCESSES[0],
-          sacCode: po.sacCode || it.sacCode || defaultSacCode || '9988',
-          quantity: qty,
-          unit: it.unit || 'PCS',
-          rate: rate,
-          amount: amt,
-          taxRate: 18,
-          taxAmount: Number((amt * 0.18).toFixed(2))
-        });
-      });
+  const applySelectedPOs = (nextIds: string[]) => {
+    setSelectedPOIds(nextIds);
+    const chosen = activePOs.filter(p => nextIds.includes(p._id));
+    if (chosen.length === 0) {
+      setItems([{
+        id: `jw-bill-${Date.now()}`,
+        name: '',
+        description: '',
+        processType: defaultProcessType || COMMON_PROCESSES[0],
+        sacCode: defaultSacCode || '9988',
+        quantity: 1,
+        unit: 'PCS',
+        rate: 0,
+        amount: 0,
+        taxRate: gstRate,
+        taxAmount: 0
+      }]);
+      return;
     }
+    const built = buildItemsFromPOs(chosen);
+    if (built.length > 0) setItems(built);
+  };
 
-    if (newItems.length > 0) {
-      setItems(newItems);
-    }
+  const handleToggleChallan = (challanId: string) => {
+    const nextIds = selectedChallanIds.includes(challanId)
+      ? selectedChallanIds.filter(id => id !== challanId)
+      : [...selectedChallanIds, challanId];
+    applySelectedChallans(nextIds);
+  };
+
+  const handleTogglePO = (poId: string) => {
+    const nextIds = selectedPOIds.includes(poId)
+      ? selectedPOIds.filter(id => id !== poId)
+      : [...selectedPOIds, poId];
+    applySelectedPOs(nextIds);
   };
 
   // Update item
@@ -411,7 +491,11 @@ export default function JobWorkBillModal({
         rate: it.rate,
         amount: it.amount,
         taxRate: gstRate,
-        taxAmount: Number((it.amount * (gstRate / 100)).toFixed(2))
+        taxAmount: Number((it.amount * (gstRate / 100)).toFixed(2)),
+        ...(it.sourceChallanId ? { sourceChallanId: it.sourceChallanId } : {}),
+        ...(it.sourceChallanNumber ? { sourceChallanNumber: it.sourceChallanNumber } : {}),
+        ...(it.sourcePoId ? { sourcePoId: it.sourcePoId } : {}),
+        ...(it.sourcePoNumber ? { sourcePoNumber: it.sourcePoNumber } : {})
       })),
       subtotal,
       taxRate: gstRate,
@@ -429,12 +513,56 @@ export default function JobWorkBillModal({
       remarks: remarks.trim()
     };
 
-    if (linkMode === 'challan' && selectedChallanDoc) {
-      payload.jobWorkChallan = selectedChallanDoc._id;
-      payload.jobWorkChallanNumber = selectedChallanDoc.challanNumber;
-    } else if (linkMode === 'po' && selectedPODoc) {
-      payload.poReference = selectedPODoc._id;
-      payload.poNumber = selectedPODoc.poNumber;
+    if (linkMode === 'challan' && selectedChallanDocs.length > 0) {
+      const challanIds = selectedChallanDocs.map(c => c._id);
+      const challanNums = selectedChallanDocs.map(c => c.challanNumber).filter(Boolean);
+      const linkedPoNums = Array.from(new Set(selectedChallanDocs.map(c => c.poNumber).filter(Boolean)));
+      const linkedPoIds = Array.from(
+        new Set(
+          linkedPoNums
+            .map(num => activePOs.find(p => p.poNumber === num)?._id)
+            .filter(Boolean)
+        )
+      );
+
+      payload.jobWorkChallans = challanIds;
+      payload.jobWorkChallanNumbers = challanNums;
+      payload.jobWorkChallan = challanIds[0];
+      payload.jobWorkChallanNumber = challanNums.join(', ');
+
+      if (linkedPoIds.length > 0) {
+        payload.poReferences = linkedPoIds;
+        payload.poReference = linkedPoIds[0];
+      }
+      if (linkedPoNums.length > 0) {
+        payload.poNumbers = linkedPoNums;
+        payload.poNumber = linkedPoNums.join(', ');
+      }
+    } else if (linkMode === 'po' && selectedPODocs.length > 0) {
+      const poIds = selectedPODocs.map(p => p._id);
+      const poNums = selectedPODocs.map(p => p.poNumber).filter(Boolean);
+      const linkedChallanIds = Array.from(
+        new Set(
+          selectedPODocs
+            .map(p => (p.jobWorkChallan ? (typeof p.jobWorkChallan === 'object' ? p.jobWorkChallan._id : p.jobWorkChallan) : null))
+            .filter(Boolean)
+        )
+      );
+      const linkedChallanNums = Array.from(new Set(selectedPODocs.map(p => p.challanNumber).filter(Boolean)));
+
+      payload.poReferences = poIds;
+      payload.poNumbers = poNums;
+      payload.poReference = poIds[0];
+      payload.poNumber = poNums.join(', ');
+
+      if (linkedChallanIds.length > 0) {
+        payload.jobWorkChallans = linkedChallanIds;
+        payload.jobWorkChallan = linkedChallanIds[0];
+      }
+      if (linkedChallanNums.length > 0) {
+        payload.jobWorkChallanNumbers = linkedChallanNums;
+        payload.jobWorkChallanNumber = linkedChallanNums.join(', ');
+      }
     }
 
     setSubmitting(true);
@@ -498,7 +626,8 @@ export default function JobWorkBillModal({
               type="button"
               onClick={() => {
                 setLinkMode('challan');
-                if (selectedPODoc) setSelectedPODoc(null);
+                setSelectedPOIds([]);
+                setDocSearchTerm('');
               }}
               className={`flex-1 flex items-center justify-center gap-2 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
                 linkMode === 'challan'
@@ -507,14 +636,15 @@ export default function JobWorkBillModal({
               }`}
             >
               <Truck size={14} />
-              <span>Link Returnable Challan</span>
+              <span>Link Returnable Challan(s)</span>
             </button>
 
             <button
               type="button"
               onClick={() => {
                 setLinkMode('po');
-                if (selectedChallanDoc) setSelectedChallanDoc(null);
+                setSelectedChallanIds([]);
+                setDocSearchTerm('');
               }}
               className={`flex-1 flex items-center justify-center gap-2 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
                 linkMode === 'po'
@@ -523,12 +653,17 @@ export default function JobWorkBillModal({
               }`}
             >
               <FileCheck2 size={14} />
-              <span>Link Job Work PO</span>
+              <span>Link Job Work PO(s)</span>
             </button>
 
             <button
               type="button"
-              onClick={() => setLinkMode('direct')}
+              onClick={() => {
+                setLinkMode('direct');
+                setSelectedChallanIds([]);
+                setSelectedPOIds([]);
+                setDocSearchTerm('');
+              }}
               className={`flex-1 flex items-center justify-center gap-2 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
                 linkMode === 'direct'
                   ? 'bg-white dark:bg-slate-700 text-emerald-600 dark:text-emerald-300 shadow-xs'
@@ -595,51 +730,53 @@ export default function JobWorkBillModal({
               </div>
             </div>
 
-            {/* Linked Document Selector */}
+            {/* Linked Document Summary Indicator */}
             <div>
               {linkMode === 'challan' && (
                 <div>
                   <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
-                    Select Unbilled Challan
+                    Linked Challans (Multi-Select)
                   </label>
-                  <select
-                    value={selectedChallanId}
-                    onChange={e => handleSelectChallan(e.target.value)}
-                    disabled={loadingDocs || unbilledChallans.length === 0}
-                    className="w-full px-3 py-2 text-xs font-bold rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white disabled:opacity-50"
-                  >
-                    <option value="">
-                      {loadingDocs ? 'Loading challans...' : unbilledChallans.length === 0 ? 'No unbilled challans' : '-- Select Challan --'}
-                    </option>
-                    {unbilledChallans.map(c => (
-                      <option key={c._id} value={c._id}>
-                        {c.challanNumber} ({c.purpose || 'Job Work'})
-                      </option>
-                    ))}
-                  </select>
+                  <div className="px-3 py-2 text-xs font-bold rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 flex items-center justify-between">
+                    <span className="truncate">
+                      {!selectedVendorId
+                        ? 'Select vendor first'
+                        : loadingDocs
+                          ? 'Loading challans...'
+                          : selectedChallanIds.length > 0
+                            ? `${selectedChallanIds.length} Challan${selectedChallanIds.length > 1 ? 's' : ''} selected`
+                            : `${unbilledChallans.length} unbilled available`}
+                    </span>
+                    {selectedChallanIds.length > 0 && (
+                      <span className="ml-2 px-1.5 py-0.5 rounded-md bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300 text-[10px]">
+                        Multi
+                      </span>
+                    )}
+                  </div>
                 </div>
               )}
 
               {linkMode === 'po' && (
                 <div>
                   <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
-                    Select Job Work PO
+                    Linked Job Work POs (Multi-Select)
                   </label>
-                  <select
-                    value={selectedPOId}
-                    onChange={e => handleSelectPO(e.target.value)}
-                    disabled={loadingDocs || activePOs.length === 0}
-                    className="w-full px-3 py-2 text-xs font-bold rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white disabled:opacity-50"
-                  >
-                    <option value="">
-                      {loadingDocs ? 'Loading POs...' : activePOs.length === 0 ? 'No active job work POs' : '-- Select Job Work PO --'}
-                    </option>
-                    {activePOs.map(p => (
-                      <option key={p._id} value={p._id}>
-                        {p.poNumber} - {p.processType || 'Process'}
-                      </option>
-                    ))}
-                  </select>
+                  <div className="px-3 py-2 text-xs font-bold rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 flex items-center justify-between">
+                    <span className="truncate">
+                      {!selectedVendorId
+                        ? 'Select vendor first'
+                        : loadingDocs
+                          ? 'Loading POs...'
+                          : selectedPOIds.length > 0
+                            ? `${selectedPOIds.length} PO${selectedPOIds.length > 1 ? 's' : ''} selected`
+                            : `${activePOs.length} unbilled available`}
+                    </span>
+                    {selectedPOIds.length > 0 && (
+                      <span className="ml-2 px-1.5 py-0.5 rounded-md bg-indigo-100 text-indigo-700 dark:bg-indigo-950 dark:text-indigo-300 text-[10px]">
+                        Multi
+                      </span>
+                    )}
+                  </div>
                 </div>
               )}
 
@@ -656,6 +793,186 @@ export default function JobWorkBillModal({
             </div>
 
           </div>
+
+          {/* Multi-Select Linked Challans / Job Work POs Picker Panel */}
+          {selectedVendorId && (linkMode === 'challan' || linkMode === 'po') && (
+            <div className="p-3.5 rounded-2xl bg-slate-50/80 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700/80 space-y-2.5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <div className="w-1.5 h-4 bg-indigo-600 rounded-full shrink-0" />
+                  <span className="text-xs font-black text-slate-800 dark:text-slate-200 uppercase tracking-wider">
+                    {linkMode === 'challan'
+                      ? `Select One or More Unbilled Challans (${selectedChallanIds.length}/${unbilledChallans.length})`
+                      : `Select One or More Job Work POs (${selectedPOIds.length}/${activePOs.length})`}
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="relative">
+                    <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                    <input
+                      type="text"
+                      value={docSearchTerm}
+                      onChange={e => setDocSearchTerm(e.target.value)}
+                      placeholder={linkMode === 'challan' ? 'Filter challan / PO...' : 'Filter PO / challan...'}
+                      className="pl-7 pr-2.5 py-1 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500/40 w-44 sm:w-52"
+                    />
+                  </div>
+                  {linkMode === 'challan' ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => applySelectedChallans(filteredChallans.map(c => c._id))}
+                        disabled={filteredChallans.length === 0}
+                        className="px-2.5 py-1 text-[11px] font-bold rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-indigo-600 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-slate-700 disabled:opacity-40 cursor-pointer"
+                      >
+                        Select All
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => applySelectedChallans([])}
+                        disabled={selectedChallanIds.length === 0}
+                        className="px-2.5 py-1 text-[11px] font-bold rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-rose-600 disabled:opacity-40 cursor-pointer"
+                      >
+                        Clear
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => applySelectedPOs(filteredPOs.map(p => p._id))}
+                        disabled={filteredPOs.length === 0}
+                        className="px-2.5 py-1 text-[11px] font-bold rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-indigo-600 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-slate-700 disabled:opacity-40 cursor-pointer"
+                      >
+                        Select All
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => applySelectedPOs([])}
+                        disabled={selectedPOIds.length === 0}
+                        className="px-2.5 py-1 text-[11px] font-bold rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-rose-600 disabled:opacity-40 cursor-pointer"
+                      >
+                        Clear
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+
+              {loadingDocs ? (
+                <div className="py-4 text-center text-xs text-slate-500 font-semibold">
+                  Loading unbilled documents for this vendor...
+                </div>
+              ) : linkMode === 'challan' ? (
+                filteredChallans.length === 0 ? (
+                  <div className="py-4 text-center text-xs text-slate-400 font-medium">
+                    No unbilled Job Work Challans found for this vendor.
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 max-h-44 overflow-y-auto pr-1">
+                    {filteredChallans.map(c => {
+                      const isChecked = selectedChallanIds.includes(c._id);
+                      const isPartial = c.billingStatus === 'Partially Billed';
+                      return (
+                        <label
+                          key={c._id}
+                          className={`flex items-start gap-2.5 p-2.5 rounded-xl border cursor-pointer transition-all ${
+                            isChecked
+                              ? 'bg-emerald-50/90 dark:bg-emerald-950/40 border-emerald-400 dark:border-emerald-700 shadow-2xs'
+                              : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700/80 hover:border-indigo-300'
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={isChecked}
+                            onChange={() => handleToggleChallan(c._id)}
+                            className="mt-0.5 accent-emerald-600 rounded cursor-pointer"
+                          />
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center justify-between gap-1.5">
+                              <span className="text-xs font-black text-slate-900 dark:text-white truncate">
+                                {c.challanNumber}
+                              </span>
+                              {isPartial && (
+                                <span className="px-1.5 py-0.5 text-[9px] font-bold rounded bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-300 shrink-0">
+                                  Part. Billed
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex flex-wrap items-center gap-1.5 mt-0.5 text-[10px] text-slate-500 dark:text-slate-400">
+                              <span className="truncate">{c.purpose || 'Job Work'}</span>
+                              <span>•</span>
+                              <span>{(c.items || []).length} item{(c.items || []).length === 1 ? '' : 's'}</span>
+                              {c.poNumber && (
+                                <span className="px-1.5 py-0.2 rounded bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300 font-bold">
+                                  PO: {c.poNumber}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        </label>
+                      );
+                    })}
+                  </div>
+                )
+              ) : (
+                filteredPOs.length === 0 ? (
+                  <div className="py-4 text-center text-xs text-slate-400 font-medium">
+                    No unbilled Job Work POs found for this vendor.
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 max-h-44 overflow-y-auto pr-1">
+                    {filteredPOs.map(p => {
+                      const isChecked = selectedPOIds.includes(p._id);
+                      const isPartial = p.billingStatus === 'Partially Billed';
+                      return (
+                        <label
+                          key={p._id}
+                          className={`flex items-start gap-2.5 p-2.5 rounded-xl border cursor-pointer transition-all ${
+                            isChecked
+                              ? 'bg-indigo-50/90 dark:bg-indigo-950/40 border-indigo-400 dark:border-indigo-700 shadow-2xs'
+                              : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700/80 hover:border-indigo-300'
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={isChecked}
+                            onChange={() => handleTogglePO(p._id)}
+                            className="mt-0.5 accent-indigo-600 rounded cursor-pointer"
+                          />
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center justify-between gap-1.5">
+                              <span className="text-xs font-black text-slate-900 dark:text-white truncate">
+                                {p.poNumber}
+                              </span>
+                              {isPartial && (
+                                <span className="px-1.5 py-0.5 text-[9px] font-bold rounded bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-300 shrink-0">
+                                  Part. Billed
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex flex-wrap items-center gap-1.5 mt-0.5 text-[10px] text-slate-500 dark:text-slate-400">
+                              <span className="truncate">{p.processType || 'Job Work'}</span>
+                              <span>•</span>
+                              <span className="font-bold text-slate-700 dark:text-slate-300">
+                                ₹{Number(p.grandTotal || 0).toLocaleString('en-IN')}
+                              </span>
+                              {p.challanNumber && (
+                                <span className="px-1.5 py-0.2 rounded bg-teal-50 text-teal-700 dark:bg-teal-950/60 dark:text-teal-300 font-bold">
+                                  JW: {p.challanNumber}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        </label>
+                      );
+                    })}
+                  </div>
+                )
+              )}
+            </div>
+          )}
 
           {/* Default Process / Operation Type Header Bar */}
           <div className="p-3.5 rounded-2xl bg-gradient-to-r from-emerald-50/80 via-teal-50/50 to-indigo-50/60 dark:from-slate-800/90 dark:to-slate-800/50 border border-emerald-200/70 dark:border-slate-700 shadow-2xs space-y-2.5">
@@ -747,6 +1064,20 @@ export default function JobWorkBillModal({
                       {/* Name & Description */}
                       <td className="py-2.5 px-3">
                         <div className="space-y-1">
+                          {(item.sourceChallanNumber || item.sourcePoNumber) && (
+                            <div className="flex flex-wrap items-center gap-1">
+                              {item.sourceChallanNumber && (
+                                <span className="px-1.5 py-0.2 rounded bg-teal-50 text-teal-700 dark:bg-teal-950/60 dark:text-teal-300 text-[10px] font-bold">
+                                  Challan: {item.sourceChallanNumber}
+                                </span>
+                              )}
+                              {item.sourcePoNumber && (
+                                <span className="px-1.5 py-0.2 rounded bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300 text-[10px] font-bold">
+                                  PO: {item.sourcePoNumber}
+                                </span>
+                              )}
+                            </div>
+                          )}
                           <input
                             type="text"
                             value={item.name}

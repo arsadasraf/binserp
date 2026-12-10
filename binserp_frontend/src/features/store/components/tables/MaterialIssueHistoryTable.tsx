@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { FileText, ClipboardList, Filter, X, Search, Check, RotateCcw, Edit2, Trash2, Eye, Lock, Clock } from 'lucide-react';
 import { useTimeLockPolicy } from '@/src/hooks/useTimeLockPolicy';
+import TablePaginationBar from '@/src/components/TablePaginationBar';
 
 export function resolveIssueType(issue: any): {
     typeKey: 'rm' | 'bo' | 'consumable' | 'fg';
@@ -218,6 +219,25 @@ export default function MaterialIssueHistoryTable({ issues, onView, onEdit, onDe
     };
 
     const activeFilterCount = Object.keys(columnFilters).length;
+    const [currentPage, setCurrentPage] = useState<number>(1);
+    const [pageSize, setPageSize] = useState<number>(50);
+
+    const totalPages = Math.max(1, Math.ceil(filteredIssues.length / pageSize));
+    useEffect(() => {
+        setCurrentPage(1);
+    }, [columnFilters, pageSize]);
+
+    useEffect(() => {
+        if (currentPage > totalPages) {
+            setCurrentPage(1);
+        }
+    }, [filteredIssues.length, totalPages, currentPage]);
+
+    const paginatedIssues = useMemo(() => {
+        const safePage = Math.min(Math.max(1, currentPage), totalPages);
+        const start = (safePage - 1) * pageSize;
+        return filteredIssues.slice(start, start + pageSize);
+    }, [filteredIssues, currentPage, pageSize, totalPages]);
 
     // Excel Column Header with Filter Dropdown
     const renderColumnHeader = (colKey: string, title: string, align: 'left' | 'center' | 'right' = 'left') => {
@@ -405,7 +425,7 @@ export default function MaterialIssueHistoryTable({ issues, onView, onEdit, onDe
                                 </td>
                             </tr>
                         ) : (
-                            filteredIssues.map((issue) => {
+                            paginatedIssues.map((issue) => {
                                 const typeInfo = resolveIssueType(issue);
                                 const isLocked = isTimeLockExpired(issue.createdAt || issue.date, 'materialIssue');
                                 const remainingTime = formatRemainingTime(issue.createdAt || issue.date, 'materialIssue');
@@ -520,7 +540,7 @@ export default function MaterialIssueHistoryTable({ issues, onView, onEdit, onDe
 
             {/* Mobile Card View */}
             <div className="md:hidden flex flex-col divide-y divide-gray-100 dark:divide-gray-800 max-h-[calc(100vh-240px)] overflow-y-auto overscroll-contain pb-24 sm:pb-8">
-                {filteredIssues.map((issue) => {
+                {paginatedIssues.map((issue) => {
                     const typeInfo = resolveIssueType(issue);
                     const isLocked = isTimeLockExpired(issue.createdAt || issue.date, 'materialIssue');
                     const remainingTime = formatRemainingTime(issue.createdAt || issue.date, 'materialIssue');
@@ -622,6 +642,19 @@ export default function MaterialIssueHistoryTable({ issues, onView, onEdit, onDe
                     );
                 })}
             </div>
+
+            {/* 50-Row Default Pagination Bar */}
+            <TablePaginationBar
+                currentPage={currentPage}
+                pageSize={pageSize}
+                totalItems={filteredIssues.length}
+                onPageChange={setCurrentPage}
+                onPageSizeChange={(size) => {
+                    setPageSize(size);
+                    setCurrentPage(1);
+                }}
+                itemLabel="issues"
+            />
         </div>
     );
 }

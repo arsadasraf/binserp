@@ -93,6 +93,20 @@ export const purchaseBillSchema = new mongoose.Schema(
       ref: "JobWorkChallan",
     },
     jobWorkChallanNumber: String,
+    jobWorkChallans: [
+      {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: "JobWorkChallan",
+      },
+    ],
+    jobWorkChallanNumbers: [String],
+    poReferences: [
+      {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: "PurchaseOrder",
+      },
+    ],
+    poNumbers: [String],
     jobWorkGrnNumber: String,
 
     // Line items with description per AGENTS.md standard
@@ -116,6 +130,10 @@ export const purchaseBillSchema = new mongoose.Schema(
         amount: { type: Number, required: true, default: 0, min: 0 },
         taxRate: { type: Number, default: 0 },
         taxAmount: { type: Number, default: 0 },
+        sourceChallanId: { type: mongoose.Schema.Types.ObjectId, ref: "JobWorkChallan" },
+        sourceChallanNumber: { type: String, default: "" },
+        sourcePoId: { type: mongoose.Schema.Types.ObjectId, ref: "PurchaseOrder" },
+        sourcePoNumber: { type: String, default: "" },
       },
     ],
 

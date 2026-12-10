@@ -18,7 +18,7 @@ export default function PurchasePOPage() {
   if (loading) return <LoadingSpinner />;
 
   return (
-    <div className="w-full h-full flex-1 flex flex-col min-h-0">
+    <div className="w-full flex-1 flex flex-col min-h-0 overflow-hidden">
       <POTable
         data={poList || []}
         vendors={vendors || []}

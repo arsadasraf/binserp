@@ -105,6 +105,14 @@ export const jobWorkSchema = new mongoose.Schema(
       enum: ["Unbilled", "Partially Billed", "Fully Billed"],
       default: "Unbilled",
     },
+    billedQuantity: {
+      type: Number,
+      default: 0,
+    },
+    billedAmount: {
+      type: Number,
+      default: 0,
+    },
     serviceBillReference: {
       type: String,
     },

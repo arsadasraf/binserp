@@ -29,6 +29,7 @@ import { formatPrimaryQty, convertPrimaryToSecondaryQty } from '@/src/utils/dual
 import MaterialRequestModal, { RequestInventoryType } from '../modals/MaterialRequestModal';
 import MaterialRequestDetailsModal from '../modals/MaterialRequestDetailsModal';
 import MaterialRequestLedgerTable from '../tables/MaterialRequestLedgerTable';
+import TablePaginationBar from '@/src/components/TablePaginationBar';
 
 interface MaterialRequestTabProps {
   token?: string | null;
@@ -52,6 +53,8 @@ export default function MaterialRequestTab({
   const [adminScope, setAdminScope] = useState<'all' | 'mine'>('all');
   const [statusFilter, setStatusFilter] = useState<string>('All');
   const [searchTerm, setSearchTerm] = useState('');
+  const [currentPage, setCurrentPage] = useState<number>(1);
+  const [pageSize, setPageSize] = useState<number>(50);
 
   // Masters for request modal
   const [rawMaterials, setRawMaterials] = useState<any[]>([]);
@@ -272,6 +275,15 @@ export default function MaterialRequestTab({
       return true;
     });
   }, [materialRequests, activeTab, isAdminOrStore, adminScope, statusFilter, searchTerm, user]);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [activeTab, adminScope, statusFilter, searchTerm, pageSize]);
+
+  const paginatedRequests = useMemo(() => {
+    const start = (currentPage - 1) * pageSize;
+    return filteredRequests.slice(start, start + pageSize);
+  }, [filteredRequests, currentPage, pageSize]);
 
   // Counts for Badge Indicators
   const counts = useMemo(() => {
@@ -513,7 +525,7 @@ export default function MaterialRequestTab({
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                      {filteredRequests.map(req => {
+                      {paginatedRequests.map(req => {
                         const normType = (req.type || 'rm').toLowerCase();
                         const requester = req.requestedBy?.name || req.createdByName || 'User';
                         const dept = req.department || req.requestedBy?.department || 'General';
@@ -643,7 +655,7 @@ export default function MaterialRequestTab({
 
               {/* MOBILE CARDS VIEW (Card for Mobile) */}
               <div className="md:hidden grid grid-cols-1 gap-3">
-                {filteredRequests.map(req => {
+                {paginatedRequests.map(req => {
                   const normType = (req.type || 'rm').toLowerCase();
                   const requester = req.requestedBy?.name || req.createdByName || 'User';
                   const dept = req.department || req.requestedBy?.department || 'General';
@@ -742,6 +754,21 @@ export default function MaterialRequestTab({
                     </div>
                   );
                 })}
+              </div>
+
+              {/* 50-Row Default Pagination Bar */}
+              <div className="mt-3 rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-800 shadow-2xs">
+                <TablePaginationBar
+                  currentPage={currentPage}
+                  pageSize={pageSize}
+                  totalItems={filteredRequests.length}
+                  onPageChange={setCurrentPage}
+                  onPageSizeChange={(size) => {
+                    setPageSize(size);
+                    setCurrentPage(1);
+                  }}
+                  itemLabel="requests"
+                />
               </div>
             </>
           )}

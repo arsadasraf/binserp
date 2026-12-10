@@ -55,8 +55,8 @@ export default function PurchaseLayout({ children }: { children: React.ReactNode
           </div>
         </div>
 
-        {/* Page Content */}
-        <div className="flex-1 min-w-0 flex flex-col min-h-0 overflow-y-auto">
+        {/* Page Content — Fixed flex-viewport container (only inner table list scrolls) */}
+        <div className="flex-1 min-w-0 flex flex-col min-h-0 overflow-hidden">
           {children}
         </div>
       </div>

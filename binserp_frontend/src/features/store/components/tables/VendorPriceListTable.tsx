@@ -537,13 +537,13 @@ export default function VendorPriceListTable({
         </div>
       )}
 
-      {/* Desktop Table View - Scrollable with Sticky Header */}
-      <div className="hidden md:block overflow-x-auto overflow-y-auto max-h-[calc(100vh-230px)] min-h-[350px]">
+      {/* Desktop Table View - Single Scrollable List with Sticky Column & Row Headers */}
+      <div className="hidden md:block flex-1 min-h-0 overflow-auto">
         <table className="w-full text-left border-collapse relative">
-          <thead className="sticky top-0 z-10 bg-gray-50 dark:bg-gray-800 shadow-2xs">
+          <thead className="sticky top-0 z-20 bg-gray-50 dark:bg-gray-800 shadow-2xs">
             <tr className="bg-gray-50 dark:bg-gray-800 text-gray-500 dark:text-gray-400 text-xs uppercase tracking-wider border-b border-gray-200 dark:border-gray-700">
               <th className="p-3.5 font-bold first:pl-6 w-16 bg-gray-50 dark:bg-gray-800">Photo</th>
-              <th className="p-3.5 font-bold bg-gray-50 dark:bg-gray-800">Item Name & Description</th>
+              <th className="p-3.5 font-bold sticky top-0 left-0 z-30 bg-gray-50 dark:bg-gray-800 border-r border-gray-200/80 dark:border-gray-700/80">Item Name & Description</th>
               <th className="p-3.5 font-bold w-28 bg-gray-50 dark:bg-gray-800">Category</th>
               
               {/* Dedicated Sub-Category Column with Excel-Style ColumnFilter */}
@@ -715,7 +715,7 @@ export default function VendorPriceListTable({
                         </div>
                       )}
                     </td>
-                    <td className="p-3.5 font-medium text-gray-900 dark:text-white max-w-[280px]">
+                    <td className="p-3.5 font-medium text-gray-900 dark:text-white max-w-[280px] sticky left-0 z-10 bg-white dark:bg-gray-900 border-r border-gray-100 dark:border-gray-800">
                       <ItemNameAndDescription name={item.name} description={getItemDescription(item)} />
                     </td>
                     <td className="p-3.5">
@@ -851,7 +851,7 @@ export default function VendorPriceListTable({
       </div>
 
       {/* Mobile Cards View */}
-      <div className="block md:hidden p-3 space-y-3 pb-28 sm:pb-20 bg-gray-50/50 dark:bg-gray-900/40 overflow-y-auto max-h-[calc(100vh-240px)]">
+      <div className="block md:hidden flex-1 min-h-0 overflow-y-auto p-3 space-y-3 bg-gray-50/50 dark:bg-gray-900/40">
         {filteredItems.length === 0 ? (
           <div className="p-8 text-center text-gray-500">
             <Tag className="w-8 h-8 text-gray-300 mx-auto mb-2" />

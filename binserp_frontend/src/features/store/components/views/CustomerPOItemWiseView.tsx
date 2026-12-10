@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { 
   Package, Eye, Calendar, Building2, Layers, CheckCircle2, 
   Clock, ArrowUpDown, ExternalLink, FileText, CheckCircle, 
@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import { getCurrencySymbol } from '@/src/utils/currencyHelper';
 import { isSpaceFreeMatch } from '@/src/utils/spaceFreeSearchHelper';
+import TablePaginationBar from '@/src/components/TablePaginationBar';
 
 export interface CustomerPOItemWiseViewProps {
   poList: any[];
@@ -68,6 +69,8 @@ export default function CustomerPOItemWiseView({
   const [selectedItemForPreview, setSelectedItemForPreview] = useState<AggregatedItem | null>(null);
   const [scope, setScope] = useState<'in-po' | 'all'>('in-po');
   const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'completed'>('all');
+  const [currentPage, setCurrentPage] = useState<number>(1);
+  const [pageSize, setPageSize] = useState<number>(50);
 
   // Aggregate items across all Customer POs and optionally catalog FG items
   const aggregatedItems: AggregatedItem[] = useMemo(() => {
@@ -210,6 +213,16 @@ export default function CustomerPOItemWiseView({
     });
   }, [aggregatedItems, searchTerm, filterCustomers, filterCustomer, statusFilter]);
 
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [searchTerm, filterCustomers, filterCustomer, statusFilter, scope, pageSize]);
+
+  const paginatedItems = useMemo(() => {
+    if (pageSize <= 0) return filteredItems;
+    const start = (currentPage - 1) * pageSize;
+    return filteredItems.slice(start, start + pageSize);
+  }, [filteredItems, currentPage, pageSize]);
+
   const getStatusBadge = (status: string) => {
     switch (status) {
       case 'Completed':
@@ -226,9 +239,9 @@ export default function CustomerPOItemWiseView({
   };
 
   return (
-    <div className="space-y-4">
+    <div className="flex-1 min-h-0 flex flex-col gap-3 overflow-hidden">
       {/* Secondary Filter Row: Scope & Status Tabs */}
-      <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-1 shrink-0">
         <div className="flex items-center gap-2">
           {/* Status Tabs */}
           <div className="flex bg-slate-100 dark:bg-slate-800 p-1 rounded-xl text-xs font-semibold">
@@ -271,7 +284,7 @@ export default function CustomerPOItemWiseView({
       </div>
 
       {/* Normal Standard Items Table */}
-      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-sm">
+      <div className="flex-1 min-h-0 flex flex-col bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-sm">
         {filteredItems.length === 0 ? (
           <div className="text-center py-16">
             <Package className="mx-auto h-12 w-12 text-slate-300 dark:text-slate-600 mb-3" />
@@ -280,13 +293,13 @@ export default function CustomerPOItemWiseView({
           </div>
         ) : (
           <>
-            {/* Desktop Table View - Scrollable with Sticky Header */}
-            <div className="hidden md:block overflow-x-auto overflow-y-auto max-h-[calc(100vh-280px)] min-h-[350px]">
+            {/* Desktop Table View - Single Scrollable List with Sticky Column & Row Headers */}
+            <div className="hidden md:block flex-1 min-h-0 overflow-auto">
               <table className="w-full text-sm text-left relative">
-                <thead className="sticky top-0 z-10 bg-slate-100 dark:bg-slate-800 text-xs font-bold text-slate-600 dark:text-slate-400 uppercase tracking-wider border-b border-slate-200 dark:border-slate-700 shadow-2xs">
+                <thead className="sticky top-0 z-20 bg-slate-100 dark:bg-slate-800 text-xs font-bold text-slate-600 dark:text-slate-400 uppercase tracking-wider border-b border-slate-200 dark:border-slate-700 shadow-2xs">
                   <tr>
                     <th className="px-4 py-3.5 text-center w-12">#</th>
-                    <th className="px-4 py-3.5">Item Name & Description</th>
+                    <th className="px-4 py-3.5 sticky top-0 left-0 z-30 bg-slate-100 dark:bg-slate-800 border-r border-slate-200/80 dark:border-slate-700/80">Item Name & Description</th>
                     <th className="px-4 py-3.5 text-center">Unit</th>
                     <th className="px-4 py-3.5 text-right">Total Ordered</th>
                     <th className="px-4 py-3.5 text-right">Dispatched</th>
@@ -297,7 +310,7 @@ export default function CustomerPOItemWiseView({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-                  {filteredItems.map((item, idx) => (
+                  {paginatedItems.map((item, idx) => (
                     <tr
                       key={item.id}
                       onClick={() => setSelectedItemForPreview(item)}
@@ -308,7 +321,7 @@ export default function CustomerPOItemWiseView({
                       </td>
 
                       {/* Item Name & Technical Description (Strict Workspace Standard) */}
-                      <td className="px-4 py-3.5">
+                      <td className="px-4 py-3.5 sticky left-0 z-10 bg-white dark:bg-slate-900 border-r border-slate-100 dark:border-slate-800">
                         <div className="font-bold text-xs sm:text-sm text-slate-900 dark:text-slate-100 group-hover:text-blue-600 dark:group-hover:text-blue-400 transition-colors">
                           {item.name || "Unnamed Item"}
                         </div>
@@ -387,7 +400,7 @@ export default function CustomerPOItemWiseView({
 
             {/* Mobile Cards View */}
             <div className="md:hidden divide-y divide-slate-200 dark:divide-slate-800">
-              {filteredItems.map((item) => (
+              {paginatedItems.map((item) => (
                 <div
                   key={`mob-${item.id}`}
                   onClick={() => setSelectedItemForPreview(item)}
@@ -444,6 +457,17 @@ export default function CustomerPOItemWiseView({
             </div>
           </>
         )}
+        <TablePaginationBar
+          totalItems={filteredItems.length}
+          currentPage={currentPage}
+          pageSize={pageSize}
+          onPageChange={setCurrentPage}
+          onPageSizeChange={(size) => {
+            setPageSize(size);
+            setCurrentPage(1);
+          }}
+          itemLabel="items"
+        />
       </div>
 
       {/* Clickable Preview Modal: Shows All Details & Customer POs for Selected Item */}

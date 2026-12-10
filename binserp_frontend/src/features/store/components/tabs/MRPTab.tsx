@@ -26,6 +26,7 @@ import { calculateMRPLockStatus } from '@/src/features/mrp/utils/mrpStatusHelper
 import { useTimeLockPolicy } from '@/src/hooks/useTimeLockPolicy';
 import { isSpaceFreeMatch } from '@/src/utils/spaceFreeSearchHelper';
 import { exportMrpPlanPreviewToExcel, exportMrpDemandPlansToExcel } from '@/src/utils/mrpMatrixExcelHelper';
+import TablePaginationBar from '@/src/components/TablePaginationBar';
 
 interface MRPTabProps {
   token?: string | null;
@@ -42,6 +43,8 @@ export default function MRPTab({ token: propToken, onError, onSuccess }: MRPTabP
   const [showItemsDashboard, setShowItemsDashboard] = useState<boolean>(false);
   const [isExportingSelectedPlanExcel, setIsExportingSelectedPlanExcel] = useState<boolean>(false);
   const [isExportingPlansExcel, setIsExportingPlansExcel] = useState<boolean>(false);
+  const [plansCurrentPage, setPlansCurrentPage] = useState<number>(1);
+  const [plansPageSize, setPlansPageSize] = useState<number>(50);
   const isCurrentDashboardShown = viewMode === 'plans' ? showPlansDashboard : showItemsDashboard;
   const toggleDashboard = () => {
     if (viewMode === 'plans') {
@@ -649,6 +652,16 @@ export default function MRPTab({ token: propToken, onError, onSuccess }: MRPTabP
     () => (Array.isArray(filteredMrpPlans) ? filteredMrpPlans : []).map((p: any) => String(p._id)),
     [filteredMrpPlans]
   );
+
+  useEffect(() => {
+    setPlansCurrentPage(1);
+  }, [filteredMrpPlans.length, plansPageSize]);
+
+  const paginatedMrpPlans = useMemo(() => {
+    if (plansPageSize <= 0) return filteredMrpPlans;
+    const start = (plansCurrentPage - 1) * plansPageSize;
+    return filteredMrpPlans.slice(start, start + plansPageSize);
+  }, [filteredMrpPlans, plansCurrentPage, plansPageSize]);
 
   const selectedVisibleCount = useMemo(() => {
     if (selectedMrpIds.length === 0 || visiblePlanIds.length === 0) return 0;
@@ -1945,7 +1958,7 @@ export default function MRPTab({ token: propToken, onError, onSuccess }: MRPTabP
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                        {filteredMrpPlans.map((plan) => {
+                        {paginatedMrpPlans.map((plan) => {
                           const fgItems = plan.fgItems || [];
                           const fgCount = fgItems.length;
                           const firstFG = fgItems[0];
@@ -2329,7 +2342,7 @@ export default function MRPTab({ token: propToken, onError, onSuccess }: MRPTabP
 
                   {/* Dedicated Native Mobile Cards View */}
                   <div className="md:hidden flex-1 min-h-0 overflow-y-auto p-2.5 space-y-2.5 divide-y divide-slate-100 dark:divide-slate-800/80">
-                    {filteredMrpPlans.map((plan) => {
+                    {paginatedMrpPlans.map((plan) => {
                       const fgItems = plan.fgItems || [];
                       const fgCount = fgItems.length;
                       const firstFG = fgItems[0];
@@ -2601,6 +2614,17 @@ export default function MRPTab({ token: propToken, onError, onSuccess }: MRPTabP
                       );
                     })}
                   </div>
+                  <TablePaginationBar
+                    totalItems={filteredMrpPlans.length}
+                    currentPage={plansCurrentPage}
+                    pageSize={plansPageSize}
+                    onPageChange={setPlansCurrentPage}
+                    onPageSizeChange={(size) => {
+                      setPlansPageSize(size);
+                      setPlansCurrentPage(1);
+                    }}
+                    itemLabel="MRP plans"
+                  />
                 </>
               )}
             </div>

@@ -1,10 +1,11 @@
-import React from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { BadgeCheck, XCircle, Clock, Eye, Calendar, ArrowRight, FileText, Layers, ShoppingCart, Package, Boxes, User, AlertTriangle, Lock, Edit2, Trash2 } from 'lucide-react';
 import { formatDateTime } from './MaterialIssueHistoryTable';
 import { evaluateItemStock, evaluateRequestStock } from '@/src/utils/stockValidationHelper';
 import { useStoreApprovalSettings } from '@/src/hooks/useStoreApprovalSettings';
 import { useTimeLockPolicy } from '@/src/hooks/useTimeLockPolicy';
 import { formatPrimaryQty, convertPrimaryToSecondaryQty } from '@/src/utils/dualUomHelper';
+import TablePaginationBar from '@/src/components/TablePaginationBar';
 
 interface MaterialRequestTableProps {
     requests: any[];
@@ -22,6 +23,23 @@ export default function MaterialRequestTable({ requests, onIssue, onReject, onVi
     const { isTimeLockExpired, formatRemainingTime, getPolicyHours } = useTimeLockPolicy(token);
     const approvalRequired = isApprovalRequired('materialRequest');
     const approverDisplay = getApproverDisplay('materialRequest');
+    const [currentPage, setCurrentPage] = useState<number>(1);
+    const [pageSize, setPageSize] = useState<number>(50);
+
+    const totalPages = Math.max(1, Math.ceil((requests?.length || 0) / pageSize));
+    useEffect(() => {
+        if (currentPage > totalPages) {
+            setCurrentPage(1);
+        }
+    }, [requests?.length, pageSize, totalPages, currentPage]);
+
+    const paginatedRequests = useMemo(() => {
+        if (!Array.isArray(requests) || requests.length === 0) return [];
+        const safePage = Math.min(Math.max(1, currentPage), totalPages);
+        const start = (safePage - 1) * pageSize;
+        return requests.slice(start, start + pageSize);
+    }, [requests, currentPage, pageSize, totalPages]);
+
     if (!requests || requests.length === 0) {
         return (
             <div className="flex flex-col items-center justify-center p-12 bg-white dark:bg-gray-900 rounded-2xl shadow-sm border border-gray-100 dark:border-gray-800 h-64">
@@ -81,7 +99,7 @@ export default function MaterialRequestTable({ requests, onIssue, onReject, onVi
                         </tr>
                     </thead>
                     <tbody className="divide-y divide-gray-100 dark:divide-gray-800">
-                        {requests.map((request) => {
+                        {paginatedRequests.map((request) => {
                             const isApproved =
                                 request.status === 'Approved' ||
                                 request.status === 'Issued' ||
@@ -324,7 +342,7 @@ export default function MaterialRequestTable({ requests, onIssue, onReject, onVi
 
             {/* Mobile Card View (Optimized for Mobile App Feel) */}
             <div className="md:hidden flex flex-col divide-y divide-gray-100 dark:divide-gray-800/80 max-h-[calc(100vh-240px)] overflow-y-auto overscroll-contain pb-24 sm:pb-8">
-                {requests.map((request) => {
+                {paginatedRequests.map((request) => {
                     const isApproved = request.status === 'Approved';
                     const isIssueLocked = approvalRequired && !isApproved;
 
@@ -556,6 +574,19 @@ export default function MaterialRequestTable({ requests, onIssue, onReject, onVi
                     );
                 })}
             </div>
+
+            {/* 50-Row Default Pagination Bar */}
+            <TablePaginationBar
+                currentPage={currentPage}
+                pageSize={pageSize}
+                totalItems={requests.length}
+                onPageChange={setCurrentPage}
+                onPageSizeChange={(size) => {
+                    setPageSize(size);
+                    setCurrentPage(1);
+                }}
+                itemLabel="requests"
+            />
         </div>
     );
 }

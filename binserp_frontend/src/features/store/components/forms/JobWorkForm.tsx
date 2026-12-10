@@ -1478,6 +1478,8 @@ export default function JobWorkForm({
     const addAssemblyGroup = () => {
         const nextIndex = (formData.assemblyGroups?.length || 0) + 1;
         const defaultSentType = formData.jobWorkType === 'wip-to-wip' ? 'fg' : 'rm';
+        const topPurpose = formData.purpose || 'Machining';
+        const topProcessType = topPurpose === 'Others' ? (formData.otherPurpose || 'Job Work') : topPurpose;
         const newGroup: JobWorkAssemblyGroup = {
             groupName: `Assembly Line Item #${nextIndex}`,
             items: [
@@ -1487,7 +1489,8 @@ export default function JobWorkForm({
                     itemType: defaultSentType as any,
                     quantitySent: 1,
                     unit: 'PCS',
-                    processType: 'Welding & Assembly',
+                    purpose: topPurpose,
+                    processType: topProcessType,
                     unitPrice: 0,
                     processRate: 0,
                     processAmount: 0,
@@ -1501,7 +1504,7 @@ export default function JobWorkForm({
                 itemType: 'fg',
                 quantityToBeReceived: 1,
                 receivingUnit: 'PCS',
-                processType: 'Welding & Assembly',
+                processType: topProcessType,
                 processRate: 0,
                 processAmount: 0,
                 description: ''
@@ -1532,13 +1535,16 @@ export default function JobWorkForm({
         const currentGroups = [...(formData.assemblyGroups || [])];
         if (!currentGroups[grpIdx]) return;
         const defaultSentType = formData.jobWorkType === 'wip-to-wip' ? 'fg' : 'rm';
+        const topPurpose = formData.purpose || 'Machining';
+        const topProcessType = topPurpose === 'Others' ? (formData.otherPurpose || 'Job Work') : topPurpose;
         const newItem = {
             item: '',
             itemName: '',
             itemType: defaultSentType as any,
             quantitySent: 1,
             unit: 'PCS',
-            processType: 'Welding & Assembly',
+            purpose: topPurpose,
+            processType: topProcessType,
             unitPrice: 0,
             processRate: 0,
             processAmount: 0,
@@ -1924,6 +1930,8 @@ export default function JobWorkForm({
         const isWipToWip = formData.jobWorkType === 'wip-to-wip';
         const defaultSentType = isWipToWip ? 'rm' : 'rm';
         const defaultRetType = formData.jobWorkType === 'store-conversion' ? 'rm' : (isWipToWip ? 'rm' : 'fg');
+        const topPurpose = formData.purpose || 'Machining';
+        const topProcessType = topPurpose === 'Others' ? (formData.otherPurpose || 'Job Work') : topPurpose;
         setFormData({
             ...formData,
             items: [
@@ -1934,7 +1942,8 @@ export default function JobWorkForm({
                     itemType: defaultSentType,
                     quantitySent: 1,
                     unit: 'PCS',
-                    processType: formData.operationMode === 'assembly' ? 'Welding & Assembly' : 'Machining',
+                    purpose: topPurpose,
+                    processType: topProcessType,
                     processRate: 0,
                     processAmount: 0,
                     unitPrice: 0,
@@ -2485,6 +2494,11 @@ export default function JobWorkForm({
                                             } : prev.assemblyOutputItem,
                                             assemblyGroups: prev.assemblyGroups?.map(g => ({
                                                 ...g,
+                                                items: (g.items || []).map(it => ({
+                                                    ...it,
+                                                    purpose: val,
+                                                    processType: val === 'Others' ? (prev.otherPurpose || 'Job Work') : val
+                                                })),
                                                 assemblyOutputItem: {
                                                     ...g.assemblyOutputItem,
                                                     processType: val === 'Others' ? (prev.otherPurpose || 'Job Work') : val
@@ -2528,7 +2542,19 @@ export default function JobWorkForm({
                                                 assemblyOutputItem: prev.assemblyOutputItem ? {
                                                     ...prev.assemblyOutputItem,
                                                     processType: val || 'Job Work'
-                                                } : prev.assemblyOutputItem
+                                                } : prev.assemblyOutputItem,
+                                                assemblyGroups: prev.assemblyGroups?.map(g => ({
+                                                    ...g,
+                                                    items: (g.items || []).map(it => ({
+                                                        ...it,
+                                                        purpose: 'Others',
+                                                        processType: val || 'Job Work'
+                                                    })),
+                                                    assemblyOutputItem: {
+                                                        ...g.assemblyOutputItem,
+                                                        processType: val || 'Job Work'
+                                                    }
+                                                }))
                                             }));
                                             if (val.trim()) clearError('otherPurpose');
                                         }}

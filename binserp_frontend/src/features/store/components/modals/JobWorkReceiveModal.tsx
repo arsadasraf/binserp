@@ -39,7 +39,7 @@ export default function JobWorkReceiveModal({ isOpen, onClose, onSuccess, onErro
     const [invoiceNumber, setInvoiceNumber] = useState('');
     const [invoiceDate, setInvoiceDate] = useState('');
     const [vehicleNo, setVehicleNo] = useState('');
-    const [qcRequired, setQcRequired] = useState(true);
+    const [qcRequired, setQcRequired] = useState(false);
     const [remarks, setRemarks] = useState('');
     const [autoCreateBill, setAutoCreateBill] = useState(false);
     const [billTaxRate, setBillTaxRate] = useState<number>(18);
@@ -66,6 +66,8 @@ export default function JobWorkReceiveModal({ isOpen, onClose, onSuccess, onErro
         itemId: string;
         returningItemId?: string;
         quantity: number;
+        rate?: number;
+        rateEdited?: boolean;
     }[]>([]);
 
     const generateGrnNo = () => {
@@ -84,12 +86,14 @@ export default function JobWorkReceiveModal({ isOpen, onClose, onSuccess, onErro
             setInvoiceNumber('');
             setInvoiceDate(new Date().toISOString().slice(0, 10));
             setVehicleNo('');
-            setQcRequired(true);
+            setQcRequired(false);
             setRemarks('');
             setPdfDocument(null);
             setPhotos([]);
             setPreviewPhoto(null);
             setReceiveData([]);
+            setAutoCreateBill(false);
+            setBillTaxRate(18);
         }
     }, [isOpen]);
 
@@ -208,9 +212,40 @@ export default function JobWorkReceiveModal({ isOpen, onClose, onSuccess, onErro
         }
     };
 
+    const handleRateChange = (
+        itemId: string,
+        returningItemId: string | undefined,
+        value: string
+    ) => {
+        const existingIdx = receiveData.findIndex(d => (returningItemId ? d.returningItemId === returningItemId : d.itemId === itemId));
+        const rateNum = value === '' ? 0 : Math.max(0, Number(value) || 0);
+
+        if (existingIdx >= 0) {
+            const updated = [...receiveData];
+            updated[existingIdx] = { ...updated[existingIdx], rate: rateNum, rateEdited: true };
+            setReceiveData(updated);
+        } else {
+            setReceiveData([...receiveData, {
+                itemId,
+                returningItemId,
+                quantity: 0,
+                rate: rateNum,
+                rateEdited: true
+            }]);
+        }
+    };
+
     const getItemQuantity = (itemId: string, returningItemId?: string) => {
         const item = receiveData.find(d => (returningItemId ? d.returningItemId === returningItemId : d.itemId === itemId));
         return item ? item.quantity : 0;
+    };
+
+    const getItemRate = (itemId: string, returningItemId: string | undefined, defaultRate: number = 0) => {
+        const item = receiveData.find(d => (returningItemId ? d.returningItemId === returningItemId : d.itemId === itemId));
+        if (item && item.rateEdited && item.rate !== undefined) {
+            return Number(item.rate) || 0;
+        }
+        return Number(defaultRate) || 0;
     };
 
     const handleFillAllPending = () => {
@@ -270,7 +305,10 @@ export default function JobWorkReceiveModal({ isOpen, onClose, onSuccess, onErro
             });
         }
 
-        setReceiveData(fullList);
+        setReceiveData(prev => fullList.map(entry => {
+            const existing = prev.find(d => (entry.returningItemId ? d.returningItemId === entry.returningItemId : d.itemId === entry.itemId));
+            return existing?.rateEdited ? { ...entry, rate: existing.rate, rateEdited: true } : entry;
+        }));
     };
 
     const handleSubmit = async (e: React.FormEvent) => {
@@ -308,6 +346,7 @@ export default function JobWorkReceiveModal({ isOpen, onClose, onSuccess, onErro
                 });
             }
 
+            const hasInvoiceSelected = returnDocType === 'invoice' || returnDocType === 'both';
             const payload = {
                 grnNumber,
                 returnDocType,
@@ -316,6 +355,9 @@ export default function JobWorkReceiveModal({ isOpen, onClose, onSuccess, onErro
                 vendorInvoiceDate: customerDcDate ? new Date(customerDcDate) : undefined,
                 invoiceNumber: invoiceNumber.trim(),
                 invoiceDate: invoiceDate ? new Date(invoiceDate) : undefined,
+                autoCreateBill: hasInvoiceSelected && autoCreateBill,
+                taxRate: billTaxRate,
+                poNumber: (challan as any).poNumber || '',
                 pdfDocument: pdfDocument ? {
                     url: pdfDocument.url,
                     filename: pdfDocument.filename,
@@ -330,7 +372,8 @@ export default function JobWorkReceiveModal({ isOpen, onClose, onSuccess, onErro
                 items: activeItems.map(d => ({
                     itemId: d.itemId,
                     returningItemId: d.returningItemId,
-                    quantity: d.quantity
+                    quantity: d.quantity,
+                    ...(d.rateEdited && d.rate !== undefined ? { rate: d.rate } : {})
                 }))
             };
 
@@ -353,15 +396,18 @@ export default function JobWorkReceiveModal({ isOpen, onClose, onSuccess, onErro
             const out = grp?.assemblyOutputItem;
             if (!out) return sum;
             const targetKey = (grp._id || out._id || out.item || 'assembly_output_0') as string;
-            const qty = getItemQuantity(targetKey);
-            return sum + (qty * (Number(out.processRate) || 0));
+            const retKey = (out._id || grp._id) as string;
+            const qty = getItemQuantity(targetKey, retKey);
+            const effectiveRate = getItemRate(targetKey, retKey, Number(out.processRate) || 0);
+            return sum + (qty * effectiveRate);
         }, 0)
         : challan.items.reduce((sum: number, sentItem: any, sentIdx: number) => {
             const parentId = sentItem._id || sentItem.item || `${sentIdx}`;
             const retList = Array.isArray(sentItem.returningItems) && sentItem.returningItems.length > 0 ? sentItem.returningItems : [sentItem];
             return sum + retList.reduce((subSum: number, ret: any) => {
                 const qty = getItemQuantity(parentId, ret._id);
-                return subSum + (qty * (Number(ret.processRate) || 0));
+                const effectiveRate = getItemRate(parentId, ret._id, Number(ret.processRate) || 0);
+                return subSum + (qty * effectiveRate);
             }, 0);
         }, 0);
 
@@ -441,7 +487,10 @@ export default function JobWorkReceiveModal({ isOpen, onClose, onSuccess, onErro
                             <div className="inline-flex p-1 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-700 shadow-2xs self-start sm:self-auto">
                                 <button
                                     type="button"
-                                    onClick={() => setReturnDocType('dc')}
+                                    onClick={() => {
+                                        setReturnDocType('dc');
+                                        setAutoCreateBill(false);
+                                    }}
                                     className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
                                         returnDocType === 'dc'
                                             ? 'bg-teal-600 text-white shadow-xs'
@@ -452,7 +501,10 @@ export default function JobWorkReceiveModal({ isOpen, onClose, onSuccess, onErro
                                 </button>
                                 <button
                                     type="button"
-                                    onClick={() => setReturnDocType('invoice')}
+                                    onClick={() => {
+                                        setReturnDocType('invoice');
+                                        setAutoCreateBill(true);
+                                    }}
                                     className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
                                         returnDocType === 'invoice'
                                             ? 'bg-teal-600 text-white shadow-xs'
@@ -463,7 +515,10 @@ export default function JobWorkReceiveModal({ isOpen, onClose, onSuccess, onErro
                                 </button>
                                 <button
                                     type="button"
-                                    onClick={() => setReturnDocType('both')}
+                                    onClick={() => {
+                                        setReturnDocType('both');
+                                        setAutoCreateBill(true);
+                                    }}
                                     className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
                                         returnDocType === 'both'
                                             ? 'bg-teal-600 text-white shadow-xs'
@@ -568,46 +623,60 @@ export default function JobWorkReceiveModal({ isOpen, onClose, onSuccess, onErro
                         </div>
 
 
-                        {/* Auto-create Job Work Service Bill Card */}
-                        <div className="p-3 bg-gradient-to-r from-teal-50/70 to-emerald-50/70 dark:from-teal-950/40 dark:to-emerald-950/40 rounded-xl border border-teal-200 dark:border-teal-800/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                            <div className="flex items-center gap-2.5">
-                                <label className="relative inline-flex items-center cursor-pointer shrink-0">
-                                    <input
-                                        type="checkbox"
-                                        checked={autoCreateBill}
-                                        onChange={(e) => setAutoCreateBill(e.target.checked)}
-                                        className="sr-only peer"
-                                    />
-                                    <div className="w-9 h-5 bg-gray-300 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-teal-600"></div>
-                                </label>
-                                <div>
-                                    <span className="text-xs font-black text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
-                                        <span>⚡ Auto-Create Job Work Service Bill</span>
-                                        <span className="text-[10px] font-bold px-1.5 py-0.2 bg-teal-100 text-teal-800 dark:bg-teal-900 dark:text-teal-200 rounded">Purchase Bill</span>
-                                    </span>
-                                    <p className="text-[10px] text-slate-500 dark:text-slate-400">
-                                        Generates linked Job Work Service Bill in Purchase Bills with returned quantities & process rates
-                                    </p>
+                        {/* Auto-create Job Work Service Bill Card (ONLY when Tax Invoice or Both is selected) */}
+                        {(returnDocType === 'invoice' || returnDocType === 'both') ? (
+                            <div className="p-3 bg-gradient-to-r from-teal-50/70 to-emerald-50/70 dark:from-teal-950/40 dark:to-emerald-950/40 rounded-xl border border-teal-200 dark:border-teal-800/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                                <div className="flex items-center gap-2.5">
+                                    <label className="relative inline-flex items-center cursor-pointer shrink-0">
+                                        <input
+                                            type="checkbox"
+                                            checked={autoCreateBill}
+                                            onChange={(e) => setAutoCreateBill(e.target.checked)}
+                                            className="sr-only peer"
+                                        />
+                                        <div className="w-9 h-5 bg-gray-300 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-teal-600"></div>
+                                    </label>
+                                    <div>
+                                        <span className="text-xs font-black text-slate-800 dark:text-slate-100 flex flex-wrap items-center gap-1.5">
+                                            <span>⚡ Auto-Create Job Work Service Bill</span>
+                                            <span className="text-[10px] font-bold px-1.5 py-0.5 bg-teal-100 text-teal-800 dark:bg-teal-900 dark:text-teal-200 rounded">Linked to Challan</span>
+                                            {(challan as any).poNumber && (
+                                                <span className="text-[10px] font-bold px-1.5 py-0.5 bg-indigo-100 text-indigo-800 dark:bg-indigo-900/60 dark:text-indigo-200 rounded">
+                                                    PO: {(challan as any).poNumber}
+                                                </span>
+                                            )}
+                                        </span>
+                                        <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                                            Creates a linked Job Work Bill in Purchase Bills and updates Challan{(challan as any).poNumber ? ` & PO (${(challan as any).poNumber})` : ''} billing status automatically
+                                        </p>
+                                    </div>
                                 </div>
-                            </div>
 
-                            {autoCreateBill && (
-                                <div className="flex items-center gap-2 self-start sm:self-auto">
-                                    <span className="text-[11px] font-bold text-slate-600 dark:text-slate-300 whitespace-nowrap">GST Rate:</span>
-                                    <select
-                                        value={billTaxRate}
-                                        onChange={(e) => setBillTaxRate(Number(e.target.value))}
-                                        className="h-7 px-2 bg-white dark:bg-slate-900 border border-teal-300 dark:border-teal-700 rounded-lg text-xs font-bold text-teal-800 dark:text-teal-200 focus:outline-none"
-                                    >
-                                        <option value={0}>0%</option>
-                                        <option value={5}>5%</option>
-                                        <option value={12}>12%</option>
-                                        <option value={18}>18% (Standard)</option>
-                                        <option value={28}>28%</option>
-                                    </select>
-                                </div>
-                            )}
-                        </div>
+                                {autoCreateBill && (
+                                    <div className="flex items-center gap-2 self-start sm:self-auto">
+                                        <span className="text-[11px] font-bold text-slate-600 dark:text-slate-300 whitespace-nowrap">GST Rate:</span>
+                                        <select
+                                            value={billTaxRate}
+                                            onChange={(e) => setBillTaxRate(Number(e.target.value))}
+                                            className="h-7 px-2 bg-white dark:bg-slate-900 border border-teal-300 dark:border-teal-700 rounded-lg text-xs font-bold text-teal-800 dark:text-teal-200 focus:outline-none"
+                                        >
+                                            <option value={0}>0%</option>
+                                            <option value={5}>5%</option>
+                                            <option value={12}>12%</option>
+                                            <option value={18}>18% (Standard)</option>
+                                            <option value={28}>28%</option>
+                                        </select>
+                                    </div>
+                                )}
+                            </div>
+                        ) : (
+                            <div className="px-3 py-2 bg-slate-100/80 dark:bg-slate-800/70 rounded-xl border border-slate-200 dark:border-slate-700/80 text-[11px] text-slate-600 dark:text-slate-400 flex items-center gap-2">
+                                <FileText size={14} className="text-slate-400 shrink-0" />
+                                <span>
+                                    <strong className="text-slate-700 dark:text-slate-200">DC Only Return:</strong> No Job Work Bill will be created. Switch to <strong>Tax Invoice</strong> or <strong>Both (DC &amp; Invoice)</strong> if the vendor sent an invoice copy.
+                                </span>
+                            </div>
+                        )}
 
                         {/* PDF Document Upload Area */}
                         <div className="pt-2.5 border-t border-slate-200/80 dark:border-slate-700/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -744,19 +813,27 @@ export default function JobWorkReceiveModal({ isOpen, onClose, onSuccess, onErro
                                                         <span className="text-xs font-black text-teal-600 dark:text-teal-400">
                                                             Pending: {pendingQty} {outUnit}
                                                         </span>
-                                                        {out.processRate ? (
+                                                        {!isDone && (
                                                             <>
                                                                 <span className="text-slate-300">•</span>
-                                                                <span className="text-xs font-mono font-bold text-teal-700 dark:text-teal-300">
-                                                                    @ ₹{Number(out.processRate).toFixed(2)}
-                                                                </span>
+                                                                <label className="inline-flex items-center gap-1 text-xs font-bold text-slate-600 dark:text-slate-300">
+                                                                    <span>Rate ₹:</span>
+                                                                    <input
+                                                                        type="number"
+                                                                        min="0"
+                                                                        step="any"
+                                                                        value={getItemRate(targetKey, (out._id || grp._id) as string, Number(out.processRate) || 0)}
+                                                                        onChange={(e) => handleRateChange(targetKey, (out._id || grp._id) as string, e.target.value)}
+                                                                        className="w-20 px-2 py-0.5 bg-white dark:bg-slate-800 border border-indigo-300 dark:border-indigo-700 rounded-lg font-mono font-bold text-center text-xs text-slate-900 dark:text-white"
+                                                                    />
+                                                                </label>
                                                             </>
-                                                        ) : null}
-                                                        {enteredQty > 0 && out.processRate ? (
+                                                        )}
+                                                        {enteredQty > 0 && getItemRate(targetKey, (out._id || grp._id) as string, Number(out.processRate) || 0) > 0 ? (
                                                             <>
                                                                 <span className="text-slate-300">•</span>
                                                                 <span className="text-xs font-mono font-black text-indigo-600 dark:text-indigo-400">
-                                                                    Charges: ₹{(enteredQty * Number(out.processRate)).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                                                    Charges: ₹{(enteredQty * getItemRate(targetKey, (out._id || grp._id) as string, Number(out.processRate) || 0)).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                                                                 </span>
                                                             </>
                                                         ) : null}
@@ -932,18 +1009,28 @@ export default function JobWorkReceiveModal({ isOpen, onClose, onSuccess, onErro
                                                 )}
                                             </div>
 
-                                            {ret.processRate ? (
-                                                <div className="flex items-center justify-between text-[11px] font-mono pt-1.5 border-t border-slate-100 dark:border-slate-800">
-                                                    <span className="text-slate-500 font-semibold">
-                                                        JW Rate: <b className="text-slate-700 dark:text-slate-300">₹{Number(ret.processRate).toFixed(2)}</b>
+                                            <div className="flex items-center justify-between text-[11px] font-mono pt-1.5 border-t border-slate-100 dark:border-slate-800">
+                                                <label className="inline-flex items-center gap-1.5 text-slate-500 font-semibold">
+                                                    <span>JW Rate (₹):</span>
+                                                    {isDone ? (
+                                                        <b className="text-slate-700 dark:text-slate-300">₹{Number(ret.processRate || 0).toFixed(2)}</b>
+                                                    ) : (
+                                                        <input
+                                                            type="number"
+                                                            min="0"
+                                                            step="any"
+                                                            value={getItemRate(parentId, ret._id, Number(ret.processRate) || 0)}
+                                                            onChange={(e) => handleRateChange(parentId, ret._id, e.target.value)}
+                                                            className="w-20 px-1.5 py-0.5 bg-white dark:bg-slate-800 border border-indigo-300 dark:border-indigo-700 rounded-lg font-bold text-center text-xs text-slate-900 dark:text-white"
+                                                        />
+                                                    )}
+                                                </label>
+                                                {enteredQty > 0 && getItemRate(parentId, ret._id, Number(ret.processRate) || 0) > 0 ? (
+                                                    <span className="font-bold text-indigo-600 dark:text-indigo-400">
+                                                        Charges: ₹{(enteredQty * getItemRate(parentId, ret._id, Number(ret.processRate) || 0)).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                                                     </span>
-                                                    {enteredQty > 0 ? (
-                                                        <span className="font-bold text-indigo-600 dark:text-indigo-400">
-                                                            Charges: ₹{(enteredQty * Number(ret.processRate)).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                                                        </span>
-                                                    ) : null}
-                                                </div>
-                                            ) : null}
+                                                ) : null}
+                                            </div>
                                         </div>
                                     );
                                 });
@@ -1036,8 +1123,20 @@ export default function JobWorkReceiveModal({ isOpen, onClose, onSuccess, onErro
                                                     <td className="px-3 py-3 text-center font-semibold text-slate-400">{alreadyReceived}</td>
                                                     <td className="px-3 py-3 text-center font-extrabold text-teal-600">{pendingQty}</td>
 
-                                                    <td className="px-3 py-3 text-center font-mono font-bold text-slate-700 dark:text-slate-300">
-                                                        {ret.processRate ? `₹${Number(ret.processRate).toFixed(2)}` : '-'}
+                                                    <td className="px-3 py-2 text-center font-mono font-bold text-slate-700 dark:text-slate-300">
+                                                        {isDone ? (
+                                                            ret.processRate ? `₹${Number(ret.processRate).toFixed(2)}` : '-'
+                                                        ) : (
+                                                            <input
+                                                                type="number"
+                                                                min="0"
+                                                                step="any"
+                                                                value={getItemRate(parentId, ret._id, Number(ret.processRate) || 0)}
+                                                                onChange={(e) => handleRateChange(parentId, ret._id, e.target.value)}
+                                                                placeholder="0.00"
+                                                                className="w-24 px-2 py-1.5 bg-white dark:bg-slate-800 border border-indigo-300 dark:border-indigo-700 rounded-lg font-mono font-bold text-slate-900 dark:text-white text-center focus:ring-2 focus:ring-indigo-500/20"
+                                                            />
+                                                        )}
                                                     </td>
 
                                                     <td className="px-3 py-2">
@@ -1065,7 +1164,9 @@ export default function JobWorkReceiveModal({ isOpen, onClose, onSuccess, onErro
                                                     </td>
 
                                                     <td className="px-3 py-3 text-right font-mono font-bold text-indigo-600 dark:text-indigo-400">
-                                                        {enteredQty > 0 && ret.processRate ? `₹${(enteredQty * Number(ret.processRate)).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : '-'}
+                                                        {enteredQty > 0 && getItemRate(parentId, ret._id, Number(ret.processRate) || 0) > 0
+                                                            ? `₹${(enteredQty * getItemRate(parentId, ret._id, Number(ret.processRate) || 0)).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+                                                            : '-'}
                                                     </td>
                                                 </tr>
                                             );

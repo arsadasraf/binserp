@@ -9,6 +9,7 @@ import {
 import Swal from 'sweetalert2';
 import { apiPut } from '@/src/lib/api';
 import { isSpaceFreeMatch } from '@/src/utils/spaceFreeSearchHelper';
+import TablePaginationBar from '@/src/components/TablePaginationBar';
 
 interface MRPHistoryViewProps {
   mrpPlans: any[];
@@ -153,6 +154,19 @@ export default function MRPHistoryView({
       completedThisMonth
     };
   }, [filteredPlans]);
+
+  const [currentPage, setCurrentPage] = useState<number>(1);
+  const [pageSize, setPageSize] = useState<number>(50);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [filteredPlans.length, searchTerm, pageSize]);
+
+  const paginatedPlans = useMemo(() => {
+    if (pageSize <= 0) return filteredPlans;
+    const start = (currentPage - 1) * pageSize;
+    return filteredPlans.slice(start, start + pageSize);
+  }, [filteredPlans, currentPage, pageSize]);
 
   // Reopen Plan Handler (Move from History back to Active Plans)
   const handleReopenPlan = async (plan: any) => {
@@ -466,7 +480,7 @@ export default function MRPHistoryView({
           </div>
         ) : (
           <div className="flex-1 overflow-auto divide-y divide-slate-100 dark:divide-slate-800/80">
-            {filteredPlans.map((plan) => {
+            {paginatedPlans.map((plan) => {
               const compDate = plan.completedAt || plan.updatedAt;
               const formattedCompDate = compDate 
                 ? new Date(compDate).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })
@@ -609,6 +623,17 @@ export default function MRPHistoryView({
             })}
           </div>
         )}
+        <TablePaginationBar
+          totalItems={filteredPlans.length}
+          currentPage={currentPage}
+          pageSize={pageSize}
+          onPageChange={setCurrentPage}
+          onPageSizeChange={(size) => {
+            setPageSize(size);
+            setCurrentPage(1);
+          }}
+          itemLabel="plans"
+        />
       </div>
     </div>
   );

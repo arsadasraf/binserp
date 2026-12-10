@@ -66,10 +66,11 @@ export const getAllDCs = async (req, res) => {
       .populate('createdBy', 'name email username')
       .populate('updatedBy', 'name email username')
       .populate('preparedBy', 'name email username')
-      .sort({ createdAt: -1 }); // Newest first
+      .sort({ createdAt: -1 }) // Newest first
+      .lean();
 
     const IncomingPO = req.getModel('IncomingPO', incomingPOSchema);
-    const poList = await IncomingPO.find({ company: companyId }, 'poNumber _id');
+    const poList = await IncomingPO.find({ company: companyId }, 'poNumber _id').lean();
     const poMap = new Map();
     poList.forEach(p => poMap.set(p._id.toString(), p.poNumber));
 

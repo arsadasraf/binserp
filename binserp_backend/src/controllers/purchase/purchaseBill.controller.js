@@ -1,4 +1,4 @@
-import { purchaseBillSchema } from "../../models/purchase/index.js";
+import { purchaseBillSchema, purchaseOrderSchema } from "../../models/purchase/index.js";
 import { grnSchema, jobWorkSchema, vendorSchema, rmBoItemSchema, storePrefixSchema } from "../../models/store/index.js";
 import { checkTimeLockGovernance } from "../../utils/timeLockGovernance.js";
 import { asyncHandler } from "../../utils/asyncHandler.js";
@@ -6,6 +6,7 @@ import { ApiError } from "../../utils/ApiError.js";
 import { ApiResponse } from "../../utils/ApiResponse.js";
 import { backfillHistoricalGRNsToPurchaseBills } from "../../utils/purchaseBillSync.helper.js";
 import { buildMultiFieldSearchFilter, buildSpaceFreeRegex } from "../../utils/searchHelper.js";
+import { reconcileJobWorkBilling } from "../../services/jobWorkBillingReconciler.service.js";
 import mongoose from "mongoose";
 
 const getCompanyId = (req) => {
@@ -16,6 +17,7 @@ const isValidObjectId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.te
 
 export const createPurchaseBill = asyncHandler(async (req, res) => {
   const PurchaseBill = req.getModel("PurchaseBill", purchaseBillSchema);
+  const PurchaseOrder = req.getModel("PurchaseOrder", purchaseOrderSchema);
   const GRN = req.getModel("GRN", grnSchema);
   const JobWorkChallan = req.getModel("JobWorkChallan", jobWorkSchema);
   const companyId = getCompanyId(req);
@@ -36,6 +38,10 @@ export const createPurchaseBill = asyncHandler(async (req, res) => {
     sacCode = "",
     jobWorkChallan,
     jobWorkChallanNumber,
+    jobWorkChallans = [],
+    jobWorkChallanNumbers = [],
+    poReferences = [],
+    poNumbers = [],
     jobWorkGrnNumber = "",
     items,
     subtotal,
@@ -89,8 +95,9 @@ export const createPurchaseBill = asyncHandler(async (req, res) => {
     }
   }
 
-  // 2. JOB WORK CHALLAN VALIDATION (For Subcontractor Service Bills)
+  // 2. JOB WORK CHALLAN & JOB WORK PO VALIDATION (For Subcontractor Service Bills)
   let matchedJobWork = null;
+  let matchedJobWorkPO = null;
   if (billType === "job-work-service" && (jobWorkChallan || jobWorkChallanNumber)) {
     const jwQuery = jobWorkChallan && isValidObjectId(jobWorkChallan.toString())
       ? { _id: jobWorkChallan, company: companyId }
@@ -99,6 +106,30 @@ export const createPurchaseBill = asyncHandler(async (req, res) => {
     matchedJobWork = await JobWorkChallan.findOne(jwQuery);
     if (matchedJobWork && matchedJobWork.billingStatus === "Fully Billed") {
       throw new ApiError(400, `Job Work Challan #${matchedJobWork.challanNumber} has already been fully billed.`);
+    }
+  }
+
+  if (billType === "job-work-service" && (poReference || poNumber || matchedJobWork?.poNumber)) {
+    const effectivePoRef = poReference && isValidObjectId(String(poReference)) ? poReference : null;
+    const effectivePoNum = poNumber || matchedJobWork?.poNumber || "";
+    const poQuery = effectivePoRef
+      ? { _id: effectivePoRef, company: companyId, poType: "jobwork" }
+      : effectivePoNum
+      ? { poNumber: effectivePoNum, company: companyId, poType: "jobwork" }
+      : null;
+
+    if (poQuery) {
+      matchedJobWorkPO = await PurchaseOrder.findOne(poQuery);
+      if (matchedJobWorkPO && matchedJobWorkPO.billingStatus === "Fully Billed") {
+        throw new ApiError(400, `Job Work PO #${matchedJobWorkPO.poNumber} has already been fully billed.`);
+      }
+      // Cross-resolve Challan from PO if bill was linked directly to PO
+      if (!matchedJobWork && matchedJobWorkPO && (matchedJobWorkPO.jobWorkChallan || matchedJobWorkPO.challanNumber)) {
+        const crossJwQuery = matchedJobWorkPO.jobWorkChallan && isValidObjectId(String(matchedJobWorkPO.jobWorkChallan))
+          ? { _id: matchedJobWorkPO.jobWorkChallan, company: companyId }
+          : { challanNumber: matchedJobWorkPO.challanNumber, company: companyId };
+        matchedJobWork = await JobWorkChallan.findOne(crossJwQuery);
+      }
     }
   }
 
@@ -123,6 +154,84 @@ export const createPurchaseBill = asyncHandler(async (req, res) => {
     ? Number(netPayableAmount)
     : Math.max(0, Number((parsedGrandTotal - parsedTdsAmount).toFixed(2)));
 
+  // Collect multi-link arrays (preserving full backward compatibility with single fields)
+  const incomingChallanIds = Array.from(
+    new Set(
+      [
+        ...(Array.isArray(jobWorkChallans) ? jobWorkChallans : []),
+        ...(jobWorkChallan ? [jobWorkChallan] : []),
+      ]
+        .filter((v) => v && isValidObjectId(String(v)))
+        .map(String)
+    )
+  );
+  const incomingChallanNums = Array.from(
+    new Set(
+      [
+        ...(Array.isArray(jobWorkChallanNumbers) ? jobWorkChallanNumbers : []),
+        ...(jobWorkChallanNumber ? String(jobWorkChallanNumber).split(",") : []),
+      ]
+        .map((s) => String(s || "").trim())
+        .filter(Boolean)
+    )
+  );
+  const incomingPoIds = Array.from(
+    new Set(
+      [
+        ...(Array.isArray(poReferences) ? poReferences : []),
+        ...(poReference && isValidObjectId(String(poReference)) ? [poReference] : []),
+      ]
+        .filter((v) => v && isValidObjectId(String(v)))
+        .map(String)
+    )
+  );
+  const incomingPoNums = Array.from(
+    new Set(
+      [
+        ...(Array.isArray(poNumbers) ? poNumbers : []),
+        ...(poNumber ? String(poNumber).split(",") : []),
+      ]
+        .map((s) => String(s || "").trim())
+        .filter(Boolean)
+    )
+  );
+
+  // Validate multi-linked Challans & POs aren't already Fully Billed
+  if (billType === "job-work-service" && (incomingChallanIds.length > 0 || incomingChallanNums.length > 0)) {
+    const chOr = [];
+    if (incomingChallanIds.length > 0) chOr.push({ _id: { $in: incomingChallanIds } });
+    if (incomingChallanNums.length > 0) chOr.push({ challanNumber: { $in: incomingChallanNums } });
+    const foundChallans = await JobWorkChallan.find({ company: companyId, $or: chOr }).lean();
+    const alreadyBilledCh = foundChallans.find((c) => c.billingStatus === "Fully Billed");
+    if (alreadyBilledCh) {
+      throw new ApiError(400, `Job Work Challan #${alreadyBilledCh.challanNumber} has already been fully billed.`);
+    }
+    foundChallans.forEach((c) => {
+      if (!incomingChallanIds.includes(String(c._id))) incomingChallanIds.push(String(c._id));
+      if (c.challanNumber && !incomingChallanNums.includes(c.challanNumber)) incomingChallanNums.push(c.challanNumber);
+      if (c.poNumber && !incomingPoNums.includes(c.poNumber)) incomingPoNums.push(c.poNumber);
+    });
+  }
+
+  if (billType === "job-work-service" && (incomingPoIds.length > 0 || incomingPoNums.length > 0)) {
+    const poOr = [];
+    if (incomingPoIds.length > 0) poOr.push({ _id: { $in: incomingPoIds } });
+    if (incomingPoNums.length > 0) poOr.push({ poNumber: { $in: incomingPoNums } });
+    const foundPOs = await PurchaseOrder.find({ company: companyId, poType: "jobwork", $or: poOr }).lean();
+    const alreadyBilledPo = foundPOs.find((p) => p.billingStatus === "Fully Billed");
+    if (alreadyBilledPo) {
+      throw new ApiError(400, `Job Work PO #${alreadyBilledPo.poNumber} has already been fully billed.`);
+    }
+    foundPOs.forEach((p) => {
+      if (!incomingPoIds.includes(String(p._id))) incomingPoIds.push(String(p._id));
+      if (p.poNumber && !incomingPoNums.includes(p.poNumber)) incomingPoNums.push(p.poNumber);
+      if (p.jobWorkChallan && isValidObjectId(String(p.jobWorkChallan)) && !incomingChallanIds.includes(String(p.jobWorkChallan))) {
+        incomingChallanIds.push(String(p.jobWorkChallan));
+      }
+      if (p.challanNumber && !incomingChallanNums.includes(p.challanNumber)) incomingChallanNums.push(p.challanNumber);
+    });
+  }
+
   // 3. CREATE PURCHASE BILL
   const newBill = await PurchaseBill.create({
     company: companyId,
@@ -131,16 +240,20 @@ export const createPurchaseBill = asyncHandler(async (req, res) => {
     date: billDate,
     vendorName,
     vendor: vendor && isValidObjectId(vendor.toString()) ? vendor.toString() : undefined,
-    poReference: poReference || "",
-    poNumber: poNumber || poReference || "",
+    poReference: incomingPoIds[0] || poReference || "",
+    poNumber: incomingPoNums.join(", ") || poNumber || poReference || "",
+    poReferences: incomingPoIds,
+    poNumbers: incomingPoNums,
     grnReference: matchedGrn?.grnNumber || grnReference || "",
     grn: matchedGrn?._id || (grn && isValidObjectId(grn.toString()) ? grn.toString() : undefined),
     grnCategory: grnCategory || matchedGrn?.type || "rm",
     billType,
     serviceCategory: serviceCategory || "",
     sacCode: sacCode || "",
-    jobWorkChallan: matchedJobWork?._id || (jobWorkChallan && isValidObjectId(jobWorkChallan.toString()) ? jobWorkChallan.toString() : undefined),
-    jobWorkChallanNumber: matchedJobWork?.challanNumber || jobWorkChallanNumber || "",
+    jobWorkChallan: incomingChallanIds[0] || matchedJobWork?._id || (jobWorkChallan && isValidObjectId(jobWorkChallan.toString()) ? jobWorkChallan.toString() : undefined),
+    jobWorkChallanNumber: incomingChallanNums.join(", ") || matchedJobWork?.challanNumber || jobWorkChallanNumber || "",
+    jobWorkChallans: incomingChallanIds,
+    jobWorkChallanNumbers: incomingChallanNums,
     jobWorkGrnNumber: jobWorkGrnNumber || "",
     items: items || [],
     subtotal: parsedSubtotal,
@@ -181,14 +294,38 @@ export const createPurchaseBill = asyncHandler(async (req, res) => {
     }
   }
 
-  // 5. UPDATE JOB WORK CHALLAN BILLED STATUS
-  if (matchedJobWork) {
+  // 5. BIDIRECTIONAL RECONCILIATION FOR JOB WORK CHALLAN & JOB WORK PO
+  if (billType === "job-work-service" && (matchedJobWork || matchedJobWorkPO || jobWorkChallan || jobWorkChallanNumber || poReference || poNumber)) {
     try {
-      matchedJobWork.billingStatus = "Fully Billed";
-      matchedJobWork.serviceBillReference = billNumber;
-      await matchedJobWork.save();
+      // Backfill cross-linked references onto the newly created bill if discovered
+      let billNeedsLinkPatch = false;
+      if (!newBill.poNumber && matchedJobWorkPO?.poNumber) {
+        newBill.poNumber = matchedJobWorkPO.poNumber;
+        newBill.poReference = String(matchedJobWorkPO._id);
+        billNeedsLinkPatch = true;
+      }
+      if (!newBill.jobWorkChallan && matchedJobWork?._id) {
+        newBill.jobWorkChallan = matchedJobWork._id;
+        newBill.jobWorkChallanNumber = matchedJobWork.challanNumber || newBill.jobWorkChallanNumber;
+        billNeedsLinkPatch = true;
+      }
+      if (billNeedsLinkPatch) {
+        await newBill.save();
+      }
+
+      await reconcileJobWorkBilling({
+        PurchaseBill,
+        JobWorkChallan,
+        PurchaseOrder,
+        companyId,
+        challanIds: [...incomingChallanIds, newBill.jobWorkChallan, matchedJobWork?._id].filter(Boolean),
+        challanNumbers: [...incomingChallanNums, newBill.jobWorkChallanNumber, matchedJobWork?.challanNumber].filter(Boolean),
+        poIds: [...incomingPoIds, newBill.poReference, matchedJobWorkPO?._id].filter(Boolean),
+        poNumbers: [...incomingPoNums, newBill.poNumber, matchedJobWorkPO?.poNumber, matchedJobWork?.poNumber].filter(Boolean),
+        actorName: req.user?.name || req.user?.username || "User",
+      });
     } catch (jwErr) {
-      console.error("Error updating Job Work Challan billing status on Service Bill creation:", jwErr);
+      console.error("Error reconciling Job Work Challan / PO billing status on bill creation:", jwErr);
     }
   }
 
@@ -685,11 +822,56 @@ export const updatePurchaseBill = asyncHandler(async (req, res) => {
     { new: true, runValidators: true }
   );
 
+  // Reconcile linked Job Work Challan & Job Work PO after bill edit
+  if (
+    existingBill.billType === "job-work-service" ||
+    updatedBill?.billType === "job-work-service"
+  ) {
+    try {
+      const JobWorkChallan = req.getModel("JobWorkChallan", jobWorkSchema);
+      const PurchaseOrder = req.getModel("PurchaseOrder", purchaseOrderSchema);
+      await reconcileJobWorkBilling({
+        PurchaseBill,
+        JobWorkChallan,
+        PurchaseOrder,
+        companyId,
+        challanIds: [
+          ...(existingBill.jobWorkChallans || []),
+          ...(updatedBill?.jobWorkChallans || []),
+          existingBill.jobWorkChallan,
+          updatedBill?.jobWorkChallan,
+        ].filter(Boolean),
+        challanNumbers: [
+          ...(existingBill.jobWorkChallanNumbers || []),
+          ...(updatedBill?.jobWorkChallanNumbers || []),
+          existingBill.jobWorkChallanNumber,
+          updatedBill?.jobWorkChallanNumber,
+        ].filter(Boolean),
+        poIds: [
+          ...(existingBill.poReferences || []),
+          ...(updatedBill?.poReferences || []),
+          existingBill.poReference,
+          updatedBill?.poReference,
+        ].filter(Boolean),
+        poNumbers: [
+          ...(existingBill.poNumbers || []),
+          ...(updatedBill?.poNumbers || []),
+          existingBill.poNumber,
+          updatedBill?.poNumber,
+        ].filter(Boolean),
+        actorName: req.user?.name || req.user?.username || "User",
+      });
+    } catch (recErr) {
+      console.error("Error reconciling Job Work billing after bill update:", recErr);
+    }
+  }
+
   return res.status(200).json(new ApiResponse(200, updatedBill, "Purchase Bill updated successfully"));
 });
 
 export const deletePurchaseBill = asyncHandler(async (req, res) => {
   const PurchaseBill = req.getModel("PurchaseBill", purchaseBillSchema);
+  const PurchaseOrder = req.getModel("PurchaseOrder", purchaseOrderSchema);
   const GRN = req.getModel("GRN", grnSchema);
   const JobWorkChallan = req.getModel("JobWorkChallan", jobWorkSchema);
   const { id } = req.params;
@@ -726,24 +908,32 @@ export const deletePurchaseBill = asyncHandler(async (req, res) => {
     }
   }
 
-  // Rollback Job Work Challan Billed status if linked
-  if (billToDelete.jobWorkChallan || billToDelete.jobWorkChallanNumber) {
+  await PurchaseBill.findOneAndDelete({ _id: id, company: companyId });
+
+  // Bidirectional rollback / recompute of Job Work Challan & Job Work PO after bill deletion
+  if (
+    billToDelete.billType === "job-work-service" ||
+    billToDelete.jobWorkChallan ||
+    billToDelete.jobWorkChallanNumber ||
+    billToDelete.poReference ||
+    billToDelete.poNumber
+  ) {
     try {
-      const jwQuery = billToDelete.jobWorkChallan
-        ? { _id: billToDelete.jobWorkChallan, company: companyId }
-        : { challanNumber: billToDelete.jobWorkChallanNumber, company: companyId };
-      const linkedJw = await JobWorkChallan.findOne(jwQuery);
-      if (linkedJw) {
-        linkedJw.billingStatus = "Unbilled";
-        linkedJw.serviceBillReference = "";
-        await linkedJw.save();
-      }
+      await reconcileJobWorkBilling({
+        PurchaseBill,
+        JobWorkChallan,
+        PurchaseOrder,
+        companyId,
+        challanIds: [...(billToDelete.jobWorkChallans || []), billToDelete.jobWorkChallan].filter(Boolean),
+        challanNumbers: [...(billToDelete.jobWorkChallanNumbers || []), billToDelete.jobWorkChallanNumber].filter(Boolean),
+        poIds: [...(billToDelete.poReferences || []), billToDelete.poReference].filter(Boolean),
+        poNumbers: [...(billToDelete.poNumbers || []), billToDelete.poNumber].filter(Boolean),
+        actorName: req.user?.name || req.user?.username || "User",
+      });
     } catch (rbJwErr) {
-      console.error("Error rolling back Job Work Challan billing status on bill deletion:", rbJwErr);
+      console.error("Error rolling back Job Work Challan / PO billing status on bill deletion:", rbJwErr);
     }
   }
-
-  await PurchaseBill.findOneAndDelete({ _id: id, company: companyId });
 
   return res.status(200).json(new ApiResponse(200, {}, "Purchase Bill deleted successfully"));
 });
@@ -828,27 +1018,39 @@ export const approvePurchaseBill = asyncHandler(async (req, res) => {
 export const getUnbilledDocs = asyncHandler(async (req, res) => {
   const GRN = req.getModel("GRN", grnSchema);
   const JobWorkChallan = req.getModel("JobWorkChallan", jobWorkSchema);
+  const PurchaseOrder = req.getModel("PurchaseOrder", purchaseOrderSchema);
   const companyId = getCompanyId(req);
   const { vendorId } = req.query;
 
   const grnFilter = { company: companyId, billingStatus: { $ne: "Fully Billed" } };
   const jwFilter = { company: companyId, billingStatus: { $ne: "Fully Billed" } };
+  const jwPoFilter = {
+    company: companyId,
+    poType: "jobwork",
+    status: { $ne: "Cancelled" },
+    billingStatus: { $ne: "Fully Billed" },
+  };
 
   if (vendorId && isValidObjectId(vendorId.toString())) {
     grnFilter.supplier = vendorId;
     jwFilter.vendor = vendorId;
+    jwPoFilter.vendor = vendorId;
   }
 
-  const [unbilledGrns, unbilledJobWorks] = await Promise.all([
+  const [unbilledGrns, unbilledJobWorks, unbilledJobWorkPOs] = await Promise.all([
     GRN.find(grnFilter)
       .select('grnNumber date supplier supplierName items totalAmount billingStatus qcStatus')
       .populate('supplier', 'name vendorName code gstin gstNumber address')
       .lean(),
     JobWorkChallan.find(jwFilter)
-      .select('challanNumber date vendor vendorName items assemblyGroups totalJobWorkCharges receiveHistory status billingStatus jobWorkType purpose')
+      .select('challanNumber poNumber date vendor vendorName items assemblyOutputItem operationMode totalJobWorkCharges receiveHistory status billingStatus billedQuantity billedAmount serviceBillReference jobWorkType purpose')
       .populate('vendor', 'name vendorName code gstin gstNumber address')
-      .lean()
+      .lean(),
+    PurchaseOrder.find(jwPoFilter)
+      .select('poNumber date vendor items subtotal grandTotal totalAmount status billingStatus billedQuantity billedAmount serviceBillReference jobWorkChallan challanNumber processType sacCode')
+      .populate('vendor', 'name vendorName code gstin gstNumber address')
+      .lean(),
   ]);
 
-  return res.status(200).json(new ApiResponse(200, { unbilledGrns, unbilledJobWorks }, "Unbilled documents fetched successfully"));
+  return res.status(200).json(new ApiResponse(200, { unbilledGrns, unbilledJobWorks, unbilledJobWorkPOs }, "Unbilled documents fetched successfully"));
 });

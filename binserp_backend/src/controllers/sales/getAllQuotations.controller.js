@@ -58,7 +58,8 @@ export const getAllQuotations = async (req, res) => {
       .populate("rfq", "rfqNumber status")
       .populate("items.component", "componentName componentCode description specification specifications")
       .populate("items.fgItem", "name code unit description descriptions specification specifications")
-      .sort({ createdAt: -1 });
+      .sort({ createdAt: -1 })
+      .lean();
     res.status(200).json({ quotations, count: quotations.length });
   } catch (error) {
     res.status(500).json({ message: error.message });

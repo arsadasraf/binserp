@@ -17,6 +17,7 @@ import { getPoOaNumber } from '@/src/utils/oaHelper';
 import { exportMrpMatrixSelectionToExcel, exportMrpSelectedPosToExcel } from '@/src/utils/mrpMatrixExcelHelper';
 import SearchableMultiSelect, { MultiSelectOption } from '../SearchableMultiSelect';
 import PODeliveryScheduleModal from '../modals/PODeliveryScheduleModal';
+import TablePaginationBar from '@/src/components/TablePaginationBar';
 
 export interface MRPDemandTabProps {
   token?: string | null;
@@ -744,6 +745,19 @@ export default function MRPDemandTab({
     };
   }, [monthMatrixData, monthBuckets]);
 
+  const [poCurrentPage, setPoCurrentPage] = useState<number>(1);
+  const [poPageSize, setPoPageSize] = useState<number>(50);
+
+  useEffect(() => {
+    setPoCurrentPage(1);
+  }, [filteredCustomerPOs.length, poPageSize]);
+
+  const paginatedCustomerPOs = useMemo(() => {
+    if (poPageSize <= 0) return filteredCustomerPOs;
+    const start = (poCurrentPage - 1) * poPageSize;
+    return filteredCustomerPOs.slice(start, start + poPageSize);
+  }, [filteredCustomerPOs, poCurrentPage, poPageSize]);
+
   // Selection handlers
   const toggleSelectPo = (poId: string) => {
     setSelectedPoIds((prev) => (prev.includes(poId) ? prev.filter((id) => id !== poId) : [...prev, poId]));
@@ -1383,7 +1397,7 @@ export default function MRPDemandTab({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {filteredCustomerPOs.map((po) => {
+                  {paginatedCustomerPOs.map((po) => {
                     const isSelected = selectedPoIds.includes(po._id);
                     const isExpanded = expandedPoIds.has(po._id);
                     const mrpInfo = getPoMRPStatus(po);
@@ -1652,6 +1666,17 @@ export default function MRPDemandTab({
                 </tbody>
               </table>
             )}
+            <TablePaginationBar
+              totalItems={filteredCustomerPOs.length}
+              currentPage={poCurrentPage}
+              pageSize={poPageSize}
+              onPageChange={setPoCurrentPage}
+              onPageSizeChange={(size) => {
+                setPoPageSize(size);
+                setPoCurrentPage(1);
+              }}
+              itemLabel="Customer POs"
+            />
           </div>
         ) : (
           /* ========================================================= */

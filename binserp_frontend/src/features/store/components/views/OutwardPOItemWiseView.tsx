@@ -307,9 +307,9 @@ export default function OutwardPOItemWiseView({
   };
 
   return (
-    <div className="space-y-4">
+    <div className="flex-1 min-h-0 flex flex-col gap-3 overflow-hidden">
       {/* Secondary Filter Row: Status Tabs & Scope */}
-      <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-1 shrink-0">
         <div className="flex items-center gap-2">
           <div className="flex bg-slate-100 dark:bg-slate-800 p-1 rounded-xl text-xs font-semibold">
             <button
@@ -360,13 +360,13 @@ export default function OutwardPOItemWiseView({
           </div>
         ) : (
           <>
-            {/* Desktop Table View - Scrollable with Sticky Header */}
-            <div className="hidden md:block overflow-x-auto overflow-y-auto max-h-[calc(100vh-230px)] min-h-[350px]">
+            {/* Desktop Table View - Single Scrollable List with Sticky Column & Row Headers */}
+            <div className="hidden md:block flex-1 min-h-0 overflow-auto">
               <table className="w-full text-sm text-left border-collapse relative">
-                <thead className="sticky top-0 z-10 bg-slate-100 dark:bg-slate-800 shadow-2xs text-xs font-bold text-slate-600 dark:text-slate-400 uppercase tracking-wider border-b border-gray-200 dark:border-slate-700">
+                <thead className="sticky top-0 z-20 bg-slate-100 dark:bg-slate-800 shadow-2xs text-xs font-bold text-slate-600 dark:text-slate-400 uppercase tracking-wider border-b border-gray-200 dark:border-slate-700">
                   <tr className="bg-slate-100 dark:bg-slate-800">
                     <th className="px-4 py-3.5 text-center w-12 bg-slate-100 dark:bg-slate-800">#</th>
-                    <th className="px-4 py-3.5 bg-slate-100 dark:bg-slate-800">Material Name & Description</th>
+                    <th className="px-4 py-3.5 sticky top-0 left-0 z-30 bg-slate-100 dark:bg-slate-800 border-r border-slate-200/80 dark:border-slate-700/80">Material Name & Description</th>
                     <th className="px-4 py-3.5 text-center bg-slate-100 dark:bg-slate-800">Type</th>
                     <th className="px-4 py-3.5 text-center bg-slate-100 dark:bg-slate-800">Unit</th>
                     <th className="px-4 py-3.5 text-right bg-slate-100 dark:bg-slate-800">Total Ordered</th>
@@ -389,7 +389,7 @@ export default function OutwardPOItemWiseView({
                       </td>
 
                       {/* Material Name & Technical Description (Strict Workspace Standard) */}
-                      <td className="px-4 py-3.5">
+                      <td className="px-4 py-3.5 sticky left-0 z-10 bg-white dark:bg-slate-900 border-r border-slate-100 dark:border-slate-800">
                         <div className="font-bold text-xs sm:text-sm text-slate-900 dark:text-slate-100 group-hover:text-purple-600 dark:group-hover:text-purple-400 transition-colors">
                           {item.name || "Unnamed Material"}
                         </div>

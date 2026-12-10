@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { 
   Calendar, 
   Download, 
@@ -27,6 +27,7 @@ import { generateMaterialRequestReportPDF } from '@/src/utils/generateMaterialRe
 import { isSpaceFreeMatch } from '@/src/utils/spaceFreeSearchHelper';
 import { showWarningToast } from '@/src/features/store/utils/storeDialogHelper';
 import { formatPrimaryQty, convertPrimaryToSecondaryQty } from '@/src/utils/dualUomHelper';
+import TablePaginationBar from '@/src/components/TablePaginationBar';
 
 interface MaterialRequestLedgerTableProps {
   requests: any[];
@@ -48,6 +49,12 @@ export default function MaterialRequestLedgerTable({
   const [startDate, setStartDate] = useState<string>('');
   const [endDate, setEndDate] = useState<string>('');
   const [showFiltersMobile, setShowFiltersMobile] = useState<boolean>(false);
+  const [currentPage, setCurrentPage] = useState<number>(1);
+  const [pageSize, setPageSize] = useState<number>(50);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [searchTerm, typeFilter, statusFilter, userFilter, departmentFilter, dateFilter, startDate, endDate, pageSize]);
 
   // Extract unique users and departments for dropdowns
   const uniqueUsers = useMemo(() => {
@@ -536,7 +543,7 @@ export default function MaterialRequestLedgerTable({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
-                  {filteredRequests.map(req => {
+                  {filteredRequests.slice((currentPage - 1) * pageSize, currentPage * pageSize).map(req => {
                     const dateStr = req.createdAt ? new Date(req.createdAt).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : '-';
                     const requester = req.requestedBy?.name || req.createdByName || 'User';
                     const dept = req.department || req.requestedBy?.department || 'General';
@@ -664,7 +671,7 @@ export default function MaterialRequestLedgerTable({
 
           {/* 2. MOBILE CARD VIEW (Visible on < md screens) */}
           <div className="md:hidden space-y-3">
-            {filteredRequests.map(req => {
+            {filteredRequests.slice((currentPage - 1) * pageSize, currentPage * pageSize).map(req => {
               const dateStr = req.createdAt ? new Date(req.createdAt).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : '-';
               const requester = req.requestedBy?.name || req.createdByName || 'User';
               const dept = req.department || req.requestedBy?.department || 'General';
@@ -807,6 +814,21 @@ export default function MaterialRequestLedgerTable({
                 </div>
               );
             })}
+          </div>
+
+          {/* 50-Row Default Pagination Bar */}
+          <div className="mt-3 rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-800 shadow-2xs">
+            <TablePaginationBar
+              currentPage={currentPage}
+              pageSize={pageSize}
+              totalItems={filteredRequests.length}
+              onPageChange={setCurrentPage}
+              onPageSizeChange={(size) => {
+                setPageSize(size);
+                setCurrentPage(1);
+              }}
+              itemLabel="requests"
+            />
           </div>
         </>
       )}

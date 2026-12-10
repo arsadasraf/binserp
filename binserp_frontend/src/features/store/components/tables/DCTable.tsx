@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import Link from 'next/link';
-import { Edit2, Trash2, Download, Truck, FileText, Search, User, Calendar, X, Eye, Plus, Clock, Lock, ChevronDown, ChevronUp, RotateCcw, Package, CheckCircle2, TrendingUp, Filter, LayoutGrid, ShieldCheck, IndianRupee, Tag, Settings } from 'lucide-react';
+import { Edit2, Trash2, Download, Truck, FileText, Search, User, Calendar, X, Eye, Plus, Clock, Lock, ChevronDown, ChevronUp, RotateCcw, Package, CheckCircle2, TrendingUp, Filter, LayoutGrid, ShieldCheck, IndianRupee, Tag, Settings, FileSpreadsheet } from 'lucide-react';
 import { CompanyInfo } from "@/src/features/store/types/store.types";
 import { download4CopyPDF, downloadFrontendExcel, downloadDCExcelDocument } from '@/src/utils/frontendDocumentHelper';
 import { getCurrencySymbol, normalizeCurrencyCode } from '@/src/utils/currencyHelper';
@@ -9,8 +9,9 @@ import DCPreviewModal from '../modals/DCPreviewModal';
 import EWayBillHelperModal from '../modals/EWayBillHelperModal';
 import SearchableMultiSelect from '../SearchableMultiSelect';
 import { useTimeLockPolicy } from '@/src/hooks/useTimeLockPolicy';
-import { showDestructiveConfirm } from '@/src/features/store/utils/storeDialogHelper';
+import { showDestructiveConfirm, showSuccessToast } from '@/src/features/store/utils/storeDialogHelper';
 import { matchesAnyField } from '@/src/utils/spaceFreeSearchHelper';
+import { exportSalesDCsToExcel } from '@/src/utils/salesTabsExcelHelper';
 
 interface DCTableProps {
     data: any[];
@@ -85,6 +86,7 @@ export default function DCTable({ data = [], companyInfo, onEdit, onDelete, onCr
     const [customEndDate, setCustomEndDate] = useState("");
     const [page, setPage] = useState(1);
     const [pageSize, setPageSize] = useState<number>(50);
+    const [isExportingExcel, setIsExportingExcel] = useState<boolean>(false);
     const [selectedDCPreview, setSelectedDCPreview] = useState<any | null>(null);
     const [selectedDCEWay, setSelectedDCEWay] = useState<any | null>(null);
     const [showDashboard, setShowDashboard] = useState<boolean>(false);
@@ -409,10 +411,10 @@ export default function DCTable({ data = [], companyInfo, onEdit, onDelete, onCr
     }, [showDashboard, filteredData, currentMonthStr, convertToINR]);
 
     return (
-        <div className="w-full space-y-4 animate-in fade-in duration-300">
+        <div className="w-full flex-1 min-h-0 flex flex-col gap-3 overflow-hidden animate-in fade-in duration-300">
             {/* Executive KPI Overview (Lazy-computed only when opened) */}
             {showDashboard && dcKPIs && (
-                <div className="space-y-3">
+                <div className="space-y-3 shrink-0">
                     {/* Top Dashboard Header with Title and Accessible Hide / Collapse Button */}
                     <div className="flex items-center justify-between pb-1 px-1">
                         <div className="flex items-center gap-2">
@@ -710,6 +712,37 @@ export default function DCTable({ data = [], companyInfo, onEdit, onDelete, onCr
                             <span className="hidden sm:inline">{showDashboard ? "Hide" : "Dashboard"}</span>
                         </button>
 
+                        <button
+                            type="button"
+                            disabled={isExportingExcel || filteredData.length === 0}
+                            onClick={async () => {
+                                if (filteredData.length === 0) return;
+                                setIsExportingExcel(true);
+                                try {
+                                    await exportSalesDCsToExcel({
+                                        dcs: filteredData,
+                                        companyInfo,
+                                        filters: {
+                                            searchTerm,
+                                            dcType: selectedDcType,
+                                            dateLabel: dateFilterPreset,
+                                            customerCount: selectedCustomerFilters.length,
+                                        },
+                                    });
+                                    showSuccessToast(`Exported ${filteredData.length} Delivery Challan(s) to Excel`);
+                                } catch (err) {
+                                    console.error('Failed to export DCs:', err);
+                                } finally {
+                                    setIsExportingExcel(false);
+                                }
+                            }}
+                            title={`Export ${filteredData.length} filtered Delivery Challan(s) to Excel`}
+                            className="px-2.5 sm:px-3 py-1.5 sm:py-2 bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/50 dark:hover:bg-emerald-900/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 font-bold text-xs rounded-xl shadow-2xs transition-all flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed"
+                        >
+                            <FileSpreadsheet size={15} />
+                            <span className="hidden sm:inline">{isExportingExcel ? 'Exporting...' : 'Export Excel'}</span>
+                        </button>
+
                         {onCreateDC && (
                             <button
                                 type="button"
@@ -861,12 +894,12 @@ export default function DCTable({ data = [], companyInfo, onEdit, onDelete, onCr
                 </div>
             ) : (
                 <>
-                    {/* Desktop Table View - Scrollable with Sticky Header */}
-                    <div className="hidden md:block overflow-x-auto overflow-y-auto max-h-[calc(100vh-270px)] min-h-[350px] rounded-2xl border border-gray-200 dark:border-slate-800 shadow-sm bg-white dark:bg-slate-900">
+                    {/* Desktop Table View - Single Scrollable List with Sticky Column & Row Headers */}
+                    <div className="hidden md:block flex-1 min-h-0 overflow-auto rounded-2xl border border-gray-200 dark:border-slate-800 shadow-sm bg-white dark:bg-slate-900">
                         <table className="min-w-full divide-y divide-gray-200 dark:divide-slate-800">
-                            <thead className="sticky top-0 z-10 bg-blue-50/90 dark:bg-slate-800 border-b border-blue-100 dark:border-slate-700 shadow-2xs">
+                            <thead className="sticky top-0 z-20 bg-blue-50 dark:bg-slate-800 border-b border-blue-100 dark:border-slate-700 shadow-2xs">
                                 <tr>
-                                    <th className="px-6 py-3.5 text-left font-semibold text-blue-900 dark:text-blue-200 text-xs tracking-wider uppercase">DC Number</th>
+                                    <th className="px-6 py-3.5 text-left font-semibold text-blue-900 dark:text-blue-200 text-xs tracking-wider uppercase sticky top-0 left-0 z-30 bg-blue-50 dark:bg-slate-800 border-r border-blue-100 dark:border-slate-700">DC Number</th>
                                     <th className="px-4 py-3.5 text-center font-semibold text-blue-900 dark:text-blue-200 text-xs tracking-wider uppercase">DC Type</th>
                                     <th className="px-6 py-3.5 text-left font-semibold text-blue-900 dark:text-blue-200 text-xs tracking-wider uppercase">PO Reference</th>
                                     <th className="px-6 py-3.5 text-left font-semibold text-blue-900 dark:text-blue-200 text-xs tracking-wider uppercase">Customer Name</th>
@@ -879,7 +912,7 @@ export default function DCTable({ data = [], companyInfo, onEdit, onDelete, onCr
                             <tbody className="divide-y divide-gray-200 dark:divide-slate-800 bg-white dark:bg-slate-900">
                                 {paginatedData.map((item) => (
                                     <tr key={item._id} className="hover:bg-blue-50/50 dark:hover:bg-slate-800/40 transition-colors">
-                                        <td className="px-6 py-4 font-mono text-sm font-semibold text-blue-600 dark:text-blue-400 hover:underline cursor-pointer" onClick={() => setSelectedDCPreview(item)} title="Click to view full preview & PDF copy options">
+                                        <td className="px-6 py-4 font-mono text-sm font-semibold text-blue-600 dark:text-blue-400 hover:underline cursor-pointer sticky left-0 z-10 bg-white dark:bg-slate-900 border-r border-slate-100 dark:border-slate-800 whitespace-nowrap" onClick={() => setSelectedDCPreview(item)} title="Click to view full preview & PDF copy options">
                                             {item.dcNumber}
                                         </td>
                                         <td className="px-4 py-4 text-center">
@@ -1019,7 +1052,7 @@ export default function DCTable({ data = [], companyInfo, onEdit, onDelete, onCr
                     </div>
 
                     {/* Mobile Card View - Scrollable */}
-                    <div className="md:hidden flex flex-col gap-3 p-2 pb-28 sm:pb-20 max-h-[calc(100vh-270px)] overflow-y-auto">
+                    <div className="md:hidden flex-1 min-h-0 overflow-y-auto flex flex-col gap-3 p-2">
                         {paginatedData.map((item) => (
                             <div key={item._id} className="bg-white dark:bg-slate-900 p-4 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-800 flex flex-col gap-3">
                                 <div className="flex justify-between items-start border-b border-slate-100 dark:border-slate-800 pb-2">

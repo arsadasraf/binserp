@@ -19,6 +19,7 @@ import RejectionReworkHub from './RejectionReworkHub';
 import { apiGet, apiDelete } from '@/src/lib/api';
 import { generateDocument } from '@/src/utils/documentHelper';
 import { isSpaceFreeMatch } from '@/src/utils/spaceFreeSearchHelper';
+import ColumnFilter from '../tables/ColumnFilter';
 import { showDestructiveConfirm, showWarningDialog, showErrorDialog, showSuccessToast } from '@/src/features/store/utils/storeDialogHelper';
 import { exportVendorItemStockToExcel, VendorItemStockRow } from '../../utils/jobWorkItemStockExcelHelper';
 
@@ -202,6 +203,45 @@ export default function JobWorkStore({
     const [selectedVendors, setSelectedVendors] = useState<string[]>([]);
     const [selectedPurposes, setSelectedPurposes] = useState<string[]>([]);
     const [selectedCreators, setSelectedCreators] = useState<string[]>([]);
+
+    // Excel-Style All-Column Filters & Sorting for Item-Wise Vendor Stock Table
+    const [itemStockColFilters, setItemStockColFilters] = useState<Record<string, string[]>>({});
+    const [itemStockNumericConds, setItemStockNumericConds] = useState<Record<string, 'all' | 'gt0' | 'eq0'>>({});
+    const [itemStockSortConfig, setItemStockSortConfig] = useState<{ key: string; direction: 'asc' | 'desc' } | null>(null);
+
+    const handleItemStockFilterChange = (colKey: string, vals: string[]) => {
+        setItemStockColFilters(prev => {
+            const next = { ...prev };
+            if (!vals || vals.length === 0) delete next[colKey];
+            else next[colKey] = vals;
+            return next;
+        });
+    };
+
+    const handleItemStockNumericChange = (colKey: string, cond: 'all' | 'gt0' | 'eq0') => {
+        setItemStockNumericConds(prev => {
+            const next = { ...prev };
+            if (cond === 'all') delete next[colKey];
+            else next[colKey] = cond;
+            return next;
+        });
+    };
+
+    const handleItemStockSortChange = (key: string, direction: 'asc' | 'desc') => {
+        setItemStockSortConfig(prev => (prev?.key === key && prev?.direction === direction ? null : { key, direction }));
+    };
+
+    const activeItemStockColFilterCount =
+        Object.keys(itemStockColFilters).length +
+        Object.keys(itemStockNumericConds).length +
+        (itemStockSortConfig ? 1 : 0);
+
+    const clearAllItemStockColFilters = () => {
+        setItemStockColFilters({});
+        setItemStockNumericConds({});
+        setItemStockSortConfig(null);
+        setSelectedVendors([]);
+    };
     const [tableDropdownCol, setTableDropdownCol] = useState<'vendor' | 'purpose' | 'createdBy' | null>(null);
     const [tableDropdownSearch, setTableDropdownSearch] = useState('');
     const tableDropdownRef = useRef<HTMLDivElement>(null);
@@ -926,7 +966,7 @@ export default function JobWorkStore({
 
     // Filtered Item-Wise Stock based on current filters
     const filteredItemStock = useMemo(() => {
-        return itemWiseVendorStock.filter(row => {
+        let rows = itemWiseVendorStock.filter(row => {
             if (selectedVendors.length > 0 && !selectedVendors.includes(row.vendorName)) return false;
             if (onlyPendingBalance && row.balanceQty <= 0) return false;
             if (searchTerm.trim()) {
@@ -939,9 +979,64 @@ export default function JobWorkStore({
                     row.challanNumbers.some(c => isSpaceFreeMatch(c, term));
                 if (!matches) return false;
             }
+
+            // Excel-Style Column Filters across all 10 columns
+            for (const [col, selectedVals] of Object.entries(itemStockColFilters)) {
+                if (!selectedVals || selectedVals.length === 0) continue;
+                if (col === 'challanNumbers') {
+                    const rowChallans = row.challanNumbers || [];
+                    if (!rowChallans.some(c => selectedVals.includes(c))) return false;
+                    continue;
+                }
+                let cellVal = '';
+                if (col === 'vendorName') cellVal = row.vendorName || '-';
+                else if (col === 'itemName') cellVal = row.itemName || '-';
+                else if (col === 'itemType') cellVal = (row.itemType || 'RM').toUpperCase();
+                else if (col === 'unit') cellVal = row.unit || '-';
+                else if (col === 'totalSentQty') cellVal = String(row.totalSentQty ?? 0);
+                else if (col === 'totalReceivedQty') cellVal = String(row.totalReceivedQty ?? 0);
+                else if (col === 'balanceQty') cellVal = String(row.balanceQty ?? 0);
+                else if (col === 'expectedReturnItemName') cellVal = row.expectedReturnItemName || '-';
+                else if (col === 'status') cellVal = row.balanceQty > 0 ? 'Pending' : 'Cleared';
+                if (!selectedVals.includes(cellVal)) return false;
+            }
+
+            // Numeric Conditions (> 0 / = 0)
+            for (const [col, cond] of Object.entries(itemStockNumericConds)) {
+                if (!cond || cond === 'all') continue;
+                const num = Number((row as any)[col] || 0);
+                if (cond === 'gt0' && !(num > 0)) return false;
+                if (cond === 'eq0' && num !== 0) return false;
+            }
+
             return true;
         });
-    }, [itemWiseVendorStock, selectedVendors, onlyPendingBalance, searchTerm]);
+
+        if (itemStockSortConfig) {
+            const { key, direction } = itemStockSortConfig;
+            const numericCols = new Set(['totalSentQty', 'totalReceivedQty', 'balanceQty']);
+            rows = [...rows].sort((a, b) => {
+                if (numericCols.has(key)) {
+                    const aNum = Number((a as any)[key] || 0);
+                    const bNum = Number((b as any)[key] || 0);
+                    return direction === 'asc' ? aNum - bNum : bNum - aNum;
+                }
+                const getSortStr = (r: any) => {
+                    if (key === 'status') return r.balanceQty > 0 ? 'Pending' : 'Cleared';
+                    if (key === 'challanNumbers') return (r.challanNumbers || []).join(', ');
+                    if (key === 'itemType') return (r.itemType || 'RM').toUpperCase();
+                    return String(r[key] || '');
+                };
+                const aStr = getSortStr(a);
+                const bStr = getSortStr(b);
+                return direction === 'asc'
+                    ? aStr.localeCompare(bStr, undefined, { numeric: true })
+                    : bStr.localeCompare(aStr, undefined, { numeric: true });
+            });
+        }
+
+        return rows;
+    }, [itemWiseVendorStock, selectedVendors, onlyPendingBalance, searchTerm, itemStockColFilters, itemStockNumericConds, itemStockSortConfig]);
 
     // Summary Totals for Item-Wise View
     const itemStockTotals = useMemo(() => {
@@ -1033,7 +1128,7 @@ export default function JobWorkStore({
 
     return (
         <div className="animate-in fade-in duration-300 flex flex-col flex-1 min-h-0 gap-3">
-            <div className="shrink-0 sticky top-0 z-20 bg-slate-50/95 dark:bg-slate-950/95 backdrop-blur-md space-y-2.5">
+            <div className="shrink-0 sticky top-0 z-40 bg-slate-50/95 dark:bg-slate-950/95 backdrop-blur-md space-y-2.5">
                 {/* Mobile App Header (Top bar for mobile view) */}
                 <div className="sm:hidden space-y-2">
                     <div className="flex items-center justify-between gap-2 bg-white dark:bg-slate-900 p-2 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs">
@@ -1229,6 +1324,18 @@ export default function JobWorkStore({
                                         <Download size={13} />
                                         <span>Export Excel</span>
                                     </button>
+
+                                    {activeItemStockColFilterCount > 0 && (
+                                        <button
+                                            type="button"
+                                            onClick={clearAllItemStockColFilters}
+                                            className="h-9 flex items-center gap-1.5 px-3 bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800 rounded-xl text-xs font-bold transition-all cursor-pointer shrink-0"
+                                            title="Clear all active column filters and sorting"
+                                        >
+                                            <X size={13} />
+                                            <span>Clear Filters ({activeItemStockColFilterCount})</span>
+                                        </button>
+                                    )}
                                 </>
                             )}
 
@@ -1286,7 +1393,7 @@ export default function JobWorkStore({
 
                                     {/* Dropdown Menu */}
                                     {isStatusDropdownOpen && (
-                                        <div className="absolute left-0 top-full mt-1.5 z-50 min-w-[250px] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-xl p-2.5 space-y-1.5 animate-in fade-in zoom-in-95 duration-100">
+                                        <div className="absolute left-0 top-full mt-1.5 z-[70] min-w-[250px] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-2xl p-2.5 space-y-1.5 animate-in fade-in zoom-in-95 duration-100">
                                             <div className="text-[10px] font-bold text-slate-400 uppercase px-1 pb-1 border-b border-slate-100 dark:border-slate-800">
                                                 Select Status (Multiple Allowed)
                                             </div>
@@ -1357,53 +1464,14 @@ export default function JobWorkStore({
                             )}
                         </div>
 
-                        {/* Right: Date Mode Dropdown + Dynamic Date Picker + Live Count + Create Returnable DC Button */}
+                        {/* Right: Live Count + Create Returnable DC Button */}
                         <div className="flex flex-wrap items-center gap-2">
-                            {/* Date-Wise Filter Mode Dropdown (Day / Month / Year) + Picker Input */}
-                            <div className="flex items-center gap-1 bg-gray-50 dark:bg-gray-800/80 px-1.5 py-0.5 rounded-xl border border-gray-200 dark:border-gray-700">
-                                <select
-                                    value={filterMode}
-                                    onChange={(e) => { setFilterMode(e.target.value as any); setFilterDate(''); }}
-                                    className="h-8 px-2 bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-lg text-xs font-bold text-indigo-700 dark:text-indigo-300 focus:outline-none cursor-pointer"
-                                    title="Select Date Filter Mode (Day / Month / Year)"
-                                >
-                                    <option value="daily">📅 Day</option>
-                                    <option value="monthly">🗓️ Month</option>
-                                    <option value="yearly">📆 Year</option>
-                                </select>
-
-                                {renderDateFilterInput()}
-
-                                {filterDate && (
-                                    <button
-                                        onClick={() => setFilterDate('')}
-                                        className="p-1 text-gray-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-950/50 rounded-lg transition-colors cursor-pointer text-xs font-bold"
-                                        title="Clear date filter"
-                                    >
-                                        ✕
-                                    </button>
-                                )}
-                            </div>
-
                             {/* Total Count Badge */}
                             <div className="h-9 px-3 flex items-center text-xs font-bold text-gray-600 dark:text-gray-300 bg-indigo-50/70 dark:bg-indigo-950/40 rounded-xl border border-indigo-100 dark:border-indigo-900/60 whitespace-nowrap">
                                 Total: <span className="text-indigo-700 dark:text-indigo-300 font-black ml-1.5">
                                     {challanViewMode === 'item-stock' ? filteredItemStock.length : filteredChallans.length}
                                 </span>
                             </div>
-
-                            {/* Create Job Work PO Button */}
-                            <button
-                                type="button"
-                                onClick={() => {
-                                    setJobWorkPOInitialChallan(null);
-                                    setIsJobWorkPOModalOpen(true);
-                                }}
-                                className="h-9 flex items-center justify-center gap-1.5 px-3.5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white text-xs font-bold rounded-xl shadow-xs transition-all active:scale-95 cursor-pointer shrink-0"
-                            >
-                                <Plus size={14} />
-                                <span>Create Job Work PO</span>
-                            </button>
 
                             {/* Primary Action Button: Create Returnable DC */}
                             <button
@@ -1489,12 +1557,12 @@ export default function JobWorkStore({
                             >
                                 Show full dispatch history (including cleared items)
                             </button>
-                        ) : selectedVendors.length > 0 ? (
+                        ) : selectedVendors.length > 0 || activeItemStockColFilterCount > 0 ? (
                             <button
-                                onClick={() => setSelectedVendors([])}
+                                onClick={clearAllItemStockColFilters}
                                 className="mt-3 text-indigo-600 dark:text-indigo-400 font-bold text-xs hover:underline cursor-pointer"
                             >
-                                Clear vendor filter
+                                Clear all column filters
                             </button>
                         ) : null}
                     </div>
@@ -1504,19 +1572,138 @@ export default function JobWorkStore({
                         <div className="hidden md:flex flex-col flex-1 min-h-0 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
                             <div className="overflow-x-auto overflow-y-auto flex-1 max-h-[calc(100vh-275px)] scrollbar-thin">
                                 <table className="w-full text-sm text-left border-collapse">
-                                    <thead className="sticky top-0 z-20 bg-slate-50/95 dark:bg-slate-800/95 backdrop-blur-xs text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider border-b border-slate-200 dark:border-slate-800 shadow-2xs">
+                                    <thead className="sticky top-0 z-10 bg-slate-50/95 dark:bg-slate-800/95 backdrop-blur-xs text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider border-b border-slate-200 dark:border-slate-800 shadow-2xs">
                                         <tr>
                                             <th className="px-3.5 py-3 text-center w-12">#</th>
-                                            {renderExcelHeader('vendor', 'Subcontractor / Vendor')}
-                                            <th className="px-4 py-3">Item Name & Technical Description</th>
-                                            <th className="px-3.5 py-3 text-center">Type</th>
-                                            <th className="px-3 py-3 text-center">Unit</th>
-                                            <th className="px-3.5 py-3 text-right">Sent Qty</th>
-                                            <th className="px-3.5 py-3 text-right">Received Qty</th>
-                                            <th className="px-4 py-3 text-right bg-amber-50/40 dark:bg-amber-950/20">Balance at Vendor</th>
-                                            <th className="px-4 py-3">Expected Return Item</th>
-                                            <th className="px-4 py-3">Active Challans</th>
-                                            <th className="px-3.5 py-3 text-center">Status</th>
+                                            <th className="px-4 py-3">
+                                                <ColumnFilter
+                                                    column="vendorName"
+                                                    title="Subcontractor / Vendor"
+                                                    data={itemWiseVendorStock}
+                                                    currentFilters={itemStockColFilters.vendorName || []}
+                                                    onFilterChange={(vals) => handleItemStockFilterChange('vendorName', vals)}
+                                                    getValue={(r) => r.vendorName || '-'}
+                                                    sortConfig={itemStockSortConfig}
+                                                    onSortChange={handleItemStockSortChange}
+                                                />
+                                            </th>
+                                            <th className="px-4 py-3">
+                                                <ColumnFilter
+                                                    column="itemName"
+                                                    title="Item Name & Description"
+                                                    data={itemWiseVendorStock}
+                                                    currentFilters={itemStockColFilters.itemName || []}
+                                                    onFilterChange={(vals) => handleItemStockFilterChange('itemName', vals)}
+                                                    getValue={(r) => r.itemName || '-'}
+                                                    sortConfig={itemStockSortConfig}
+                                                    onSortChange={handleItemStockSortChange}
+                                                />
+                                            </th>
+                                            <th className="px-3.5 py-3 text-center">
+                                                <ColumnFilter
+                                                    column="itemType"
+                                                    title="Type"
+                                                    data={itemWiseVendorStock}
+                                                    currentFilters={itemStockColFilters.itemType || []}
+                                                    onFilterChange={(vals) => handleItemStockFilterChange('itemType', vals)}
+                                                    getValue={(r) => (r.itemType || 'RM').toUpperCase()}
+                                                    sortConfig={itemStockSortConfig}
+                                                    onSortChange={handleItemStockSortChange}
+                                                />
+                                            </th>
+                                            <th className="px-3 py-3 text-center">
+                                                <ColumnFilter
+                                                    column="unit"
+                                                    title="Unit"
+                                                    data={itemWiseVendorStock}
+                                                    currentFilters={itemStockColFilters.unit || []}
+                                                    onFilterChange={(vals) => handleItemStockFilterChange('unit', vals)}
+                                                    getValue={(r) => r.unit || '-'}
+                                                    sortConfig={itemStockSortConfig}
+                                                    onSortChange={handleItemStockSortChange}
+                                                />
+                                            </th>
+                                            <th className="px-3.5 py-3 text-right">
+                                                <ColumnFilter
+                                                    column="totalSentQty"
+                                                    title="Sent Qty"
+                                                    data={itemWiseVendorStock}
+                                                    currentFilters={itemStockColFilters.totalSentQty || []}
+                                                    onFilterChange={(vals) => handleItemStockFilterChange('totalSentQty', vals)}
+                                                    getValue={(r) => String(r.totalSentQty ?? 0)}
+                                                    sortConfig={itemStockSortConfig}
+                                                    onSortChange={handleItemStockSortChange}
+                                                    isNumeric
+                                                    numericCondition={itemStockNumericConds.totalSentQty || 'all'}
+                                                    onNumericConditionChange={(c) => handleItemStockNumericChange('totalSentQty', c)}
+                                                />
+                                            </th>
+                                            <th className="px-3.5 py-3 text-right">
+                                                <ColumnFilter
+                                                    column="totalReceivedQty"
+                                                    title="Received Qty"
+                                                    data={itemWiseVendorStock}
+                                                    currentFilters={itemStockColFilters.totalReceivedQty || []}
+                                                    onFilterChange={(vals) => handleItemStockFilterChange('totalReceivedQty', vals)}
+                                                    getValue={(r) => String(r.totalReceivedQty ?? 0)}
+                                                    sortConfig={itemStockSortConfig}
+                                                    onSortChange={handleItemStockSortChange}
+                                                    isNumeric
+                                                    numericCondition={itemStockNumericConds.totalReceivedQty || 'all'}
+                                                    onNumericConditionChange={(c) => handleItemStockNumericChange('totalReceivedQty', c)}
+                                                />
+                                            </th>
+                                            <th className="px-4 py-3 text-right bg-amber-50/40 dark:bg-amber-950/20">
+                                                <ColumnFilter
+                                                    column="balanceQty"
+                                                    title="Balance at Vendor"
+                                                    data={itemWiseVendorStock}
+                                                    currentFilters={itemStockColFilters.balanceQty || []}
+                                                    onFilterChange={(vals) => handleItemStockFilterChange('balanceQty', vals)}
+                                                    getValue={(r) => String(r.balanceQty ?? 0)}
+                                                    sortConfig={itemStockSortConfig}
+                                                    onSortChange={handleItemStockSortChange}
+                                                    isNumeric
+                                                    numericCondition={itemStockNumericConds.balanceQty || 'all'}
+                                                    onNumericConditionChange={(c) => handleItemStockNumericChange('balanceQty', c)}
+                                                />
+                                            </th>
+                                            <th className="px-4 py-3">
+                                                <ColumnFilter
+                                                    column="expectedReturnItemName"
+                                                    title="Expected Return Item"
+                                                    data={itemWiseVendorStock}
+                                                    currentFilters={itemStockColFilters.expectedReturnItemName || []}
+                                                    onFilterChange={(vals) => handleItemStockFilterChange('expectedReturnItemName', vals)}
+                                                    getValue={(r) => r.expectedReturnItemName || '-'}
+                                                    sortConfig={itemStockSortConfig}
+                                                    onSortChange={handleItemStockSortChange}
+                                                />
+                                            </th>
+                                            <th className="px-4 py-3">
+                                                <ColumnFilter
+                                                    column="challanNumbers"
+                                                    title="Active Challans"
+                                                    data={itemWiseVendorStock}
+                                                    currentFilters={itemStockColFilters.challanNumbers || []}
+                                                    onFilterChange={(vals) => handleItemStockFilterChange('challanNumbers', vals)}
+                                                    getValues={(r) => r.challanNumbers || []}
+                                                    sortConfig={itemStockSortConfig}
+                                                    onSortChange={handleItemStockSortChange}
+                                                />
+                                            </th>
+                                            <th className="px-3.5 py-3 text-center">
+                                                <ColumnFilter
+                                                    column="status"
+                                                    title="Status"
+                                                    data={itemWiseVendorStock}
+                                                    currentFilters={itemStockColFilters.status || []}
+                                                    onFilterChange={(vals) => handleItemStockFilterChange('status', vals)}
+                                                    getValue={(r) => (r.balanceQty > 0 ? 'Pending' : 'Cleared')}
+                                                    sortConfig={itemStockSortConfig}
+                                                    onSortChange={handleItemStockSortChange}
+                                                />
+                                            </th>
                                         </tr>
                                     </thead>
                                     <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -1732,8 +1919,8 @@ export default function JobWorkStore({
                                         {renderExcelHeader('vendor', 'Subcontractor / Vendor')}
                                         <th className="px-3.5 py-3">Outward PO / MRP Ref</th>
                                         {renderExcelHeader('purpose', 'Purpose of Outward')}
-                                        <th className="px-3.5 py-3">Dates & Status</th>
-                                        {renderExcelHeader('createdBy', 'Created By')}
+                                        <th className="px-3.5 py-3">Status</th>
+                                        {renderExcelHeader('createdBy', 'Created By & Date')}
                                         <th className="px-4 py-3 text-right">Actions</th>
                                     </tr>
                                 </thead>
@@ -1921,9 +2108,44 @@ export default function JobWorkStore({
                                                     </div>
                                                 </td>
 
-                                                {/* 6. Dates & Status */}
+                                                {/* 6. Status (Standalone) */}
                                                 <td className="px-3.5 py-3 whitespace-nowrap">
-                                                    <div className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                                                    <div className="flex flex-col items-start gap-1">
+                                                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider ${challan.status === 'Open' ? 'bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-300' :
+                                                            challan.status === 'Partial' ? 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300' :
+                                                                challan.status === 'Closed' ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300' :
+                                                                    'bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-300'
+                                                            }`}>
+                                                            {challan.status}
+                                                        </span>
+                                                        {(challan as any).billingStatus === 'Fully Billed' && (
+                                                            <span
+                                                                className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800"
+                                                                title={(challan as any).serviceBillReference ? `Billed via: ${(challan as any).serviceBillReference}` : 'Fully Billed'}
+                                                            >
+                                                                Billed
+                                                            </span>
+                                                        )}
+                                                        {(challan as any).billingStatus === 'Partially Billed' && (
+                                                            <span
+                                                                className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-indigo-50 text-indigo-700 border border-indigo-200 dark:bg-indigo-950/60 dark:text-indigo-300 dark:border-indigo-800"
+                                                                title={(challan as any).serviceBillReference ? `Partially Billed via: ${(challan as any).serviceBillReference}` : 'Partially Billed'}
+                                                            >
+                                                                Part. Billed
+                                                            </span>
+                                                        )}
+                                                    </div>
+                                                </td>
+
+                                                {/* 7. Created By & Dates */}
+                                                <td className="px-3.5 py-3 whitespace-nowrap">
+                                                    <div className="flex items-center gap-1.5">
+                                                        <User size={13} className="text-slate-400 shrink-0" />
+                                                        <span className="font-semibold text-xs text-slate-700 dark:text-slate-200">
+                                                            {getCreatorName(challan)}
+                                                        </span>
+                                                    </div>
+                                                    <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400 mt-0.5">
                                                         Sent: {formatDateTime(challan.date)}
                                                     </div>
                                                     {challan.expectedReturnDate && (
@@ -1933,25 +2155,6 @@ export default function JobWorkStore({
                                                             Due: {formatDateTime(challan.expectedReturnDate)}
                                                         </div>
                                                     )}
-                                                    <div className="mt-1">
-                                                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider ${challan.status === 'Open' ? 'bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-300' :
-                                                            challan.status === 'Partial' ? 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300' :
-                                                                challan.status === 'Closed' ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300' :
-                                                                    'bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-300'
-                                                            }`}>
-                                                            {challan.status}
-                                                        </span>
-                                                    </div>
-                                                </td>
-
-                                                {/* 7. Created By */}
-                                                <td className="px-3.5 py-3 whitespace-nowrap">
-                                                    <div className="flex items-center gap-1.5">
-                                                        <User size={13} className="text-slate-400 shrink-0" />
-                                                        <span className="font-semibold text-xs text-slate-700 dark:text-slate-200">
-                                                            {getCreatorName(challan)}
-                                                        </span>
-                                                    </div>
                                                 </td>
 
                                                 {/* 8. Quick Actions & 24h Countdown Timer */}
@@ -2162,12 +2365,30 @@ export default function JobWorkStore({
                                             </h4>
                                         </div>
                                         <div className="flex flex-col items-end gap-1">
-                                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${challan.status === 'Open' ? 'bg-blue-100 text-blue-800' :
-                                                challan.status === 'Partial' ? 'bg-amber-100 text-amber-800' :
-                                                    challan.status === 'Closed' ? 'bg-green-100 text-green-800' : 'bg-red-100 text-red-800'
-                                                }`}>
-                                                {challan.status}
-                                            </span>
+                                            <div className="flex items-center gap-1 flex-wrap justify-end">
+                                                <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${challan.status === 'Open' ? 'bg-blue-100 text-blue-800' :
+                                                    challan.status === 'Partial' ? 'bg-amber-100 text-amber-800' :
+                                                        challan.status === 'Closed' ? 'bg-green-100 text-green-800' : 'bg-red-100 text-red-800'
+                                                    }`}>
+                                                    {challan.status}
+                                                </span>
+                                                {(challan as any).billingStatus === 'Fully Billed' && (
+                                                    <span
+                                                        className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800"
+                                                        title={(challan as any).serviceBillReference ? `Billed via: ${(challan as any).serviceBillReference}` : 'Fully Billed'}
+                                                    >
+                                                        Billed
+                                                    </span>
+                                                )}
+                                                {(challan as any).billingStatus === 'Partially Billed' && (
+                                                    <span
+                                                        className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-indigo-50 text-indigo-700 border border-indigo-200 dark:bg-indigo-950/60 dark:text-indigo-300 dark:border-indigo-800"
+                                                        title={(challan as any).serviceBillReference ? `Partially Billed via: ${(challan as any).serviceBillReference}` : 'Partially Billed'}
+                                                    >
+                                                        Part. Billed
+                                                    </span>
+                                                )}
+                                            </div>
                                             {challan.mrpNumber && (
                                                 <span className="text-[10px] font-mono font-semibold text-slate-500">
                                                     MRP: {challan.mrpNumber}

@@ -22,7 +22,7 @@ export default function SalesQuotationsPage() {
   if (!token) return <LoadingSpinner />;
 
   return (
-    <div className="space-y-4">
+    <div className="flex-1 min-h-0 flex flex-col gap-3 overflow-hidden">
       {errorMsg && (
         <div className="p-4 bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800 rounded-xl text-xs font-bold flex justify-between items-center">
           <span>{errorMsg}</span>
