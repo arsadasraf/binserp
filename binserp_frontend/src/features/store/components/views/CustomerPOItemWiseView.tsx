@@ -399,7 +399,7 @@ export default function CustomerPOItemWiseView({
             </div>
 
             {/* Mobile Cards View */}
-            <div className="md:hidden divide-y divide-slate-200 dark:divide-slate-800">
+            <div className="md:hidden flex-1 min-h-0 overflow-y-auto divide-y divide-slate-200 dark:divide-slate-800 pb-6">
               {paginatedItems.map((item) => (
                 <div
                   key={`mob-${item.id}`}

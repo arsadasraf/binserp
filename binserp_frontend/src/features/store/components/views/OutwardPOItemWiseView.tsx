@@ -471,7 +471,7 @@ export default function OutwardPOItemWiseView({
             </div>
 
             {/* Mobile Cards View */}
-            <div className="md:hidden divide-y divide-gray-100 dark:divide-slate-800/80 pb-20">
+            <div className="md:hidden flex-1 min-h-0 overflow-y-auto divide-y divide-gray-100 dark:divide-slate-800/80 pb-20">
               {filteredMaterials.map((item) => (
                 <div
                   key={`mob-${item.id}`}

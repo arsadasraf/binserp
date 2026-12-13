@@ -862,7 +862,7 @@ export default function PurchaseBillTable({
   };
 
   return (
-    <div className="flex-1 min-h-0 flex flex-col gap-2.5 overflow-hidden">
+    <div className="flex-1 min-h-0 flex flex-col gap-2.5 overflow-hidden max-md:overflow-y-auto">
       {/* Sync Status Banner */}
       {syncMessage && (
         <div className="p-2.5 bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200 dark:border-indigo-800 rounded-xl text-xs text-indigo-700 dark:text-indigo-300 flex items-center justify-between animate-in fade-in">
@@ -1228,7 +1228,7 @@ export default function PurchaseBillTable({
       </div>
 
       {/* Mobile Card List View (< md) */}
-      <div className="space-y-3 md:hidden">
+      <div className="flex-1 min-h-0 overflow-y-auto space-y-3 pb-6 md:hidden">
         {loading ? (
           <div className="bg-white dark:bg-slate-900 rounded-2xl p-8 border border-slate-200/80 dark:border-slate-800 text-center text-slate-400">
             <RefreshCw size={24} className="animate-spin mx-auto mb-2 text-indigo-500" />

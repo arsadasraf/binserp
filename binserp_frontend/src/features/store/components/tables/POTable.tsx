@@ -1221,7 +1221,7 @@ export default function POTable({ data = [], onEdit, onDelete, onCreatePO, vendo
     };
 
     return (
-        <div className="w-full flex-1 min-h-0 flex flex-col gap-3 overflow-hidden">
+        <div className="w-full flex-1 min-h-0 flex flex-col gap-3 overflow-hidden max-md:overflow-y-auto">
             {/* Top Dashboard: Dynamic KPI & Operations Summary (Lazy: calculated only when KPIs button is clicked) */}
             {showDashboard && metrics && (
                 <div className="space-y-2 animate-in fade-in slide-in-from-top-2 duration-200">
@@ -2168,7 +2168,7 @@ export default function POTable({ data = [], onEdit, onDelete, onCreatePO, vendo
                     </div>
 
                     {/* Mobile Card View */}
-                    <div className="block md:hidden space-y-3 pb-24 sm:pb-20">
+                    <div className="block md:hidden flex-1 min-h-0 overflow-y-auto space-y-3 pb-24 sm:pb-20">
                         {paginatedData.map((item) => {
                             const vendorName = getVendorNameStr(item);
                             const materialName = getMaterialNameStr(item);
