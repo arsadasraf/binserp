@@ -9,6 +9,7 @@ import {
 import { getCurrencySymbol } from '@/src/utils/currencyHelper';
 import { isSpaceFreeMatch } from '@/src/utils/spaceFreeSearchHelper';
 import TablePaginationBar from '@/src/components/TablePaginationBar';
+import ColumnFilter from '../tables/ColumnFilter';
 
 export interface CustomerPOItemWiseViewProps {
   poList: any[];
@@ -71,6 +72,34 @@ export default function CustomerPOItemWiseView({
   const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'completed'>('all');
   const [currentPage, setCurrentPage] = useState<number>(1);
   const [pageSize, setPageSize] = useState<number>(50);
+  const [colFilters, setColFilters] = useState<Record<string, string[]>>({});
+  const [sortConfig, setSortConfig] = useState<{ key: string; direction: 'asc' | 'desc' } | null>(null);
+
+  const handleColFilterChange = (col: string, vals: string[]) => {
+    setColFilters(prev => {
+      const next = { ...prev };
+      if (!vals || vals.length === 0) delete next[col];
+      else next[col] = vals;
+      return next;
+    });
+  };
+
+  const handleSortChange = (key: string, direction: 'asc' | 'desc') => {
+    setSortConfig(prev => (prev?.key === key && prev?.direction === direction ? null : { key, direction }));
+  };
+
+  const getItemColVal = (it: AggregatedItem, col: string): string => {
+    switch (col) {
+      case 'name': return it.name || 'Unnamed Item';
+      case 'unit': return it.unit || 'PCS';
+      case 'totalOrderedQty': return String(it.totalOrderedQty || 0);
+      case 'totalDispatchedQty': return String(it.totalDispatchedQty || 0);
+      case 'totalPendingQty': return String(it.totalPendingQty || 0);
+      case 'poCount': return String(it.poCount || 0);
+      case 'fulfillmentRate': return `${Math.round(it.fulfillmentRate || 0)}%`;
+      default: return '-';
+    }
+  };
 
   // Aggregate items across all Customer POs and optionally catalog FG items
   const aggregatedItems: AggregatedItem[] = useMemo(() => {
@@ -209,19 +238,37 @@ export default function CustomerPOItemWiseView({
         if (item.poCount === 0 || item.totalPendingQty > 0) return false;
       }
 
+      for (const [col, selected] of Object.entries(colFilters)) {
+        if (selected && selected.length > 0) {
+          if (!selected.includes(getItemColVal(item, col))) return false;
+        }
+      }
+
       return true;
     });
-  }, [aggregatedItems, searchTerm, filterCustomers, filterCustomer, statusFilter]);
+  }, [aggregatedItems, searchTerm, filterCustomers, filterCustomer, statusFilter, colFilters]);
+
+  const sortedFilteredItems = useMemo(() => {
+    if (!sortConfig) return filteredItems;
+    const { key, direction } = sortConfig;
+    const mult = direction === 'asc' ? 1 : -1;
+    return [...filteredItems].sort((a, b) => {
+      if (['totalOrderedQty', 'totalDispatchedQty', 'totalPendingQty', 'poCount', 'fulfillmentRate'].includes(key)) {
+        return (Number((a as any)[key] || 0) - Number((b as any)[key] || 0)) * mult;
+      }
+      return getItemColVal(a, key).localeCompare(getItemColVal(b, key), undefined, { numeric: true }) * mult;
+    });
+  }, [filteredItems, sortConfig]);
 
   useEffect(() => {
     setCurrentPage(1);
-  }, [searchTerm, filterCustomers, filterCustomer, statusFilter, scope, pageSize]);
+  }, [searchTerm, filterCustomers, filterCustomer, statusFilter, scope, colFilters, sortConfig, pageSize]);
 
   const paginatedItems = useMemo(() => {
-    if (pageSize <= 0) return filteredItems;
+    if (pageSize <= 0) return sortedFilteredItems;
     const start = (currentPage - 1) * pageSize;
-    return filteredItems.slice(start, start + pageSize);
-  }, [filteredItems, currentPage, pageSize]);
+    return sortedFilteredItems.slice(start, start + pageSize);
+  }, [sortedFilteredItems, currentPage, pageSize]);
 
   const getStatusBadge = (status: string) => {
     switch (status) {
@@ -299,13 +346,27 @@ export default function CustomerPOItemWiseView({
                 <thead className="sticky top-0 z-20 bg-slate-100 dark:bg-slate-800 text-xs font-bold text-slate-600 dark:text-slate-400 uppercase tracking-wider border-b border-slate-200 dark:border-slate-700 shadow-2xs">
                   <tr>
                     <th className="px-4 py-3.5 text-center w-12">#</th>
-                    <th className="px-4 py-3.5 sticky top-0 left-0 z-30 bg-slate-100 dark:bg-slate-800 border-r border-slate-200/80 dark:border-slate-700/80">Item Name & Description</th>
-                    <th className="px-4 py-3.5 text-center">Unit</th>
-                    <th className="px-4 py-3.5 text-right">Total Ordered</th>
-                    <th className="px-4 py-3.5 text-right">Dispatched</th>
-                    <th className="px-4 py-3.5 text-right">Pending</th>
-                    <th className="px-4 py-3.5 text-center">In POs</th>
-                    <th className="px-4 py-3.5 text-center">Fulfillment</th>
+                    <th className="px-4 py-3.5 sticky top-0 left-0 z-30 bg-slate-100 dark:bg-slate-800 border-r border-slate-200/80 dark:border-slate-700/80">
+                      <ColumnFilter column="name" title="Item Name & Description" data={aggregatedItems} currentFilters={colFilters.name || []} onFilterChange={(v) => handleColFilterChange('name', v)} getValue={(it) => getItemColVal(it, 'name')} sortConfig={sortConfig} onSortChange={handleSortChange} />
+                    </th>
+                    <th className="px-4 py-3.5 text-center">
+                      <ColumnFilter column="unit" title="Unit" data={aggregatedItems} currentFilters={colFilters.unit || []} onFilterChange={(v) => handleColFilterChange('unit', v)} getValue={(it) => getItemColVal(it, 'unit')} sortConfig={sortConfig} onSortChange={handleSortChange} />
+                    </th>
+                    <th className="px-4 py-3.5 text-right">
+                      <ColumnFilter column="totalOrderedQty" title="Total Ordered" data={aggregatedItems} currentFilters={colFilters.totalOrderedQty || []} onFilterChange={(v) => handleColFilterChange('totalOrderedQty', v)} getValue={(it) => getItemColVal(it, 'totalOrderedQty')} isNumeric sortConfig={sortConfig} onSortChange={handleSortChange} />
+                    </th>
+                    <th className="px-4 py-3.5 text-right">
+                      <ColumnFilter column="totalDispatchedQty" title="Dispatched" data={aggregatedItems} currentFilters={colFilters.totalDispatchedQty || []} onFilterChange={(v) => handleColFilterChange('totalDispatchedQty', v)} getValue={(it) => getItemColVal(it, 'totalDispatchedQty')} isNumeric sortConfig={sortConfig} onSortChange={handleSortChange} />
+                    </th>
+                    <th className="px-4 py-3.5 text-right">
+                      <ColumnFilter column="totalPendingQty" title="Pending" data={aggregatedItems} currentFilters={colFilters.totalPendingQty || []} onFilterChange={(v) => handleColFilterChange('totalPendingQty', v)} getValue={(it) => getItemColVal(it, 'totalPendingQty')} isNumeric sortConfig={sortConfig} onSortChange={handleSortChange} />
+                    </th>
+                    <th className="px-4 py-3.5 text-center">
+                      <ColumnFilter column="poCount" title="In POs" data={aggregatedItems} currentFilters={colFilters.poCount || []} onFilterChange={(v) => handleColFilterChange('poCount', v)} getValue={(it) => getItemColVal(it, 'poCount')} isNumeric sortConfig={sortConfig} onSortChange={handleSortChange} />
+                    </th>
+                    <th className="px-4 py-3.5 text-center">
+                      <ColumnFilter column="fulfillmentRate" title="Fulfillment" data={aggregatedItems} currentFilters={colFilters.fulfillmentRate || []} onFilterChange={(v) => handleColFilterChange('fulfillmentRate', v)} getValue={(it) => getItemColVal(it, 'fulfillmentRate')} isNumeric sortConfig={sortConfig} onSortChange={handleSortChange} />
+                    </th>
                     <th className="px-4 py-3.5 text-right">Action</th>
                   </tr>
                 </thead>

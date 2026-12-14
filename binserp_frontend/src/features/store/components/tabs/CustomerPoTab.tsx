@@ -21,7 +21,10 @@ import { useExchangeRates } from '@/src/hooks/useExchangeRates';
 import { useTimeLockPolicy } from '@/src/hooks/useTimeLockPolicy';
 import { showDestructiveConfirm, showWarningDialog, showErrorDialog, showSuccessToast } from '@/src/features/store/utils/storeDialogHelper';
 import { exportCustomerPOsToExcel } from '@/src/utils/customerPoExcelHelper';
+import { computeCustomerPoOtd, exportCustomerPoOtdToExcel, formatOtdDate } from '@/src/utils/customerPoOtdHelper';
+import { ItemNameAndDescription } from '@/src/utils/itemDisplayHelper';
 import TablePaginationBar from '@/src/components/TablePaginationBar';
+import ColumnFilter from '../tables/ColumnFilter';
 
 interface CustomerPoTabProps {
     token: string | null;
@@ -50,7 +53,40 @@ export default function CustomerPoTab({ token, onError, onSuccess }: CustomerPoT
     const [isExportingExcel, setIsExportingExcel] = useState<boolean>(false);
     const [currentPage, setCurrentPage] = useState<number>(1);
     const [pageSize, setPageSize] = useState<number>(50);
+    const [colFilters, setColFilters] = useState<Record<string, string[]>>({});
+    const [sortConfig, setSortConfig] = useState<{ key: string; direction: 'asc' | 'desc' } | null>(null);
     const mastersLoadedRef = React.useRef<boolean>(false);
+
+    const handleColFilterChange = (col: string, vals: string[]) => {
+        setColFilters(prev => {
+            const next = { ...prev };
+            if (!vals || vals.length === 0) delete next[col];
+            else next[col] = vals;
+            return next;
+        });
+    };
+
+    const handleSortChange = (key: string, direction: 'asc' | 'desc') => {
+        setSortConfig(prev => (prev?.key === key && prev?.direction === direction ? null : { key, direction }));
+    };
+
+    const getPoColValues = (po: any, col: string): string[] => {
+        switch (col) {
+            case 'poNumber': return [po.poNumber || '-'];
+            case 'customer': return [po.customerName || po.customer?.name || '-'];
+            case 'date': return [po.date || po.createdAt ? new Date(po.date || po.createdAt).toLocaleDateString('en-GB') : '-'];
+            case 'committedDate': return [po.committedDispatchDate ? new Date(po.committedDispatchDate).toLocaleDateString('en-GB') : 'Pending OA'];
+            case 'totalAmount': return [Number(po.totalAmount || po.subtotal || 0).toFixed(2)];
+            case 'status': return [po.status || 'Received'];
+            case 'createdBy': {
+                const u = po.createdBy || po.receivedBy;
+                if (!u) return [po.createdByName || 'Sales User'];
+                if (typeof u === 'string') return [u];
+                return [u.name || u.email || 'User'];
+            }
+            default: return ['-'];
+        }
+    };
 
     const customerOptions = useMemo(() => {
         return (Array.isArray(customers) ? customers : []).map((c: any) => ({
@@ -183,11 +219,17 @@ export default function CustomerPoTab({ token, onError, onSuccess }: CustomerPoT
         totalAmount: 0
     });
 
-    // View Modal State (With Dispatch History & DC/Invoice Timeline)
+    // View Modal State (With Dispatch History, DC/Invoice Timeline & OTD Report)
     const [selectedPo, setSelectedPo] = useState<any | null>(null);
     const [timelineData, setTimelineData] = useState<{ deliveryChallans: any[]; invoices: any[] }>({ deliveryChallans: [], invoices: [] });
     const [timelineLoading, setTimelineLoading] = useState(false);
-    const [activeViewTab, setActiveViewTab] = useState<'overview' | 'dispatch'>('overview');
+    const [activeViewTab, setActiveViewTab] = useState<'overview' | 'dispatch' | 'otd'>('overview');
+    const [isExportingOtdExcel, setIsExportingOtdExcel] = useState(false);
+
+    const selectedPoOtd = useMemo(() => {
+        if (!selectedPo) return null;
+        return computeCustomerPoOtd(selectedPo, timelineData.invoices || []);
+    }, [selectedPo, timelineData.invoices]);
 
 
     const [priceLists, setPriceLists] = useState<any[]>([]);
@@ -758,19 +800,50 @@ export default function CustomerPoTab({ token, onError, onSuccess }: CustomerPoT
                 }
             }
 
-            return matchSearch && matchStatus && matchCustomer && matchMrpDone && matchDate;
+            if (!matchSearch || !matchStatus || !matchCustomer || !matchMrpDone || !matchDate) return false;
+
+            for (const [col, selected] of Object.entries(colFilters)) {
+                if (selected && selected.length > 0) {
+                    const rowVals = getPoColValues(p, col);
+                    if (!rowVals.some(v => selected.includes(v))) return false;
+                }
+            }
+            return true;
         });
-    }, [poList, searchTerm, filterStatus, filterCustomers, excludeMrpDone, filterMonth, filterDateType]);
+    }, [poList, searchTerm, filterStatus, filterCustomers, excludeMrpDone, filterMonth, filterDateType, colFilters]);
+
+    const sortedFilteredPoList = useMemo(() => {
+        if (!sortConfig) return filteredPoList;
+        const { key, direction } = sortConfig;
+        const mult = direction === 'asc' ? 1 : -1;
+        return [...filteredPoList].sort((a, b) => {
+            if (key === 'totalAmount') {
+                return (Number(a.totalAmount || a.subtotal || 0) - Number(b.totalAmount || b.subtotal || 0)) * mult;
+            }
+            if (key === 'date' || key === 'committedDate') {
+                const ta = key === 'date'
+                    ? (a.date || a.createdAt ? new Date(a.date || a.createdAt).getTime() : 0)
+                    : (a.committedDispatchDate ? new Date(a.committedDispatchDate).getTime() : 0);
+                const tb = key === 'date'
+                    ? (b.date || b.createdAt ? new Date(b.date || b.createdAt).getTime() : 0)
+                    : (b.committedDispatchDate ? new Date(b.committedDispatchDate).getTime() : 0);
+                return (ta - tb) * mult;
+            }
+            const va = getPoColValues(a, key)[0] || '';
+            const vb = getPoColValues(b, key)[0] || '';
+            return va.localeCompare(vb, undefined, { numeric: true }) * mult;
+        });
+    }, [filteredPoList, sortConfig]);
 
     useEffect(() => {
         setCurrentPage(1);
-    }, [searchTerm, filterStatus, filterCustomers, excludeMrpDone, filterMonth, filterDateType, pageSize]);
+    }, [searchTerm, filterStatus, filterCustomers, excludeMrpDone, filterMonth, filterDateType, colFilters, sortConfig, pageSize]);
 
     const paginatedPoList = useMemo(() => {
-        if (pageSize <= 0) return filteredPoList;
+        if (pageSize <= 0) return sortedFilteredPoList;
         const start = (currentPage - 1) * pageSize;
-        return filteredPoList.slice(start, start + pageSize);
-    }, [filteredPoList, currentPage, pageSize]);
+        return sortedFilteredPoList.slice(start, start + pageSize);
+    }, [sortedFilteredPoList, currentPage, pageSize]);
 
     const activeFilterCount = useMemo(() => {
         let count = 0;
@@ -1607,13 +1680,27 @@ export default function CustomerPoTab({ token, onError, onSuccess }: CustomerPoT
                             <thead className="sticky top-0 z-20 bg-slate-100 dark:bg-slate-800 text-xs font-bold text-slate-600 dark:text-slate-400 uppercase tracking-wider border-b border-slate-200 dark:border-slate-700 shadow-2xs">
                                 <tr>
 
-                                    <th className="px-4 py-3.5 sticky top-0 left-0 z-30 bg-slate-100 dark:bg-slate-800 border-r border-slate-200/80 dark:border-slate-700/80">Customer PO #</th>
-                                    <th className="px-4 py-3.5">Customer Name</th>
-                                    <th className="px-4 py-3.5 text-center">PO Date</th>
-                                    <th className="px-4 py-3.5 text-center">Committed Date / Day</th>
-                                    <th className="px-4 py-3.5 text-right">Total Amount</th>
-                                    <th className="px-4 py-3.5 text-center">Fulfillment Status</th>
-                                    <th className="px-4 py-3.5 text-center">Created By</th>
+                                    <th className="px-4 py-3.5 sticky top-0 left-0 z-30 bg-slate-100 dark:bg-slate-800 border-r border-slate-200/80 dark:border-slate-700/80">
+                                        <ColumnFilter column="poNumber" title="Customer PO #" data={poList} currentFilters={colFilters.poNumber || []} onFilterChange={(v) => handleColFilterChange('poNumber', v)} getValue={(p) => getPoColValues(p, 'poNumber')[0]} sortConfig={sortConfig} onSortChange={handleSortChange} />
+                                    </th>
+                                    <th className="px-4 py-3.5">
+                                        <ColumnFilter column="customer" title="Customer Name" data={poList} currentFilters={colFilters.customer || []} onFilterChange={(v) => handleColFilterChange('customer', v)} getValue={(p) => getPoColValues(p, 'customer')[0]} sortConfig={sortConfig} onSortChange={handleSortChange} />
+                                    </th>
+                                    <th className="px-4 py-3.5 text-center">
+                                        <ColumnFilter column="date" title="PO Date" data={poList} currentFilters={colFilters.date || []} onFilterChange={(v) => handleColFilterChange('date', v)} getValue={(p) => getPoColValues(p, 'date')[0]} sortConfig={sortConfig} onSortChange={handleSortChange} />
+                                    </th>
+                                    <th className="px-4 py-3.5 text-center">
+                                        <ColumnFilter column="committedDate" title="Committed Date / Day" data={poList} currentFilters={colFilters.committedDate || []} onFilterChange={(v) => handleColFilterChange('committedDate', v)} getValue={(p) => getPoColValues(p, 'committedDate')[0]} sortConfig={sortConfig} onSortChange={handleSortChange} />
+                                    </th>
+                                    <th className="px-4 py-3.5 text-right">
+                                        <ColumnFilter column="totalAmount" title="Total Amount" data={poList} currentFilters={colFilters.totalAmount || []} onFilterChange={(v) => handleColFilterChange('totalAmount', v)} getValue={(p) => getPoColValues(p, 'totalAmount')[0]} isNumeric sortConfig={sortConfig} onSortChange={handleSortChange} />
+                                    </th>
+                                    <th className="px-4 py-3.5 text-center">
+                                        <ColumnFilter column="status" title="Fulfillment Status" data={poList} currentFilters={colFilters.status || []} onFilterChange={(v) => handleColFilterChange('status', v)} getValue={(p) => getPoColValues(p, 'status')[0]} sortConfig={sortConfig} onSortChange={handleSortChange} />
+                                    </th>
+                                    <th className="px-4 py-3.5 text-center">
+                                        <ColumnFilter column="createdBy" title="Created By" data={poList} currentFilters={colFilters.createdBy || []} onFilterChange={(v) => handleColFilterChange('createdBy', v)} getValue={(p) => getPoColValues(p, 'createdBy')[0]} sortConfig={sortConfig} onSortChange={handleSortChange} />
+                                    </th>
                                     <th className="px-4 py-3.5 text-right">Actions</th>
                                 </tr>
                             </thead>
@@ -2770,6 +2857,28 @@ export default function CustomerPoTab({ token, onError, onSuccess }: CustomerPoT
                             >
                                 <Truck size={15} /> Dispatch & Billing Timeline ({timelineData.deliveryChallans.length} DCs, {timelineData.invoices.length} Invoices)
                             </button>
+                            <button
+                                onClick={() => setActiveViewTab('otd')}
+                                className={`px-4 sm:px-5 py-2.5 font-bold text-xs flex items-center gap-2 rounded-t-xl transition-all whitespace-nowrap cursor-pointer ${
+                                    activeViewTab === 'otd'
+                                        ? 'bg-white dark:bg-slate-900 text-emerald-600 dark:text-emerald-400 border-t-2 border-x border-emerald-600 dark:border-emerald-500 shadow-sm'
+                                        : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+                                }`}
+                            >
+                                <Clock size={15} />
+                                <span>OTD Report</span>
+                                {selectedPoOtd?.summary.otdPercent !== null && selectedPoOtd?.summary.otdPercent !== undefined && (
+                                    <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-black ${
+                                        selectedPoOtd.summary.otdPercent >= 90
+                                            ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300'
+                                            : selectedPoOtd.summary.otdPercent >= 70
+                                            ? 'bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-300'
+                                            : 'bg-rose-100 text-rose-700 dark:bg-rose-950 dark:text-rose-300'
+                                    }`}>
+                                        {selectedPoOtd.summary.otdPercent}%
+                                    </span>
+                                )}
+                            </button>
                         </div>
 
                         <div className="p-6 overflow-y-auto space-y-6 flex-1">
@@ -3121,7 +3230,7 @@ export default function CustomerPoTab({ token, onError, onSuccess }: CustomerPoT
                                         </div>
                                     )}
                                 </div>
-                            ) : (
+                            ) : activeViewTab === 'dispatch' ? (
                                 /* TAB 2: DISPATCH TIMELINE & ITEM BALANCE TRACKING */
                                 <div className="space-y-6">
                                     {(() => {
@@ -3328,6 +3437,222 @@ export default function CustomerPoTab({ token, onError, onSuccess }: CustomerPoT
                                             </div>
                                         );
                                     })()}
+                                </div>
+                            ) : null}
+
+                            {activeViewTab === 'otd' && selectedPoOtd && (
+                                /* TAB 3: ON-TIME DELIVERY (OTD) REPORT */
+                                <div className="space-y-4">
+                                    {/* OTD Header & Excel Export Action */}
+                                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700">
+                                        <div>
+                                            <h3 className="text-sm font-black text-slate-900 dark:text-white flex items-center gap-2">
+                                                <Clock size={16} className="text-emerald-600" />
+                                                <span>On-Time Delivery (OTD) Analysis — {selectedPo.poNumber}</span>
+                                            </h3>
+                                            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                                                Customer: <strong className="text-slate-700 dark:text-slate-200">{selectedPo.customerName || selectedPo.customer?.name || '-'}</strong>
+                                                {' • '}PO Date: <strong className="font-mono">{formatOtdDate(selectedPo.date || selectedPo.createdAt)}</strong>
+                                                {' • '}OA Date: <strong className="font-mono">{formatOtdDate(selectedPo.acknowledgementDate)}</strong>
+                                                {getPoOaNumber(selectedPo) ? ` (${getPoOaNumber(selectedPo)})` : ''}
+                                            </p>
+                                        </div>
+
+                                        <button
+                                            type="button"
+                                            disabled={timelineLoading || isExportingOtdExcel || selectedPoOtd.rows.length === 0}
+                                            onClick={async () => {
+                                                setIsExportingOtdExcel(true);
+                                                try {
+                                                    await exportCustomerPoOtdToExcel({
+                                                        po: selectedPo,
+                                                        invoices: timelineData.invoices || [],
+                                                        companyInfo,
+                                                    });
+                                                    showSuccessToast(`Exported OTD report for ${selectedPo.poNumber}`);
+                                                } catch (err: any) {
+                                                    onError(err?.message || 'Failed to export OTD Excel');
+                                                } finally {
+                                                    setIsExportingOtdExcel(false);
+                                                }
+                                            }}
+                                            className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl shadow-xs transition-all flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed shrink-0"
+                                        >
+                                            <FileSpreadsheet size={15} />
+                                            <span>{isExportingOtdExcel ? 'Exporting...' : 'Export OTD Excel'}</span>
+                                        </button>
+                                    </div>
+
+                                    {/* OTD KPI Summary Strip */}
+                                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                                        <div className="p-3.5 rounded-2xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/80 dark:border-emerald-900/60">
+                                            <div className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300 uppercase">Overall OTD %</div>
+                                            <div className="text-2xl font-black text-emerald-800 dark:text-emerald-200 mt-0.5 font-mono">
+                                                {selectedPoOtd.summary.otdPercent !== null ? `${selectedPoOtd.summary.otdPercent}%` : 'N/A'}
+                                            </div>
+                                            <div className="text-[10px] text-emerald-600/80 dark:text-emerald-400 mt-0.5">
+                                                {selectedPoOtd.summary.onTimeCount} of {selectedPoOtd.summary.evaluableCount} evaluable items
+                                            </div>
+                                        </div>
+
+                                        <div className="p-3.5 rounded-2xl bg-white dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
+                                            <div className="text-[11px] font-bold text-slate-500 uppercase">On Time (Billed)</div>
+                                            <div className="text-2xl font-black text-emerald-600 dark:text-emerald-400 mt-0.5 font-mono">
+                                                {selectedPoOtd.summary.onTimeCount}
+                                            </div>
+                                            <div className="text-[10px] text-slate-400 mt-0.5">Fully billed ≤ committed</div>
+                                        </div>
+
+                                        <div className="p-3.5 rounded-2xl bg-white dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
+                                            <div className="text-[11px] font-bold text-slate-500 uppercase">Partial / Pending</div>
+                                            <div className="text-2xl font-black text-amber-600 dark:text-amber-400 mt-0.5 font-mono">
+                                                {selectedPoOtd.summary.partialOnTrackCount + selectedPoOtd.summary.pendingCount}
+                                            </div>
+                                            <div className="text-[10px] text-slate-400 mt-0.5">
+                                                {selectedPoOtd.summary.partialOnTrackCount} partial • {selectedPoOtd.summary.pendingCount} pending
+                                            </div>
+                                        </div>
+
+                                        <div className="p-3.5 rounded-2xl bg-rose-50/60 dark:bg-rose-950/30 border border-rose-200/80 dark:border-rose-900/60">
+                                            <div className="text-[11px] font-bold text-rose-700 dark:text-rose-300 uppercase">Delayed / Overdue</div>
+                                            <div className="text-2xl font-black text-rose-700 dark:text-rose-300 mt-0.5 font-mono">
+                                                {selectedPoOtd.summary.delayedCount + selectedPoOtd.summary.partialDelayedCount + selectedPoOtd.summary.overdueCount}
+                                            </div>
+                                            <div className="text-[10px] text-rose-600/80 dark:text-rose-400 mt-0.5">
+                                                {selectedPoOtd.summary.delayedCount} delayed • {selectedPoOtd.summary.partialDelayedCount} part. late • {selectedPoOtd.summary.overdueCount} overdue
+                                            </div>
+                                        </div>
+                                    </div>
+
+                                    {/* Line-Item OTD Table */}
+                                    {timelineLoading ? (
+                                        <div className="py-12 text-center text-xs font-semibold text-slate-500">
+                                            Loading linked invoices for OTD calculation...
+                                        </div>
+                                    ) : (
+                                        <div className="overflow-x-auto rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900">
+                                            <table className="w-full text-xs text-left border-collapse">
+                                                <thead className="bg-slate-100 dark:bg-slate-800 text-[11px] font-bold text-slate-600 dark:text-slate-300 uppercase tracking-wider border-b border-slate-200 dark:border-slate-700">
+                                                    <tr>
+                                                        <th className="px-3 py-3 text-center w-10">#</th>
+                                                        <th className="px-3.5 py-3 min-w-[210px]">Item Name & Description</th>
+                                                        <th className="px-3 py-3 text-right whitespace-nowrap">Ord / Billed</th>
+                                                        <th className="px-3 py-3 text-center whitespace-nowrap">PO Date</th>
+                                                        <th className="px-3 py-3 text-center whitespace-nowrap">OA Date</th>
+                                                        <th className="px-3 py-3 text-center whitespace-nowrap">Committed Date</th>
+                                                        <th className="px-3.5 py-3 min-w-[190px]">Actual Bill Qty & Date</th>
+                                                        <th className="px-3 py-3 text-center whitespace-nowrap">Variance</th>
+                                                        <th className="px-3 py-3 text-center whitespace-nowrap">OTD Status</th>
+                                                    </tr>
+                                                </thead>
+                                                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                                                    {selectedPoOtd.rows.map((row) => {
+                                                        const statusBadgeClass =
+                                                            row.status === 'On Time'
+                                                                ? 'bg-emerald-100 text-emerald-800 border-emerald-200 dark:bg-emerald-950 dark:text-emerald-300 dark:border-emerald-800'
+                                                                : row.status === 'Delayed' || row.status === 'Overdue'
+                                                                ? 'bg-rose-100 text-rose-800 border-rose-200 dark:bg-rose-950 dark:text-rose-300 dark:border-rose-800'
+                                                                : row.status === 'Partial — Delayed'
+                                                                ? 'bg-orange-100 text-orange-800 border-orange-200 dark:bg-orange-950 dark:text-orange-300 dark:border-orange-800'
+                                                                : row.status === 'Partial — On Track'
+                                                                ? 'bg-amber-100 text-amber-800 border-amber-200 dark:bg-amber-950 dark:text-amber-300 dark:border-amber-800'
+                                                                : row.status === 'Pending'
+                                                                ? 'bg-blue-100 text-blue-800 border-blue-200 dark:bg-blue-950 dark:text-blue-300 dark:border-blue-800'
+                                                                : 'bg-slate-100 text-slate-600 border-slate-200 dark:bg-slate-800 dark:text-slate-400 dark:border-slate-700';
+
+                                                        return (
+                                                            <tr key={row.index} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
+                                                                <td className="px-3 py-3 text-center font-mono text-slate-400 font-bold">{row.index}</td>
+                                                                <td className="px-3.5 py-3">
+                                                                    <ItemNameAndDescription name={row.itemName} description={row.description} />
+                                                                </td>
+                                                                <td className="px-3 py-3 text-right font-mono whitespace-nowrap">
+                                                                    <span className="font-bold text-slate-900 dark:text-white">{row.billedQty}</span>
+                                                                    <span className="text-slate-400"> / {row.orderedQty} {row.unit}</span>
+                                                                </td>
+                                                                <td className="px-3 py-3 text-center font-mono text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                                                                    {formatOtdDate(row.poDate)}
+                                                                </td>
+                                                                <td className="px-3 py-3 text-center font-mono text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                                                                    {formatOtdDate(row.oaDate)}
+                                                                </td>
+                                                                <td className="px-3 py-3 text-center whitespace-nowrap">
+                                                                    <div className="font-mono font-bold text-slate-800 dark:text-slate-200">
+                                                                        {formatOtdDate(row.committedDate)}
+                                                                    </div>
+                                                                    {row.committedSource !== 'None' && (
+                                                                        <span className="text-[9.5px] font-bold px-1.5 py-0.2 rounded bg-indigo-50 text-indigo-600 dark:bg-indigo-950/60 dark:text-indigo-300">
+                                                                            {row.committedSource}
+                                                                        </span>
+                                                                    )}
+                                                                </td>
+                                                                <td className="px-3.5 py-3">
+                                                                    {row.billEntries.length > 0 ? (
+                                                                        <div className="space-y-1.5">
+                                                                            {row.billEntries.map((b, bIdx) => (
+                                                                                <div
+                                                                                    key={`${b.invoiceId}_${bIdx}`}
+                                                                                    className="px-2 py-1 rounded-lg bg-slate-50 dark:bg-slate-800/80 border border-slate-200/80 dark:border-slate-700"
+                                                                                >
+                                                                                    <div className="font-mono font-extrabold text-slate-900 dark:text-white text-[11px] flex items-center justify-between gap-2">
+                                                                                        <span>{b.quantity} {b.unit}</span>
+                                                                                        {b.shipmentStatus !== 'No Commitment' && (
+                                                                                            <span className={`text-[9px] font-bold px-1 rounded ${
+                                                                                                b.shipmentStatus === 'On Time'
+                                                                                                    ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300'
+                                                                                                    : 'bg-rose-100 text-rose-700 dark:bg-rose-950 dark:text-rose-300'
+                                                                                            }`}>
+                                                                                                {b.shipmentStatus === 'On Time' ? 'On Time' : `+${b.varianceDays}d`}
+                                                                                            </span>
+                                                                                        )}
+                                                                                    </div>
+                                                                                    <div className="text-[10px] font-mono text-slate-500 dark:text-slate-400 mt-0.5">
+                                                                                        {b.invoiceNumber} • {formatOtdDate(b.billDate)}
+                                                                                    </div>
+                                                                                </div>
+                                                                            ))}
+                                                                            {row.pendingQty > 0 && (
+                                                                                <div className="text-[10px] font-bold text-amber-600 dark:text-amber-400 pl-1">
+                                                                                    Pending: {row.pendingQty} {row.unit}
+                                                                                </div>
+                                                                            )}
+                                                                        </div>
+                                                                    ) : row.billedQty > 0 ? (
+                                                                        <div className="text-[11px] font-mono font-bold text-slate-700 dark:text-slate-300">
+                                                                            {row.billedQty} {row.unit}
+                                                                            <span className="block text-[10px] font-normal text-slate-400">Invoice date N/A</span>
+                                                                        </div>
+                                                                    ) : (
+                                                                        <span className="text-[11px] text-slate-400 italic">Not billed yet</span>
+                                                                    )}
+                                                                </td>
+                                                                <td className="px-3 py-3 text-center font-mono font-bold whitespace-nowrap">
+                                                                    {row.varianceDays === null ? (
+                                                                        <span className="text-slate-400">-</span>
+                                                                    ) : row.varianceDays === 0 ? (
+                                                                        <span className="text-emerald-600 dark:text-emerald-400">0d (Exact)</span>
+                                                                    ) : row.varianceDays < 0 ? (
+                                                                        <span className="text-emerald-600 dark:text-emerald-400">
+                                                                            {row.status === 'Pending' || row.status === 'Partial — On Track'
+                                                                                ? `Due in ${Math.abs(row.varianceDays)}d`
+                                                                                : `${Math.abs(row.varianceDays)}d Early`}
+                                                                        </span>
+                                                                    ) : (
+                                                                        <span className="text-rose-600 dark:text-rose-400">+{row.varianceDays}d Late</span>
+                                                                    )}
+                                                                </td>
+                                                                <td className="px-3 py-3 text-center whitespace-nowrap">
+                                                                    <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-extrabold border ${statusBadgeClass}`}>
+                                                                        {row.status}
+                                                                    </span>
+                                                                </td>
+                                                            </tr>
+                                                        );
+                                                    })}
+                                                </tbody>
+                                            </table>
+                                        </div>
+                                    )}
                                 </div>
                             )}
 

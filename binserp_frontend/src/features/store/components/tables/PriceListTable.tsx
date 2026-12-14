@@ -43,7 +43,17 @@ export default function PriceListTable({
   const [selectedCurrency, setSelectedCurrency] = useState<string>("all");
   const [isTypeFilterOpen, setIsTypeFilterOpen] = useState(false);
   const [subCategoryFilters, setSubCategoryFilters] = useState<string[]>([]);
+  const [colFilters, setColFilters] = useState<Record<string, string[]>>({});
   const [sortConfig, setSortConfig] = useState<{ key: string; direction: 'asc' | 'desc' } | null>(null);
+
+  const handleColFilterChange = (col: string, vals: string[]) => {
+    setColFilters(prev => {
+      const next = { ...prev };
+      if (!vals || vals.length === 0) delete next[col];
+      else next[col] = vals;
+      return next;
+    });
+  };
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState(50);
   const [isExportingExcel, setIsExportingExcel] = useState(false);
@@ -164,35 +174,63 @@ export default function PriceListTable({
     });
   }, [fgItems, searchTerm, selectedType, selectedCurrency, priceListMap, getSubCategoryName]);
 
+  const getPriceListColVal = useCallback((item: any, col: string): string => {
+    const cfg = priceListMap[item._id?.toString()];
+    switch (col) {
+      case 'name': return item.name || 'N/A';
+      case 'hsn': return item.hsnCode || cfg?.hsnCode || '-';
+      case 'price': return cfg ? Number(cfg.price || 0).toFixed(2) : 'Unassigned';
+      case 'taxRate': return cfg ? `${cfg.taxRate ?? 0}%` : '-';
+      case 'updatedBy': return cfg ? getAuditUserName(cfg, item) : '-';
+      default: return '-';
+    }
+  }, [priceListMap]);
+
   const filteredItems = useMemo(() => {
     let result = baseFilteredItems.filter((item) => {
       if (subCategoryFilters.length > 0) {
         const subCat = getSubCategoryName(item);
         if (!subCategoryFilters.includes(subCat)) return false;
       }
+      for (const [col, selected] of Object.entries(colFilters)) {
+        if (selected && selected.length > 0) {
+          if (!selected.includes(getPriceListColVal(item, col))) return false;
+        }
+      }
       return true;
     });
 
     if (sortConfig) {
       const { key, direction } = sortConfig;
+      const mult = direction === 'asc' ? 1 : -1;
       result = [...result].sort((a, b) => {
+        if (key === 'price') {
+          const pa = Number(priceListMap[a._id?.toString()]?.price ?? -1);
+          const pb = Number(priceListMap[b._id?.toString()]?.price ?? -1);
+          return (pa - pb) * mult;
+        }
+        if (key === 'taxRate') {
+          const ta = Number(priceListMap[a._id?.toString()]?.taxRate ?? -1);
+          const tb = Number(priceListMap[b._id?.toString()]?.taxRate ?? -1);
+          return (ta - tb) * mult;
+        }
         let valA = '';
         let valB = '';
 
         if (key === 'subCategory') {
           valA = getSubCategoryName(a);
           valB = getSubCategoryName(b);
-        } else if (key === 'name') {
-          valA = a.name || '';
-          valB = b.name || '';
+        } else {
+          valA = getPriceListColVal(a, key);
+          valB = getPriceListColVal(b, key);
         }
 
-        return direction === 'asc' ? valA.localeCompare(valB) : valB.localeCompare(valA);
+        return valA.localeCompare(valB, undefined, { numeric: true }) * mult;
       });
     }
 
     return result;
-  }, [baseFilteredItems, subCategoryFilters, getSubCategoryName, sortConfig]);
+  }, [baseFilteredItems, subCategoryFilters, colFilters, getSubCategoryName, getPriceListColVal, priceListMap, sortConfig]);
 
   const renderTypeBadge = (type?: string) => {
     const norm = normalizeFgType(type);
@@ -394,7 +432,9 @@ export default function PriceListTable({
           <thead className="sticky top-0 z-20 bg-gray-50 dark:bg-gray-800 shadow-2xs">
             <tr className="text-gray-500 dark:text-gray-400 text-xs uppercase tracking-wider border-b border-gray-200 dark:border-gray-700">
               <th className="p-4 font-medium first:pl-6 w-16">Photo</th>
-              <th className="p-4 font-medium sticky top-0 left-0 z-30 bg-gray-50 dark:bg-gray-800 border-r border-gray-200/80 dark:border-gray-700/80">Item Details</th>
+              <th className="p-4 font-medium sticky top-0 left-0 z-30 bg-gray-50 dark:bg-gray-800 border-r border-gray-200/80 dark:border-gray-700/80">
+                <ColumnFilter column="name" title="Item Details" data={baseFilteredItems} currentFilters={colFilters.name || []} onFilterChange={(v) => handleColFilterChange('name', v)} getValue={(item) => getPriceListColVal(item, 'name')} sortConfig={sortConfig} onSortChange={handleSortChange} />
+              </th>
               <th className="p-4 font-medium relative" ref={typeFilterRef}>
                 <div className="flex items-center gap-1.5">
                   <span>Type</span>
@@ -493,10 +533,18 @@ export default function PriceListTable({
                 />
               </th>
               
-              <th className="p-4 font-medium">HSN Code (Master)</th>
-              <th className="p-4 font-medium text-right">Selling Price</th>
-              <th className="p-4 font-medium text-right">Tax Rate (%)</th>
-              <th className="p-4 font-medium w-44">Last Updated</th>
+              <th className="p-4 font-medium">
+                <ColumnFilter column="hsn" title="HSN Code (Master)" data={baseFilteredItems} currentFilters={colFilters.hsn || []} onFilterChange={(v) => handleColFilterChange('hsn', v)} getValue={(item) => getPriceListColVal(item, 'hsn')} sortConfig={sortConfig} onSortChange={handleSortChange} />
+              </th>
+              <th className="p-4 font-medium text-right">
+                <ColumnFilter column="price" title="Selling Price" data={baseFilteredItems} currentFilters={colFilters.price || []} onFilterChange={(v) => handleColFilterChange('price', v)} getValue={(item) => getPriceListColVal(item, 'price')} isNumeric sortConfig={sortConfig} onSortChange={handleSortChange} />
+              </th>
+              <th className="p-4 font-medium text-right">
+                <ColumnFilter column="taxRate" title="Tax Rate (%)" data={baseFilteredItems} currentFilters={colFilters.taxRate || []} onFilterChange={(v) => handleColFilterChange('taxRate', v)} getValue={(item) => getPriceListColVal(item, 'taxRate')} isNumeric sortConfig={sortConfig} onSortChange={handleSortChange} />
+              </th>
+              <th className="p-4 font-medium w-44">
+                <ColumnFilter column="updatedBy" title="Last Updated" data={baseFilteredItems} currentFilters={colFilters.updatedBy || []} onFilterChange={(v) => handleColFilterChange('updatedBy', v)} getValue={(item) => getPriceListColVal(item, 'updatedBy')} sortConfig={sortConfig} onSortChange={handleSortChange} />
+              </th>
               <th className="p-4 font-medium text-right last:pr-6 w-48">Actions</th>
             </tr>
           </thead>

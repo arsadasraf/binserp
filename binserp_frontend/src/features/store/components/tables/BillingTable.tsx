@@ -12,6 +12,7 @@ import SearchableMultiSelect from '../SearchableMultiSelect';
 import { showDestructiveConfirm, showWarningDialog, showInfoDialog, showSuccessToast } from '@/src/features/store/utils/storeDialogHelper';
 import { isSpaceFreeMatch } from '@/src/utils/spaceFreeSearchHelper';
 import { exportSalesInvoicesToExcel } from '@/src/utils/salesTabsExcelHelper';
+import ColumnFilter from './ColumnFilter';
 
 interface BillingTableProps {
     data: any[];
@@ -78,6 +79,51 @@ export default function BillingTable({ data = [], companyInfo, onEdit, onDelete,
     const [selectedInvoiceType, setSelectedInvoiceType] = useState<'all' | 'sales' | 'jobwork' | 'service'>('all');
     const [selectedCustomerFilters, setSelectedCustomerFilters] = useState<string[]>([]);
     const [isExportingExcel, setIsExportingExcel] = useState<boolean>(false);
+    const [colFilters, setColFilters] = useState<Record<string, string[]>>({});
+    const [sortConfig, setSortConfig] = useState<{ key: string; direction: 'asc' | 'desc' } | null>(null);
+
+    const handleColFilterChange = (col: string, vals: string[]) => {
+        setColFilters(prev => {
+            const next = { ...prev };
+            if (!vals || vals.length === 0) delete next[col];
+            else next[col] = vals;
+            return next;
+        });
+    };
+
+    const handleSortChange = (key: string, direction: 'asc' | 'desc') => {
+        setSortConfig(prev => (prev?.key === key && prev?.direction === direction ? null : { key, direction }));
+    };
+
+    const getInvColValues = (inv: any, col: string): string[] => {
+        switch (col) {
+            case 'invoiceNumber': return [inv.invoiceNumber || inv.billNumber || '-'];
+            case 'invoiceType': return [(inv.invoiceType || 'sales').toUpperCase()];
+            case 'poDcRef': {
+                const refs: string[] = [];
+                if (Array.isArray(inv.customerPoReferences)) refs.push(...inv.customerPoReferences);
+                else if (inv.customerPoReference) refs.push(...String(inv.customerPoReference).split(',').map((s: string) => s.trim()).filter(Boolean));
+                if (inv.dcNumber || inv.dcReference) refs.push(inv.dcNumber || inv.dcReference);
+                if (inv.grnNumber || inv.grn?.grnNumber) refs.push(inv.grnNumber || inv.grn?.grnNumber);
+                return refs.length > 0 ? Array.from(new Set(refs)) : ['-'];
+            }
+            case 'customer': return [inv.customerName || inv.vendorName || inv.customer?.name || inv.vendor?.name || '-'];
+            case 'items': {
+                const list = Array.isArray(inv.items) && inv.items.length > 0
+                    ? inv.items.map((it: any) => it.materialName || it.productName || it.fgItem?.name || it.material?.name || it.name || 'Item')
+                    : ['-'];
+                return Array.from(new Set(list));
+            }
+            case 'createdBy': {
+                const u = inv.createdBy || inv.preparedBy;
+                if (!u) return [inv.createdByName || '-'];
+                return [typeof u === 'string' ? u : (u.name || u.username || u.email || '-')];
+            }
+            case 'date': return [formatDateTime(inv.createdAt || inv.date)];
+            case 'amount': return [Number(inv.grandTotal ?? inv.totalAmount ?? inv.subtotal ?? 0).toFixed(2)];
+            default: return ['-'];
+        }
+    };
     const [dateFilterPreset, setDateFilterPreset] = useState<DateFilterPreset>('last2months');
     const [selectedMonth, setSelectedMonth] = useState(getCurrentMonth);
     const [selectedDay, setSelectedDay] = useState("");
@@ -292,25 +338,50 @@ export default function BillingTable({ data = [], companyInfo, onEdit, onDelete,
                     return false;
                 }
             }
+            for (const [col, selected] of Object.entries(colFilters)) {
+                if (selected && selected.length > 0) {
+                    const rowVals = getInvColValues(item, col);
+                    if (!rowVals.some(v => selected.includes(v))) return false;
+                }
+            }
             return true;
         });
-    }, [data, isPurchase, selectedInvoiceType, selectedCustomerFilters, dateFilterPreset, selectedMonth, selectedDay, customStartDate, customEndDate, debouncedSearch]);
+    }, [data, isPurchase, selectedInvoiceType, selectedCustomerFilters, dateFilterPreset, selectedMonth, selectedDay, customStartDate, customEndDate, debouncedSearch, colFilters]);
+
+    const sortedFilteredData = useMemo(() => {
+        if (!sortConfig) return filteredData;
+        const { key, direction } = sortConfig;
+        const mult = direction === 'asc' ? 1 : -1;
+        return [...filteredData].sort((a, b) => {
+            if (key === 'amount') {
+                return (Number(a.grandTotal ?? a.totalAmount ?? a.subtotal ?? 0) - Number(b.grandTotal ?? b.totalAmount ?? b.subtotal ?? 0)) * mult;
+            }
+            if (key === 'date') {
+                const ta = a.createdAt || a.date ? new Date(a.createdAt || a.date).getTime() : 0;
+                const tb = b.createdAt || b.date ? new Date(b.createdAt || b.date).getTime() : 0;
+                return (ta - tb) * mult;
+            }
+            const va = getInvColValues(a, key)[0] || '';
+            const vb = getInvColValues(b, key)[0] || '';
+            return va.localeCompare(vb, undefined, { numeric: true }) * mult;
+        });
+    }, [filteredData, sortConfig]);
 
     // Reset to page 1 whenever filters or page size change
     useEffect(() => {
         setPage(1);
-    }, [selectedInvoiceType, selectedCustomerFilters, dateFilterPreset, selectedMonth, selectedDay, customStartDate, customEndDate, debouncedSearch, pageSize]);
+    }, [selectedInvoiceType, selectedCustomerFilters, dateFilterPreset, selectedMonth, selectedDay, customStartDate, customEndDate, debouncedSearch, colFilters, sortConfig, pageSize]);
 
     const totalPages = useMemo(() => {
         if (pageSize <= 0) return 1;
-        return Math.max(1, Math.ceil(filteredData.length / pageSize));
-    }, [filteredData.length, pageSize]);
+        return Math.max(1, Math.ceil(sortedFilteredData.length / pageSize));
+    }, [sortedFilteredData.length, pageSize]);
 
     const paginatedData = useMemo(() => {
-        if (pageSize <= 0) return filteredData;
+        if (pageSize <= 0) return sortedFilteredData;
         const startIdx = (page - 1) * pageSize;
-        return filteredData.slice(startIdx, startIdx + pageSize);
-    }, [filteredData, page, pageSize]);
+        return sortedFilteredData.slice(startIdx, startIdx + pageSize);
+    }, [sortedFilteredData, page, pageSize]);
 
     const activeFilterCount = useMemo(() => {
         let count = 0;
@@ -953,16 +1024,32 @@ export default function BillingTable({ data = [], companyInfo, onEdit, onDelete,
                             <thead className="sticky top-0 z-20 bg-indigo-50 dark:bg-slate-800 border-b border-indigo-100 dark:border-slate-700 shadow-2xs">
                                 <tr>
                                     <th className="px-6 py-3.5 text-left font-semibold text-indigo-900 dark:text-indigo-200 text-xs tracking-wider uppercase">S.No</th>
-                                    <th className="px-6 py-3.5 text-left font-semibold text-indigo-900 dark:text-indigo-200 text-xs tracking-wider uppercase sticky top-0 left-0 z-30 bg-indigo-50 dark:bg-slate-800 border-r border-indigo-100 dark:border-slate-700">{isPurchase ? "Bill / Invoice #" : "Invoice Number"}</th>
+                                    <th className="px-6 py-3.5 text-left font-semibold text-indigo-900 dark:text-indigo-200 text-xs tracking-wider uppercase sticky top-0 left-0 z-30 bg-indigo-50 dark:bg-slate-800 border-r border-indigo-100 dark:border-slate-700">
+                                        <ColumnFilter column="invoiceNumber" title={isPurchase ? "Bill / Invoice #" : "Invoice Number"} data={data} currentFilters={colFilters.invoiceNumber || []} onFilterChange={(v) => handleColFilterChange('invoiceNumber', v)} getValue={(d) => getInvColValues(d, 'invoiceNumber')[0]} sortConfig={sortConfig} onSortChange={handleSortChange} />
+                                    </th>
                                     {!isPurchase && (
-                                        <th className="px-4 py-3.5 text-center font-semibold text-indigo-900 dark:text-indigo-200 text-xs tracking-wider uppercase">Invoice Type</th>
+                                        <th className="px-4 py-3.5 text-center font-semibold text-indigo-900 dark:text-indigo-200 text-xs tracking-wider uppercase">
+                                            <ColumnFilter column="invoiceType" title="Invoice Type" data={data} currentFilters={colFilters.invoiceType || []} onFilterChange={(v) => handleColFilterChange('invoiceType', v)} getValue={(d) => getInvColValues(d, 'invoiceType')[0]} sortConfig={sortConfig} onSortChange={handleSortChange} />
+                                        </th>
                                     )}
-                                    <th className="px-6 py-3.5 text-left font-semibold text-indigo-900 dark:text-indigo-200 text-xs tracking-wider uppercase">{isPurchase ? "Linked GRN / JW / PO" : "PO / DC Ref"}</th>
-                                    <th className="px-6 py-3.5 text-left font-semibold text-indigo-900 dark:text-indigo-200 text-xs tracking-wider uppercase">{isPurchase ? "Vendor Name" : "Customer Name"}</th>
-                                    <th className="px-6 py-3.5 text-left font-semibold text-indigo-900 dark:text-indigo-200 text-xs tracking-wider uppercase">Items</th>
-                                    <th className="px-6 py-3.5 text-left font-semibold text-indigo-900 dark:text-indigo-200 text-xs tracking-wider uppercase">Created By</th>
-                                    <th className="px-6 py-3.5 text-left font-semibold text-indigo-900 dark:text-indigo-200 text-xs tracking-wider uppercase">Creation Date & Time</th>
-                                    <th className="px-6 py-3.5 text-right font-semibold text-indigo-900 dark:text-indigo-200 text-xs tracking-wider uppercase">Invoice Amount</th>
+                                    <th className="px-6 py-3.5 text-left font-semibold text-indigo-900 dark:text-indigo-200 text-xs tracking-wider uppercase">
+                                        <ColumnFilter column="poDcRef" title={isPurchase ? "Linked GRN / JW / PO" : "PO / DC Ref"} data={data} currentFilters={colFilters.poDcRef || []} onFilterChange={(v) => handleColFilterChange('poDcRef', v)} getValues={(d) => getInvColValues(d, 'poDcRef')} sortConfig={sortConfig} onSortChange={handleSortChange} />
+                                    </th>
+                                    <th className="px-6 py-3.5 text-left font-semibold text-indigo-900 dark:text-indigo-200 text-xs tracking-wider uppercase">
+                                        <ColumnFilter column="customer" title={isPurchase ? "Vendor Name" : "Customer Name"} data={data} currentFilters={colFilters.customer || []} onFilterChange={(v) => handleColFilterChange('customer', v)} getValue={(d) => getInvColValues(d, 'customer')[0]} sortConfig={sortConfig} onSortChange={handleSortChange} />
+                                    </th>
+                                    <th className="px-6 py-3.5 text-left font-semibold text-indigo-900 dark:text-indigo-200 text-xs tracking-wider uppercase">
+                                        <ColumnFilter column="items" title="Items" data={data} currentFilters={colFilters.items || []} onFilterChange={(v) => handleColFilterChange('items', v)} getValues={(d) => getInvColValues(d, 'items')} sortConfig={sortConfig} onSortChange={handleSortChange} />
+                                    </th>
+                                    <th className="px-6 py-3.5 text-left font-semibold text-indigo-900 dark:text-indigo-200 text-xs tracking-wider uppercase">
+                                        <ColumnFilter column="createdBy" title="Created By" data={data} currentFilters={colFilters.createdBy || []} onFilterChange={(v) => handleColFilterChange('createdBy', v)} getValue={(d) => getInvColValues(d, 'createdBy')[0]} sortConfig={sortConfig} onSortChange={handleSortChange} />
+                                    </th>
+                                    <th className="px-6 py-3.5 text-left font-semibold text-indigo-900 dark:text-indigo-200 text-xs tracking-wider uppercase">
+                                        <ColumnFilter column="date" title="Creation Date & Time" data={data} currentFilters={colFilters.date || []} onFilterChange={(v) => handleColFilterChange('date', v)} getValue={(d) => getInvColValues(d, 'date')[0]} sortConfig={sortConfig} onSortChange={handleSortChange} />
+                                    </th>
+                                    <th className="px-6 py-3.5 text-right font-semibold text-indigo-900 dark:text-indigo-200 text-xs tracking-wider uppercase">
+                                        <ColumnFilter column="amount" title="Invoice Amount" data={data} currentFilters={colFilters.amount || []} onFilterChange={(v) => handleColFilterChange('amount', v)} getValue={(d) => getInvColValues(d, 'amount')[0]} isNumeric sortConfig={sortConfig} onSortChange={handleSortChange} />
+                                    </th>
                                     <th className="px-6 py-3.5 text-right font-semibold text-indigo-900 dark:text-indigo-200 text-xs tracking-wider uppercase">Actions</th>
                                 </tr>
                             </thead>

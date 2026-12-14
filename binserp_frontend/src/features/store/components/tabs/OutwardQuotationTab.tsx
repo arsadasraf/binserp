@@ -10,6 +10,7 @@ import { useExchangeRates } from '@/src/hooks/useExchangeRates';
 import { isSpaceFreeMatch } from '@/src/utils/spaceFreeSearchHelper';
 import { showDestructiveConfirm, showSuccessToast, showErrorDialog } from '@/src/features/store/utils/storeDialogHelper';
 import TablePaginationBar from '@/src/components/TablePaginationBar';
+import ColumnFilter from '../tables/ColumnFilter';
 import { exportOutwardQuotationsToExcel } from '@/src/utils/salesTabsExcelHelper';
 
 interface OutwardQuotationTabProps {
@@ -38,7 +39,35 @@ export default function OutwardQuotationTab({ token, initialRfqId, onError, onSu
     const [currentPage, setCurrentPage] = useState<number>(1);
     const [pageSize, setPageSize] = useState<number>(50);
     const [isExportingExcel, setIsExportingExcel] = useState<boolean>(false);
+    const [colFilters, setColFilters] = useState<Record<string, string[]>>({});
+    const [sortConfig, setSortConfig] = useState<{ key: string; direction: 'asc' | 'desc' } | null>(null);
     const mastersLoadedRef = React.useRef<boolean>(false);
+
+    const handleColFilterChange = (col: string, vals: string[]) => {
+        setColFilters(prev => {
+            const next = { ...prev };
+            if (!vals || vals.length === 0) delete next[col];
+            else next[col] = vals;
+            return next;
+        });
+    };
+
+    const handleSortChange = (key: string, direction: 'asc' | 'desc') => {
+        setSortConfig(prev => (prev?.key === key && prev?.direction === direction ? null : { key, direction }));
+    };
+
+    const getQuoteColValues = (q: any, col: string): string[] => {
+        switch (col) {
+            case 'quotationNumber': return [q.quotationNumber || '-'];
+            case 'rfqNumber': return [q.rfqNumber || q.rfq?.rfqNumber || 'Direct'];
+            case 'customer': return [q.customerName || q.customer?.name || '-'];
+            case 'date': return [q.date || q.createdAt ? new Date(q.date || q.createdAt).toLocaleDateString('en-GB') : '-'];
+            case 'totalAmount': return [Number(q.totalAmount || q.grandTotal || q.subtotal || 0).toFixed(2)];
+            case 'status': return [q.status || 'Draft'];
+            case 'preparedBy': return [getUserName(q.preparedBy || q.createdBy)];
+            default: return ['-'];
+        }
+    };
 
     const customerOptions = useMemo(() => {
         return (Array.isArray(customers) ? customers : []).map((c: any) => ({
@@ -713,19 +742,46 @@ export default function OutwardQuotationTab({ token, initialRfqId, onError, onSu
                 }
             }
 
-            return matchSearch && matchStatus && matchCustomer && matchMonth;
+            if (!matchSearch || !matchStatus || !matchCustomer || !matchMonth) return false;
+
+            for (const [col, selected] of Object.entries(colFilters)) {
+                if (selected && selected.length > 0) {
+                    const rowVals = getQuoteColValues(q, col);
+                    if (!rowVals.some(v => selected.includes(v))) return false;
+                }
+            }
+            return true;
         });
-    }, [quotations, searchTerm, filterStatus, filterCustomers, filterMonth, filterDateType]);
+    }, [quotations, searchTerm, filterStatus, filterCustomers, filterMonth, filterDateType, colFilters]);
+
+    const sortedFilteredQuotations = useMemo(() => {
+        if (!sortConfig) return filteredQuotations;
+        const { key, direction } = sortConfig;
+        const mult = direction === 'asc' ? 1 : -1;
+        return [...filteredQuotations].sort((a, b) => {
+            if (key === 'totalAmount') {
+                return (Number(a.totalAmount || a.grandTotal || a.subtotal || 0) - Number(b.totalAmount || b.grandTotal || b.subtotal || 0)) * mult;
+            }
+            if (key === 'date') {
+                const ta = a.date || a.createdAt ? new Date(a.date || a.createdAt).getTime() : 0;
+                const tb = b.date || b.createdAt ? new Date(b.date || b.createdAt).getTime() : 0;
+                return (ta - tb) * mult;
+            }
+            const va = getQuoteColValues(a, key)[0] || '';
+            const vb = getQuoteColValues(b, key)[0] || '';
+            return va.localeCompare(vb, undefined, { numeric: true }) * mult;
+        });
+    }, [filteredQuotations, sortConfig]);
 
     useEffect(() => {
         setCurrentPage(1);
-    }, [searchTerm, filterStatus, filterCustomers, filterMonth, filterDateType, pageSize]);
+    }, [searchTerm, filterStatus, filterCustomers, filterMonth, filterDateType, colFilters, sortConfig, pageSize]);
 
     const paginatedQuotations = useMemo(() => {
-        if (pageSize <= 0) return filteredQuotations;
+        if (pageSize <= 0) return sortedFilteredQuotations;
         const start = (currentPage - 1) * pageSize;
-        return filteredQuotations.slice(start, start + pageSize);
-    }, [filteredQuotations, currentPage, pageSize]);
+        return sortedFilteredQuotations.slice(start, start + pageSize);
+    }, [sortedFilteredQuotations, currentPage, pageSize]);
 
     const activeFilterCount = useMemo(() => {
         let count = 0;
@@ -1321,13 +1377,27 @@ export default function OutwardQuotationTab({ token, initialRfqId, onError, onSu
                         <table className="w-full text-sm text-left">
                             <thead className="sticky top-0 z-20 bg-slate-100 dark:bg-slate-800 text-xs font-bold text-slate-600 dark:text-slate-400 uppercase tracking-wider border-b border-slate-200 dark:border-slate-700 shadow-2xs">
                                 <tr>
-                                    <th className="px-4 py-3.5 sticky top-0 left-0 z-30 bg-slate-100 dark:bg-slate-800 border-r border-slate-200/80 dark:border-slate-700/80">Quotation #</th>
-                                    <th className="px-4 py-3.5">Linked RFQ #</th>
-                                    <th className="px-4 py-3.5">Customer Name</th>
-                                    <th className="px-4 py-3.5 text-center">Quote Date</th>
-                                    <th className="px-4 py-3.5 text-right">Grand Total</th>
-                                    <th className="px-4 py-3.5 text-center">Status</th>
-                                    <th className="px-4 py-3.5 text-center">Prepared By</th>
+                                    <th className="px-4 py-3.5 sticky top-0 left-0 z-30 bg-slate-100 dark:bg-slate-800 border-r border-slate-200/80 dark:border-slate-700/80">
+                                        <ColumnFilter column="quotationNumber" title="Quotation #" data={quotations} currentFilters={colFilters.quotationNumber || []} onFilterChange={(v) => handleColFilterChange('quotationNumber', v)} getValue={(q) => getQuoteColValues(q, 'quotationNumber')[0]} sortConfig={sortConfig} onSortChange={handleSortChange} />
+                                    </th>
+                                    <th className="px-4 py-3.5">
+                                        <ColumnFilter column="rfqNumber" title="Linked RFQ #" data={quotations} currentFilters={colFilters.rfqNumber || []} onFilterChange={(v) => handleColFilterChange('rfqNumber', v)} getValue={(q) => getQuoteColValues(q, 'rfqNumber')[0]} sortConfig={sortConfig} onSortChange={handleSortChange} />
+                                    </th>
+                                    <th className="px-4 py-3.5">
+                                        <ColumnFilter column="customer" title="Customer Name" data={quotations} currentFilters={colFilters.customer || []} onFilterChange={(v) => handleColFilterChange('customer', v)} getValue={(q) => getQuoteColValues(q, 'customer')[0]} sortConfig={sortConfig} onSortChange={handleSortChange} />
+                                    </th>
+                                    <th className="px-4 py-3.5 text-center">
+                                        <ColumnFilter column="date" title="Quote Date" data={quotations} currentFilters={colFilters.date || []} onFilterChange={(v) => handleColFilterChange('date', v)} getValue={(q) => getQuoteColValues(q, 'date')[0]} sortConfig={sortConfig} onSortChange={handleSortChange} />
+                                    </th>
+                                    <th className="px-4 py-3.5 text-right">
+                                        <ColumnFilter column="totalAmount" title="Grand Total" data={quotations} currentFilters={colFilters.totalAmount || []} onFilterChange={(v) => handleColFilterChange('totalAmount', v)} getValue={(q) => getQuoteColValues(q, 'totalAmount')[0]} isNumeric sortConfig={sortConfig} onSortChange={handleSortChange} />
+                                    </th>
+                                    <th className="px-4 py-3.5 text-center">
+                                        <ColumnFilter column="status" title="Status" data={quotations} currentFilters={colFilters.status || []} onFilterChange={(v) => handleColFilterChange('status', v)} getValue={(q) => getQuoteColValues(q, 'status')[0]} sortConfig={sortConfig} onSortChange={handleSortChange} />
+                                    </th>
+                                    <th className="px-4 py-3.5 text-center">
+                                        <ColumnFilter column="preparedBy" title="Prepared By" data={quotations} currentFilters={colFilters.preparedBy || []} onFilterChange={(v) => handleColFilterChange('preparedBy', v)} getValue={(q) => getQuoteColValues(q, 'preparedBy')[0]} sortConfig={sortConfig} onSortChange={handleSortChange} />
+                                    </th>
                                     <th className="px-4 py-3.5 text-right">Actions</th>
                                 </tr>
                             </thead>

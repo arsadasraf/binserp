@@ -10,6 +10,7 @@ import { useExchangeRates } from '@/src/hooks/useExchangeRates';
 import { isSpaceFreeMatch } from '@/src/utils/spaceFreeSearchHelper';
 import { showDestructiveConfirm, showSuccessToast, showErrorDialog } from '@/src/features/store/utils/storeDialogHelper';
 import TablePaginationBar from '@/src/components/TablePaginationBar';
+import ColumnFilter from '../tables/ColumnFilter';
 import { exportInwardRfqsToExcel } from '@/src/utils/salesTabsExcelHelper';
 
 interface InwardRfqTabProps {
@@ -38,7 +39,45 @@ export default function InwardRfqTab({ token, onError, onSuccess }: InwardRfqTab
     const [currentPage, setCurrentPage] = useState<number>(1);
     const [pageSize, setPageSize] = useState<number>(50);
     const [isExportingExcel, setIsExportingExcel] = useState<boolean>(false);
+    const [colFilters, setColFilters] = useState<Record<string, string[]>>({});
+    const [sortConfig, setSortConfig] = useState<{ key: string; direction: 'asc' | 'desc' } | null>(null);
     const mastersLoadedRef = React.useRef<boolean>(false);
+
+    const handleColFilterChange = (col: string, vals: string[]) => {
+        setColFilters(prev => {
+            const next = { ...prev };
+            if (!vals || vals.length === 0) delete next[col];
+            else next[col] = vals;
+            return next;
+        });
+    };
+
+    const handleSortChange = (key: string, direction: 'asc' | 'desc') => {
+        setSortConfig(prev => (prev?.key === key && prev?.direction === direction ? null : { key, direction }));
+    };
+
+    const getRfqTargetValue = (rfq: any): number => {
+        if (!Array.isArray(rfq?.items)) return 0;
+        return rfq.items.reduce((sum: number, it: any) => sum + (Number(it.quantity || 0) * Number(it.targetPrice || 0)), 0);
+    };
+
+    const getRfqColValues = (rfq: any, col: string): string[] => {
+        switch (col) {
+            case 'rfqNumber': return [rfq.rfqNumber || '-'];
+            case 'items': {
+                const list = Array.isArray(rfq.items) && rfq.items.length > 0
+                    ? rfq.items.map((it: any) => it.fgItem?.name || it.itemName || 'FG Item')
+                    : ['Items'];
+                return Array.from(new Set(list));
+            }
+            case 'targetValue': return [getRfqTargetValue(rfq).toFixed(2)];
+            case 'expectedDate': return [rfq.expectedDeliveryDate || rfq.dueDate ? new Date(rfq.expectedDeliveryDate || rfq.dueDate).toLocaleDateString('en-GB') : '-'];
+            case 'customer': return [rfq.customerName || rfq.customer?.name || '-'];
+            case 'status': return [rfq.status || 'Open'];
+            case 'createdBy': return [getUserName(rfq.receivedBy || rfq.createdBy)];
+            default: return ['-'];
+        }
+    };
 
     // Create/Edit RFQ Modal State
     const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
@@ -434,19 +473,44 @@ export default function InwardRfqTab({ token, onError, onSuccess }: InwardRfqTab
                 }
             }
 
-            return matchSearch && matchStatus && matchCustomer && matchDate;
+            if (!matchSearch || !matchStatus || !matchCustomer || !matchDate) return false;
+
+            for (const [col, selected] of Object.entries(colFilters)) {
+                if (selected && selected.length > 0) {
+                    const rowVals = getRfqColValues(rfq, col);
+                    if (!rowVals.some(v => selected.includes(v))) return false;
+                }
+            }
+            return true;
         });
-    }, [rfqs, searchTerm, filterStatus, filterCustomers, filterMonth, filterDateType]);
+    }, [rfqs, searchTerm, filterStatus, filterCustomers, filterMonth, filterDateType, colFilters]);
+
+    const sortedFilteredRfqs = useMemo(() => {
+        if (!sortConfig) return filteredRfqs;
+        const { key, direction } = sortConfig;
+        const mult = direction === 'asc' ? 1 : -1;
+        return [...filteredRfqs].sort((a, b) => {
+            if (key === 'targetValue') return (getRfqTargetValue(a) - getRfqTargetValue(b)) * mult;
+            if (key === 'expectedDate') {
+                const ta = a.expectedDeliveryDate || a.dueDate ? new Date(a.expectedDeliveryDate || a.dueDate).getTime() : 0;
+                const tb = b.expectedDeliveryDate || b.dueDate ? new Date(b.expectedDeliveryDate || b.dueDate).getTime() : 0;
+                return (ta - tb) * mult;
+            }
+            const va = getRfqColValues(a, key)[0] || '';
+            const vb = getRfqColValues(b, key)[0] || '';
+            return va.localeCompare(vb, undefined, { numeric: true }) * mult;
+        });
+    }, [filteredRfqs, sortConfig]);
 
     useEffect(() => {
         setCurrentPage(1);
-    }, [searchTerm, filterStatus, filterCustomers, filterMonth, filterDateType, pageSize]);
+    }, [searchTerm, filterStatus, filterCustomers, filterMonth, filterDateType, colFilters, sortConfig, pageSize]);
 
     const paginatedRfqs = useMemo(() => {
-        if (pageSize <= 0) return filteredRfqs;
+        if (pageSize <= 0) return sortedFilteredRfqs;
         const start = (currentPage - 1) * pageSize;
-        return filteredRfqs.slice(start, start + pageSize);
-    }, [filteredRfqs, currentPage, pageSize]);
+        return sortedFilteredRfqs.slice(start, start + pageSize);
+    }, [sortedFilteredRfqs, currentPage, pageSize]);
 
     const activeFilterCount = useMemo(() => {
         let count = 0;
@@ -1094,13 +1158,27 @@ export default function InwardRfqTab({ token, onError, onSuccess }: InwardRfqTab
                             <table className="w-full text-sm text-left relative">
                                 <thead className="sticky top-0 z-20 bg-slate-100 dark:bg-slate-800 text-xs font-bold text-slate-600 dark:text-slate-400 uppercase tracking-wider border-b border-slate-200 dark:border-slate-700 shadow-2xs">
                                     <tr>
-                                        <th className="px-4 py-3.5 sticky top-0 left-0 z-30 bg-slate-100 dark:bg-slate-800 border-r border-slate-200/80 dark:border-slate-700/80">RFQ Number</th>
-                                        <th className="px-4 py-3.5">Target Items</th>
-                                        <th className="px-4 py-3.5 text-right">Target Value</th>
-                                        <th className="px-4 py-3.5 text-center">Expected Date</th>
-                                        <th className="px-4 py-3.5">Customer</th>
-                                        <th className="px-4 py-3.5 text-center">Status</th>
-                                        <th className="px-4 py-3.5 text-center">Received / Logged By</th>
+                                        <th className="px-4 py-3.5 sticky top-0 left-0 z-30 bg-slate-100 dark:bg-slate-800 border-r border-slate-200/80 dark:border-slate-700/80">
+                                            <ColumnFilter column="rfqNumber" title="RFQ Number" data={rfqs} currentFilters={colFilters.rfqNumber || []} onFilterChange={(v) => handleColFilterChange('rfqNumber', v)} getValue={(r) => getRfqColValues(r, 'rfqNumber')[0]} sortConfig={sortConfig} onSortChange={handleSortChange} />
+                                        </th>
+                                        <th className="px-4 py-3.5">
+                                            <ColumnFilter column="items" title="Target Items" data={rfqs} currentFilters={colFilters.items || []} onFilterChange={(v) => handleColFilterChange('items', v)} getValues={(r) => getRfqColValues(r, 'items')} sortConfig={sortConfig} onSortChange={handleSortChange} />
+                                        </th>
+                                        <th className="px-4 py-3.5 text-right">
+                                            <ColumnFilter column="targetValue" title="Target Value" data={rfqs} currentFilters={colFilters.targetValue || []} onFilterChange={(v) => handleColFilterChange('targetValue', v)} getValue={(r) => getRfqColValues(r, 'targetValue')[0]} isNumeric sortConfig={sortConfig} onSortChange={handleSortChange} />
+                                        </th>
+                                        <th className="px-4 py-3.5 text-center">
+                                            <ColumnFilter column="expectedDate" title="Expected Date" data={rfqs} currentFilters={colFilters.expectedDate || []} onFilterChange={(v) => handleColFilterChange('expectedDate', v)} getValue={(r) => getRfqColValues(r, 'expectedDate')[0]} sortConfig={sortConfig} onSortChange={handleSortChange} />
+                                        </th>
+                                        <th className="px-4 py-3.5">
+                                            <ColumnFilter column="customer" title="Customer" data={rfqs} currentFilters={colFilters.customer || []} onFilterChange={(v) => handleColFilterChange('customer', v)} getValue={(r) => getRfqColValues(r, 'customer')[0]} sortConfig={sortConfig} onSortChange={handleSortChange} />
+                                        </th>
+                                        <th className="px-4 py-3.5 text-center">
+                                            <ColumnFilter column="status" title="Status" data={rfqs} currentFilters={colFilters.status || []} onFilterChange={(v) => handleColFilterChange('status', v)} getValue={(r) => getRfqColValues(r, 'status')[0]} sortConfig={sortConfig} onSortChange={handleSortChange} />
+                                        </th>
+                                        <th className="px-4 py-3.5 text-center">
+                                            <ColumnFilter column="createdBy" title="Received / Logged By" data={rfqs} currentFilters={colFilters.createdBy || []} onFilterChange={(v) => handleColFilterChange('createdBy', v)} getValue={(r) => getRfqColValues(r, 'createdBy')[0]} sortConfig={sortConfig} onSortChange={handleSortChange} />
+                                        </th>
                                         <th className="px-4 py-3.5 text-right">Actions</th>
                                     </tr>
                                 </thead>

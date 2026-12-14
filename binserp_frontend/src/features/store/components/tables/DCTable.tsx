@@ -12,6 +12,7 @@ import { useTimeLockPolicy } from '@/src/hooks/useTimeLockPolicy';
 import { showDestructiveConfirm, showSuccessToast } from '@/src/features/store/utils/storeDialogHelper';
 import { matchesAnyField } from '@/src/utils/spaceFreeSearchHelper';
 import { exportSalesDCsToExcel } from '@/src/utils/salesTabsExcelHelper';
+import ColumnFilter from './ColumnFilter';
 
 interface DCTableProps {
     data: any[];
@@ -87,6 +88,48 @@ export default function DCTable({ data = [], companyInfo, onEdit, onDelete, onCr
     const [page, setPage] = useState(1);
     const [pageSize, setPageSize] = useState<number>(50);
     const [isExportingExcel, setIsExportingExcel] = useState<boolean>(false);
+    const [colFilters, setColFilters] = useState<Record<string, string[]>>({});
+    const [sortConfig, setSortConfig] = useState<{ key: string; direction: 'asc' | 'desc' } | null>(null);
+
+    const handleColFilterChange = (col: string, vals: string[]) => {
+        setColFilters(prev => {
+            const next = { ...prev };
+            if (!vals || vals.length === 0) delete next[col];
+            else next[col] = vals;
+            return next;
+        });
+    };
+
+    const handleSortChange = (key: string, direction: 'asc' | 'desc') => {
+        setSortConfig(prev => (prev?.key === key && prev?.direction === direction ? null : { key, direction }));
+    };
+
+    const getDcColValues = (dc: any, col: string): string[] => {
+        switch (col) {
+            case 'dcNumber': return [dc.dcNumber || '-'];
+            case 'dcType': return [(dc.dcType || 'sales').toUpperCase()];
+            case 'poRef': {
+                const list: string[] = Array.isArray(dc.customerPoReferences) && dc.customerPoReferences.length > 0
+                    ? dc.customerPoReferences
+                    : (dc.customerPoReference ? String(dc.customerPoReference).split(',').map((s: string) => s.trim()).filter(Boolean) : ['-']);
+                return Array.from(new Set(list));
+            }
+            case 'customer': return [dc.customerName || dc.customer?.name || '-'];
+            case 'items': {
+                const list = Array.isArray(dc.items) && dc.items.length > 0
+                    ? dc.items.map((it: any) => it.materialName || it.productName || it.fgItem?.name || it.rawMaterial?.name || it.boughtOut?.name || it.consumableItem?.name || it.name || 'Item')
+                    : ['-'];
+                return Array.from(new Set(list));
+            }
+            case 'createdBy': {
+                const u = dc.createdBy || dc.preparedBy;
+                if (!u) return [dc.createdByName || '-'];
+                return [typeof u === 'string' ? u : (u.name || u.username || u.email || '-')];
+            }
+            case 'date': return [formatDateTime(dc.createdAt || dc.date)];
+            default: return ['-'];
+        }
+    };
     const [selectedDCPreview, setSelectedDCPreview] = useState<any | null>(null);
     const [selectedDCEWay, setSelectedDCEWay] = useState<any | null>(null);
     const [showDashboard, setShowDashboard] = useState<boolean>(false);
@@ -289,24 +332,46 @@ export default function DCTable({ data = [], companyInfo, onEdit, onDelete, onCr
                     return false;
                 }
             }
+            for (const [col, selected] of Object.entries(colFilters)) {
+                if (selected && selected.length > 0) {
+                    const rowVals = getDcColValues(item, col);
+                    if (!rowVals.some(v => selected.includes(v))) return false;
+                }
+            }
             return true;
         });
-    }, [data, selectedDcType, selectedCustomerFilters, dateFilterPreset, selectedMonth, selectedDay, customStartDate, customEndDate, debouncedSearch]);
+    }, [data, selectedDcType, selectedCustomerFilters, dateFilterPreset, selectedMonth, selectedDay, customStartDate, customEndDate, debouncedSearch, colFilters]);
+
+    const sortedFilteredData = useMemo(() => {
+        if (!sortConfig) return filteredData;
+        const { key, direction } = sortConfig;
+        const mult = direction === 'asc' ? 1 : -1;
+        return [...filteredData].sort((a, b) => {
+            if (key === 'date') {
+                const ta = a.createdAt || a.date ? new Date(a.createdAt || a.date).getTime() : 0;
+                const tb = b.createdAt || b.date ? new Date(b.createdAt || b.date).getTime() : 0;
+                return (ta - tb) * mult;
+            }
+            const va = getDcColValues(a, key)[0] || '';
+            const vb = getDcColValues(b, key)[0] || '';
+            return va.localeCompare(vb, undefined, { numeric: true }) * mult;
+        });
+    }, [filteredData, sortConfig]);
 
     useEffect(() => {
         setPage(1);
-    }, [selectedDcType, selectedCustomerFilters, dateFilterPreset, selectedMonth, selectedDay, customStartDate, customEndDate, debouncedSearch, pageSize]);
+    }, [selectedDcType, selectedCustomerFilters, dateFilterPreset, selectedMonth, selectedDay, customStartDate, customEndDate, debouncedSearch, colFilters, sortConfig, pageSize]);
 
     const totalPages = useMemo(() => {
         if (pageSize <= 0) return 1;
-        return Math.max(1, Math.ceil(filteredData.length / pageSize));
-    }, [filteredData.length, pageSize]);
+        return Math.max(1, Math.ceil(sortedFilteredData.length / pageSize));
+    }, [sortedFilteredData.length, pageSize]);
 
     const paginatedData = useMemo(() => {
-        if (pageSize <= 0) return filteredData;
+        if (pageSize <= 0) return sortedFilteredData;
         const startIdx = (page - 1) * pageSize;
-        return filteredData.slice(startIdx, startIdx + pageSize);
-    }, [filteredData, page, pageSize]);
+        return sortedFilteredData.slice(startIdx, startIdx + pageSize);
+    }, [sortedFilteredData, page, pageSize]);
 
     const activeFilterCount = useMemo(() => {
         let count = 0;
@@ -899,13 +964,27 @@ export default function DCTable({ data = [], companyInfo, onEdit, onDelete, onCr
                         <table className="min-w-full divide-y divide-gray-200 dark:divide-slate-800">
                             <thead className="sticky top-0 z-20 bg-blue-50 dark:bg-slate-800 border-b border-blue-100 dark:border-slate-700 shadow-2xs">
                                 <tr>
-                                    <th className="px-6 py-3.5 text-left font-semibold text-blue-900 dark:text-blue-200 text-xs tracking-wider uppercase sticky top-0 left-0 z-30 bg-blue-50 dark:bg-slate-800 border-r border-blue-100 dark:border-slate-700">DC Number</th>
-                                    <th className="px-4 py-3.5 text-center font-semibold text-blue-900 dark:text-blue-200 text-xs tracking-wider uppercase">DC Type</th>
-                                    <th className="px-6 py-3.5 text-left font-semibold text-blue-900 dark:text-blue-200 text-xs tracking-wider uppercase">PO Reference</th>
-                                    <th className="px-6 py-3.5 text-left font-semibold text-blue-900 dark:text-blue-200 text-xs tracking-wider uppercase">Customer Name</th>
-                                    <th className="px-6 py-3.5 text-left font-semibold text-blue-900 dark:text-blue-200 text-xs tracking-wider uppercase">Items</th>
-                                    <th className="px-6 py-3.5 text-left font-semibold text-blue-900 dark:text-blue-200 text-xs tracking-wider uppercase">Created By</th>
-                                    <th className="px-6 py-3.5 text-left font-semibold text-blue-900 dark:text-blue-200 text-xs tracking-wider uppercase">Creation Time</th>
+                                    <th className="px-6 py-3.5 text-left font-semibold text-blue-900 dark:text-blue-200 text-xs tracking-wider uppercase sticky top-0 left-0 z-30 bg-blue-50 dark:bg-slate-800 border-r border-blue-100 dark:border-slate-700">
+                                        <ColumnFilter column="dcNumber" title="DC Number" data={data} currentFilters={colFilters.dcNumber || []} onFilterChange={(v) => handleColFilterChange('dcNumber', v)} getValue={(d) => getDcColValues(d, 'dcNumber')[0]} sortConfig={sortConfig} onSortChange={handleSortChange} />
+                                    </th>
+                                    <th className="px-4 py-3.5 text-center font-semibold text-blue-900 dark:text-blue-200 text-xs tracking-wider uppercase">
+                                        <ColumnFilter column="dcType" title="DC Type" data={data} currentFilters={colFilters.dcType || []} onFilterChange={(v) => handleColFilterChange('dcType', v)} getValue={(d) => getDcColValues(d, 'dcType')[0]} sortConfig={sortConfig} onSortChange={handleSortChange} />
+                                    </th>
+                                    <th className="px-6 py-3.5 text-left font-semibold text-blue-900 dark:text-blue-200 text-xs tracking-wider uppercase">
+                                        <ColumnFilter column="poRef" title="PO Reference" data={data} currentFilters={colFilters.poRef || []} onFilterChange={(v) => handleColFilterChange('poRef', v)} getValues={(d) => getDcColValues(d, 'poRef')} sortConfig={sortConfig} onSortChange={handleSortChange} />
+                                    </th>
+                                    <th className="px-6 py-3.5 text-left font-semibold text-blue-900 dark:text-blue-200 text-xs tracking-wider uppercase">
+                                        <ColumnFilter column="customer" title="Customer Name" data={data} currentFilters={colFilters.customer || []} onFilterChange={(v) => handleColFilterChange('customer', v)} getValue={(d) => getDcColValues(d, 'customer')[0]} sortConfig={sortConfig} onSortChange={handleSortChange} />
+                                    </th>
+                                    <th className="px-6 py-3.5 text-left font-semibold text-blue-900 dark:text-blue-200 text-xs tracking-wider uppercase">
+                                        <ColumnFilter column="items" title="Items" data={data} currentFilters={colFilters.items || []} onFilterChange={(v) => handleColFilterChange('items', v)} getValues={(d) => getDcColValues(d, 'items')} sortConfig={sortConfig} onSortChange={handleSortChange} />
+                                    </th>
+                                    <th className="px-6 py-3.5 text-left font-semibold text-blue-900 dark:text-blue-200 text-xs tracking-wider uppercase">
+                                        <ColumnFilter column="createdBy" title="Created By" data={data} currentFilters={colFilters.createdBy || []} onFilterChange={(v) => handleColFilterChange('createdBy', v)} getValue={(d) => getDcColValues(d, 'createdBy')[0]} sortConfig={sortConfig} onSortChange={handleSortChange} />
+                                    </th>
+                                    <th className="px-6 py-3.5 text-left font-semibold text-blue-900 dark:text-blue-200 text-xs tracking-wider uppercase">
+                                        <ColumnFilter column="date" title="Creation Time" data={data} currentFilters={colFilters.date || []} onFilterChange={(v) => handleColFilterChange('date', v)} getValue={(d) => getDcColValues(d, 'date')[0]} sortConfig={sortConfig} onSortChange={handleSortChange} />
+                                    </th>
                                     <th className="px-6 py-3.5 text-right font-semibold text-blue-900 dark:text-blue-200 text-xs tracking-wider uppercase">Actions</th>
                                 </tr>
                             </thead>
