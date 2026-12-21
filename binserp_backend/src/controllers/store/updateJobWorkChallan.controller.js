@@ -6,6 +6,7 @@ import {
 } from "../../models/store/index.js";
 import { updateInventoryStock } from './updateInventoryStock.controller.js';
 import { recordStockTransaction } from "../../services/stockTransaction.service.js";
+import { validateJobWorkDispatchStock } from "../../utils/jobWorkStockHelper.js";
 import { componentSchema, jobSchema } from "../../models/ppc/index.js";
 import { userSchema } from "../../models/user/index.js";
 import { checkTimeLockGovernance } from "../../utils/timeLockGovernance.js";
@@ -164,65 +165,11 @@ export const updateJobWorkChallan = async (req, res) => {
         if ((item.itemType === "bo" || item.itemType === "rm") && validItemId) {
           const materialDoc = await Material.findById(validItemId);
           if (materialDoc) itemName = materialDoc.name;
-
-          if (jobWorkType !== "wip-to-wip" && jobWorkType !== "route-card") {
-            const invDoc = await Inventory.findOne({
-              company: companyId,
-              $or: [{ materialId: validItemId }, { _id: validItemId }]
-            });
-
-            let availStock = 0;
-            if (invDoc) {
-              availStock = Number(invDoc.currentStock !== undefined ? invDoc.currentStock : invDoc.quantity) || 0;
-            } else if (materialDoc) {
-              availStock = Number(materialDoc.quantity !== undefined ? materialDoc.quantity : materialDoc.currentStock) || 0;
-            }
-
-            const reqQty = Number(item.quantitySent) || 0;
-            if (reqQty > availStock) {
-              // Rollback: Re-apply old items stock deduction
-              for (const oldItem of (existingChallan.items || [])) {
-                if (oldItem.item) {
-                  await updateInventoryStock(req, oldItem.item, -Number(oldItem.quantitySent), oldItem.unit || "PCS");
-                }
-              }
-              return res.status(400).json({
-                message: `Cannot dispatch "${itemName}": Requested quantity (${reqQty}) exceeds available stock (${availStock} ${item.unit || 'PCS'}).`
-              });
-            }
-          }
         } else if ((item.itemType === "consumable" || item.itemType === "Consumable") && validItemId) {
           const ConsumableItem = req.getModel('ConsumableItem', consumableItemSchema);
           let consDoc = await ConsumableItem.findById(validItemId);
           if (!consDoc) consDoc = await Material.findById(validItemId);
           if (consDoc) itemName = consDoc.name;
-
-          if (jobWorkType !== "wip-to-wip" && jobWorkType !== "route-card") {
-            const invDoc = await Inventory.findOne({
-              company: companyId,
-              $or: [{ materialId: validItemId }, { _id: validItemId }]
-            });
-
-            let availStock = 0;
-            if (invDoc) {
-              availStock = Number(invDoc.currentStock !== undefined ? invDoc.currentStock : invDoc.quantity) || 0;
-            } else if (consDoc) {
-              availStock = Number(consDoc.quantity !== undefined ? consDoc.quantity : consDoc.currentStock) || 0;
-            }
-
-            const reqQty = Number(item.quantitySent) || 0;
-            if (reqQty > availStock) {
-              // Rollback: Re-apply old items stock deduction
-              for (const oldItem of (existingChallan.items || [])) {
-                if (oldItem.item) {
-                  await updateInventoryStock(req, oldItem.item, -Number(oldItem.quantitySent), oldItem.unit || "PCS");
-                }
-              }
-              return res.status(400).json({
-                message: `Cannot dispatch "${itemName}": Requested quantity (${reqQty}) exceeds available stock (${availStock} ${item.unit || 'PCS'}).`
-              });
-            }
-          }
         } else if ((item.itemType === "inhouse" || item.itemType === "fg" || item.itemType === "component" || item.itemType === "subassembly" || item.itemType === "assembly") && validItemId) {
           const Component = req.getModel("Component", componentSchema);
           let fgDoc = await FGItem.findById(validItemId);
@@ -230,20 +177,29 @@ export const updateJobWorkChallan = async (req, res) => {
             fgDoc = await Component.findById(validItemId);
           }
           if (fgDoc) itemName = fgDoc.name || fgDoc.componentName;
+        }
 
-          if (jobWorkType !== "wip-to-wip" && jobWorkType !== "route-card") {
-            let availStock = Number(fgDoc?.quantity !== undefined ? fgDoc.quantity : fgDoc?.currentStock) || 0;
-            const reqQty = Number(item.quantitySent) || 0;
-            if (reqQty > availStock) {
+        if (jobWorkType !== "route-card" && item.itemType !== "custom") {
+          const stockCheck = await validateJobWorkDispatchStock(req, companyId, {
+            jobWorkType,
+            itemId: validItemId,
+            itemName,
+            itemType: item.itemType,
+            quantitySent: item.quantitySent,
+            unit: item.unit,
+            excludeChallanId: existingChallan._id
+          });
+          if (!stockCheck.allowed) {
+            // Rollback: Re-apply old items stock deduction for Main Store workflows
+            if (jobWorkType !== "wip-to-wip") {
               for (const oldItem of (existingChallan.items || [])) {
-                if (oldItem.item) {
+                const isOldStoreMaterial = oldItem.itemType === "bo" || oldItem.itemType === "rm" || oldItem.itemType === "consumable" || oldItem.itemType === "Consumable" || oldItem.itemType === "fg" || oldItem.itemType === "inhouse" || oldItem.itemType === "Component" || oldItem.itemType === "component";
+                if (isOldStoreMaterial && oldItem.item) {
                   await updateInventoryStock(req, oldItem.item, -Number(oldItem.quantitySent), oldItem.unit || "PCS");
                 }
               }
-              return res.status(400).json({
-                message: `Cannot dispatch "${itemName}": Requested quantity (${reqQty}) exceeds available stock (${availStock} ${item.unit || 'PCS'}).`
-              });
             }
+            return res.status(400).json({ message: stockCheck.message });
           }
         }
 

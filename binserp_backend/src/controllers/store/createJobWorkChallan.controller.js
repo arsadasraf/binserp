@@ -3,6 +3,7 @@ import { grnSchema, materialIssueSchema, bomSchema, inventorySchema, materialReq
 import { deliveryChallanSchema, invoiceSchema, quotationSchema } from "../../models/sales/index.js";
 import { updateInventoryStock } from './updateInventoryStock.controller.js';
 import { recordStockTransaction } from "../../services/stockTransaction.service.js";
+import { validateJobWorkDispatchStock } from "../../utils/jobWorkStockHelper.js";
 import { storePrefixSchema } from "../../models/store/index.js";
 import { componentSchema, jobSchema, processSchema } from "../../models/ppc/index.js";
 import { uploadOnS3, deleteFromS3, signPhotos } from "../../utils/s3.js";
@@ -156,219 +157,19 @@ export const createJobWorkChallan = async (req, res) => {
         itemName = item.itemName || "Sent Item";
       }
 
-      // Stock Check for Store Conversion & Store-to-WIP (Main Store RM/BO/Consumable/FG)
-      if (jobWorkType !== "wip-to-wip" && jobWorkType !== "route-card") {
-        if ((itemType === "rm" || itemType === "bo" || itemType === "consumable" || itemType === "Consumable") && validItemId) {
-          const invDoc = await Inventory.findOne({
-            company: companyId,
-            $or: [
-              { materialId: validItemId },
-              { _id: validItemId }
-            ]
-          });
-
-          let availStock = 0;
-          if (invDoc) {
-            availStock = Number(invDoc.currentStock !== undefined ? invDoc.currentStock : invDoc.quantity) || 0;
-          } else {
-            const ConsumableItem = req.getModel('ConsumableItem', consumableItemSchema);
-            let itemDoc = await Material.findById(validItemId);
-            if (!itemDoc) itemDoc = await ConsumableItem.findById(validItemId);
-            if (itemDoc) {
-              availStock = Number(itemDoc.quantity !== undefined ? itemDoc.quantity : itemDoc.currentStock) || 0;
-            }
-          }
-
-          const reqQty = Number(quantitySent) || 0;
-          if (availStock <= 0) {
-            return res.status(400).json({
-              message: `Cannot dispatch "${itemName}": Item is OUT OF STOCK in Main Store (Available: 0 ${unit || 'PCS'}). Returnable DC cannot be created.`
-            });
-          }
-
-          if (reqQty > availStock) {
-            return res.status(400).json({
-              message: `Cannot dispatch "${itemName}": Requested quantity (${reqQty}) exceeds available Main Store stock (${availStock} ${unit || 'PCS'}). Returnable DC cannot be created.`
-            });
-          }
-        } else if ((itemType === "inhouse" || itemType === "fg" || itemType === "component" || itemType === "subassembly" || itemType === "assembly") && validItemId) {
-          let availStock = 0;
-          const Component = req.getModel("Component", componentSchema);
-          let fgDoc = await FGItem.findById(validItemId);
-          if (!fgDoc) fgDoc = await Component.findById(validItemId);
-          if (fgDoc) {
-            availStock = Number(fgDoc.quantity !== undefined ? fgDoc.quantity : fgDoc.currentStock) || 0;
-          }
-          const reqQty = Number(quantitySent) || 0;
-          if (availStock <= 0) {
-            return res.status(400).json({
-              message: `Cannot dispatch "${itemName}": Item is OUT OF STOCK in Store (Available: 0 ${unit || 'PCS'}). Returnable DC cannot be created.`
-            });
-          }
-          if (reqQty > availStock) {
-            return res.status(400).json({
-              message: `Cannot dispatch "${itemName}": Requested quantity (${reqQty}) exceeds available stock (${availStock} ${unit || 'PCS'}). Returnable DC cannot be created.`
-            });
-          }
-        }
-      } else if (jobWorkType === "wip-to-wip") {
-        // Stock Check for WIP-to-WIP (Shopfloor Component Stock strictly, never Main FG Store)
-        const Component = req.getModel("Component", componentSchema);
-        const MaterialIssue = req.getModel("MaterialIssue", materialIssueSchema);
-        const JobWork = req.getModel("JobWorkChallan", jobWorkSchema);
-        let availWipStock = 0;
-
-        // 1. Check Component & FGItem collection
-        if (validItemId || itemName) {
-          const searchConditions = [];
-          if (validItemId) {
-            searchConditions.push({ _id: validItemId });
-          }
-          if (itemName && itemName.trim()) {
-            searchConditions.push({ componentName: new RegExp(`^${itemName.trim()}$`, "i") });
-            searchConditions.push({ name: new RegExp(`^${itemName.trim()}$`, "i") });
-          }
-
-          if (searchConditions.length > 0) {
-            const compDoc = await Component.findOne({
-              company: companyId,
-              $or: searchConditions
-            });
-            if (compDoc) {
-              availWipStock = Math.max(availWipStock, Number(compDoc.quantity || 0));
-            }
-
-            const fgDoc = await FGItem.findOne({
-              company: companyId,
-              $or: searchConditions
-            });
-            if (fgDoc) {
-              availWipStock = Math.max(availWipStock, Number(fgDoc.quantity || 0));
-            }
-          }
-        }
-
-        // 1b. Check In-house WIP Conversions from StockTransaction
-        try {
-          const StockTransaction = req.getModel("StockTransaction", stockTransactionSchema);
-          const convTxList = await StockTransaction.find({
-            company: companyId,
-            transactionCategory: "WIP_COMPONENT_CONVERT_INWARD",
-            $or: [
-              ...(validItemId ? [{ item: validItemId }] : []),
-              ...(itemName && itemName.trim() ? [{ itemName: new RegExp(`^${itemName.trim()}$`, "i") }] : [])
-            ]
-          }).lean();
-
-          if (convTxList && convTxList.length > 0) {
-            const totalConvertedInward = convTxList.reduce((acc, tx) => acc + (Number(tx.quantity) || 0), 0);
-            
-            const existingJobWorks = await JobWork.find({
-              company: companyId,
-              jobWorkType: "wip-to-wip",
-              status: { $ne: "Cancelled" }
-            }).lean();
-
-            let totalDispatched = 0;
-            let totalReturned = 0;
-            const nameRegex = itemName && itemName.trim() ? new RegExp(`^${itemName.trim()}$`, "i") : null;
-            existingJobWorks.forEach(jw => {
-              let jwDispatched = 0;
-              let jwReturned = 0;
-              (jw.items || []).forEach(it => {
-                const itMatchesId = validItemId && String(it.item) === String(validItemId);
-                const itMatchesName = nameRegex && it.itemName && nameRegex.test(it.itemName);
-                if (itMatchesId || itMatchesName) {
-                  jwDispatched += Number(it.quantitySent || 0);
-                  jwReturned += Number(it.quantityReceived || 0);
-                }
-              });
-              if (Array.isArray(jw.receiveHistory) && jw.receiveHistory.length > 0) {
-                let histSum = 0;
-                jw.receiveHistory.forEach(rh => {
-                  const rhMatches = (validItemId && (String(rh.masterItemId) === String(validItemId) || String(rh.itemId) === String(validItemId))) ||
-                    (nameRegex && rh.itemName && nameRegex.test(rh.itemName));
-                  if (rhMatches && (rh.qcStatus === "Passed" || rh.qcStatus === "Accepted" || rh.qcStatus === "Skipped" || !rh.qcRequired)) {
-                    histSum += Number(rh.acceptedQuantity !== undefined ? rh.acceptedQuantity : rh.quantity) || 0;
-                  }
-                });
-                jwReturned = Math.max(jwReturned, histSum);
-              }
-              totalDispatched += jwDispatched;
-              totalReturned += jwReturned;
-            });
-
-            const netConvAvail = Math.max(0, totalConvertedInward - totalDispatched + totalReturned);
-            availWipStock = Math.max(availWipStock, netConvAvail);
-          }
-        } catch (stErr) {
-          console.warn("WIP conversion stock check error in createJobWorkChallan:", stErr);
-        }
-
-        // 2. Also check Store Material Issues issued to shopfloor
-        try {
-          const nameRegex = itemName && itemName.trim() ? new RegExp(`^${itemName.trim()}$`, "i") : null;
-          const issues = await MaterialIssue.find({
-            company: companyId,
-            items: {
-              $elemMatch: {
-                $or: [
-                  ...(validItemId ? [{ material: validItemId }, { fgItem: validItemId }, { component: validItemId }] : []),
-                  ...(nameRegex ? [{ materialName: nameRegex }] : [])
-                ]
-              }
-            }
-          });
-
-          let totalIssuedToShopfloor = 0;
-          issues.forEach(iss => {
-            (iss.items || []).forEach(it => {
-              const matchesId = validItemId && (String(it.material) === String(validItemId) || String(it.fgItem) === String(validItemId) || String(it.component) === String(validItemId));
-              const matchesName = nameRegex && it.materialName && nameRegex.test(it.materialName);
-              if (matchesId || matchesName) {
-                totalIssuedToShopfloor += Number(it.quantity || 0);
-              }
-            });
-          });
-
-          if (totalIssuedToShopfloor > 0) {
-            const existingJobWorks = await JobWork.find({
-              company: companyId,
-              jobWorkType: "wip-to-wip",
-              status: { $ne: "Cancelled" }
-            });
-
-            let totalDispatched = 0;
-            let totalReturned = 0;
-            existingJobWorks.forEach(jw => {
-              (jw.items || []).forEach(it => {
-                const itMatchesId = validItemId && String(it.item) === String(validItemId);
-                const itMatchesName = nameRegex && it.itemName && nameRegex.test(it.itemName);
-                if (itMatchesId || itMatchesName) {
-                  totalDispatched += Number(it.quantitySent || 0);
-                  totalReturned += Number(it.quantityReceived || 0);
-                }
-              });
-            });
-
-            const perpetualShopfloorStock = Math.max(0, totalIssuedToShopfloor - totalDispatched + totalReturned);
-            availWipStock = Math.max(availWipStock, perpetualShopfloorStock);
-          }
-        } catch (calcErr) {
-          console.warn("WIP stock calculation error in createJobWorkChallan:", calcErr);
-        }
-
-        const reqQty = Number(quantitySent) || 0;
-        if (availWipStock <= 0) {
-          return res.status(400).json({
-            message: `Cannot dispatch "${itemName}": Item is OUT OF STOCK in Shopfloor WIP (Available: 0 ${unit || 'PCS'}). Returnable DC cannot be created.`
-          });
-        }
-
-        if (reqQty > availWipStock) {
-          return res.status(400).json({
-            message: `Cannot dispatch "${itemName}": Requested quantity (${reqQty}) exceeds available Shopfloor WIP stock (${availWipStock} ${unit || 'PCS'}). Returnable DC cannot be created.`
-          });
+      // Unified Strict Per-DC-Type Stock Check (Main Store for store-conversion / store-to-wip, Shopfloor WIP for wip-to-wip)
+      // Uses escaped regex + full Inventory/Master/WIP ledger resolution + cross-store guidance
+      if (jobWorkType !== "route-card" && itemType !== "custom") {
+        const stockCheck = await validateJobWorkDispatchStock(req, companyId, {
+          jobWorkType,
+          itemId: validItemId,
+          itemName,
+          itemType,
+          quantitySent,
+          unit
+        });
+        if (!stockCheck.allowed) {
+          return res.status(400).json({ message: stockCheck.message });
         }
       }
 

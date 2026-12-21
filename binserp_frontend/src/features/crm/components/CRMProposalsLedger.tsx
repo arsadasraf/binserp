@@ -5,7 +5,7 @@ import React, { useState, useEffect, useMemo } from "react";
 import { 
     Plus, Search, Filter, RefreshCw, FileText, CheckCircle2, Clock, 
     XCircle, Send, Edit2, Trash2, X, Check, IndianRupee, ExternalLink, Calendar,
-    History, ArrowRight, AlertTriangle, ShieldAlert, Receipt, MessageCircle, Copy,
+    History, ArrowRight, AlertTriangle, ShieldAlert, ReceiptIndianRupee, MessageCircle, Copy,
     ChevronDown, ChevronUp, Layers, CheckSquare
 } from "lucide-react";
 import { apiGet, apiPost, apiPut, apiDelete } from "@/src/lib/api";
@@ -710,7 +710,7 @@ export default function CRMProposalsLedger() {
                                                         className="px-2.5 py-1.5 bg-purple-50 hover:bg-purple-100 text-purple-700 dark:bg-purple-950/40 dark:text-purple-300 dark:hover:bg-purple-900/50 rounded-xl text-[11px] font-bold border border-purple-200 dark:border-purple-800 flex items-center gap-1 cursor-pointer transition-colors"
                                                         title="Convert to Proforma Invoice"
                                                     >
-                                                        <Receipt size={12} />
+                                                        <ReceiptIndianRupee size={12} />
                                                         <span>Convert to PI</span>
                                                     </button>
                                                 ) : (
@@ -1248,7 +1248,7 @@ export default function CRMProposalsLedger() {
                         <div className="p-5 bg-gradient-to-r from-purple-800 to-indigo-900 text-white flex justify-between items-center">
                             <div>
                                 <h3 className="font-extrabold text-base flex items-center gap-2">
-                                    <Receipt size={18} className="text-purple-300" />
+                                    <ReceiptIndianRupee size={18} className="text-purple-300" />
                                     Convert Quote to Proforma Invoice
                                 </h3>
                                 <p className="text-xs text-purple-200">Automatically creates formal PI from {piTargetProposal.proposalNo}</p>

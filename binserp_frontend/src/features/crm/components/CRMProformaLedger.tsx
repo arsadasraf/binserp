@@ -3,7 +3,7 @@
 import { getSessionAuthFlag } from "@/src/lib/session";
 import React, { useState, useEffect, useMemo } from "react";
 import { 
-    Plus, Search, Filter, RefreshCw, Receipt, CheckCircle2, Clock, 
+    Plus, Search, Filter, RefreshCw, ReceiptIndianRupee, CheckCircle2, Clock, 
     XCircle, Send, Edit2, Trash2, X, Check, IndianRupee, ExternalLink, Calendar,
     History, ArrowRight, AlertTriangle, MessageCircle, FileText, CheckSquare, Layers
 } from "lucide-react";
@@ -694,7 +694,7 @@ export default function CRMProformaLedger() {
                         <div className="p-5 bg-gradient-to-r from-purple-900 to-indigo-950 text-white flex justify-between items-center border-b border-purple-800 shrink-0">
                             <div>
                                 <h3 className="font-extrabold text-base flex items-center gap-2">
-                                    <Receipt size={18} className="text-purple-300" />
+                                    <ReceiptIndianRupee size={18} className="text-purple-300" />
                                     {editingPI ? `Edit Proforma Invoice: ${editingPI.piNumber}` : "Create Proforma Invoice (PI)"}
                                 </h3>
                                 <p className="text-xs text-purple-200 mt-0.5">Formal commercial pre-billing document with advance payment terms</p>

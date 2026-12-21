@@ -5,7 +5,7 @@ import React, { useState, useEffect } from 'react';
 import { 
   Building2, Search, Filter, ShoppingCart, CheckCircle2, 
   Clock, AlertCircle, ArrowUpRight, ChevronDown, ChevronUp, 
-  Package, FileText, Download, Calendar, DollarSign, Layers
+  Package, FileText, Download, Calendar, IndianRupee, Layers
 } from 'lucide-react';
 import { API_BASE_URL } from '@/src/utils/config';
 import LoadingSpinner from '@/src/components/LoadingSpinner';
@@ -93,7 +93,7 @@ export default function VendorPOBucketView() {
           <div className="flex justify-between items-start text-slate-500 text-xs font-semibold">
             <span>Total Ordered Value</span>
             <div className="p-2 bg-blue-50 dark:bg-blue-950/50 text-blue-600 rounded-xl">
-              <DollarSign size={16} />
+              <IndianRupee size={16} />
             </div>
           </div>
           <div className="text-2xl font-black text-slate-900 dark:text-white mt-2 font-mono">

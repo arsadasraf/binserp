@@ -6,7 +6,7 @@ import {
   AlertTriangle, RotateCcw, Truck, Trash2, CheckCircle2, 
   Search, Filter, Clock, ArrowRight, ShieldAlert, 
   FileText, User, Calendar, Plus, RefreshCw, ChevronRight,
-  TrendingDown, DollarSign, Wrench, CheckCheck, XCircle, AlertCircle,
+  TrendingDown, Wrench, CheckCheck, XCircle, AlertCircle,
   ClipboardCheck, Activity, Settings, CheckSquare, Layers, Lock, Edit3, Download, Printer,
   Package, Boxes, Wrench as ToolIcon, Eye, X, SlidersHorizontal, ChevronDown, ChevronUp,
   LayoutGrid

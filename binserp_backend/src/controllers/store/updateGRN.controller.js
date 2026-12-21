@@ -422,9 +422,9 @@ export const updateGRN = async (req, res) => {
     if (grnObj.photos && grnObj.photos.length > 0) grnObj.photos = await signPhotos(grnObj.photos);
     if (grnObj.pdf) grnObj.pdf = (await signPhotos([grnObj.pdf]))[0];
 
-    // Dynamically sync to Purchase Bill if RM, BO, or Consumables GRN
+    // Sync to Purchase Bill ONLY if this GRN was already moved to Purchase Bills
     try {
-      await syncGRNToPurchaseBill(req, updatedGRN, 'update');
+      await syncGRNToPurchaseBill(req, updatedGRN, 'update', { updateOnlyIfExists: true });
     } catch (syncErr) {
       console.error("[updateGRN] Failed to sync to Purchase Bill:", syncErr);
     }

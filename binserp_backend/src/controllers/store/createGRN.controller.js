@@ -499,18 +499,17 @@ export const createGRN = async (req, res) => {
       status: status || "Received",
       qcRequired: qcRequired || false,
       qcStatus: qcRequired ? "Pending" : "Skipped",
+      movedToBill: false,
+      isBilled: false,
+      billingStatus: "Unbilled",
       createdBy: userId,
       createdByName: userName,
       updatedBy: userId,
       updatedByName: userName
     });
 
-    // Auto-create / sync Purchase Bill for RM, BO, Consumable GRNs
-    try {
-      await syncGRNToPurchaseBill(req, grn, 'create');
-    } catch (syncErr) {
-      console.error("[createGRN] Failed to sync to Purchase Bill:", syncErr);
-    }
+    // Note: New GRNs are NOT auto-pushed to Purchase Bills by default.
+    // Users explicitly move a GRN to Purchase Bills via GRN History -> "Move to Bill".
 
     // Deterministically reconcile linked Outward Purchase Order from all active GRNs
     const poTokensToReconcile = collectOutwardPoTokensFromGrn(grn);

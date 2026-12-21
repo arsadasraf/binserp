@@ -5,6 +5,8 @@ import {
   updateGRN,
   getItemGRNHistory,
   deleteGRN,
+  moveGRNToPurchaseBill,
+  undoMoveGRNToPurchaseBill,
   createMaterialIssue,
   getAllMaterialIssues,
   updateMaterialIssue,
@@ -129,6 +131,8 @@ router.post("/grn", upload.fields([{ name: 'pdf', maxCount: 1 }, { name: 'photos
 router.get("/grn", getAllGRNs);
 router.put("/grn/:id", upload.fields([{ name: 'pdf', maxCount: 1 }, { name: 'photos', maxCount: 10 }]), updateGRN);
 router.get("/grn/history/:type/:id", getItemGRNHistory); // New Route
+router.post("/grn/:id/move-to-bill", moveGRNToPurchaseBill);
+router.post("/grn/:id/undo-move-to-bill", undoMoveGRNToPurchaseBill);
 router.delete("/grn/:id", deleteGRN);
 
 // Material Issue routes
@@ -261,8 +265,9 @@ router.get("/rm-plan", getRMPlans);
 router.put("/rm-plan/:id/po", updateRMPlanPO);
 
 // FG Item routes
-import { createFGItem, getAllFGItems, updateFGItem, deleteFGItem, createFGGRN, getAllFGGRNs, updateFGGRN, deleteFGGRN } from "../controllers/store/index.js";
+import { createFGItem, getAllFGItems, updateFGItem, deleteFGItem, resolveBomExcelItems, createFGGRN, getAllFGGRNs, updateFGGRN, deleteFGGRN } from "../controllers/store/index.js";
 router.post("/fg-item", upload.array('photos', 5), createFGItem);
+router.post("/fg-item/bom-excel-resolve", resolveBomExcelItems);
 router.get("/fg-item", getAllFGItems);
 router.put("/fg-item/:id", upload.array('photos', 5), updateFGItem);
 router.delete("/fg-item/:id", deleteFGItem);

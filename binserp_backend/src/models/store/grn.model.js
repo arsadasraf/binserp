@@ -109,6 +109,13 @@ export const grnSchema = new mongoose.Schema(
       type: Boolean,
       default: false,
     },
+    movedToBill: {
+      type: Boolean,
+      default: false,
+    },
+    movedToBillAt: {
+      type: Date,
+    },
     billingStatus: {
       type: String,
       enum: ["Unbilled", "Partially Billed", "Fully Billed"],

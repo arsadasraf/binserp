@@ -743,3 +743,419 @@ export const deleteFGItem = async (req, res) => {
     res.status(500).json({ message: error.message });
   }
 };
+
+const escapeRegexChars = (str = "") =>
+  String(str).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+const normalizeBomItemType = (rawType = "") => {
+  const t = String(rawType || "").trim().toLowerCase();
+  if (t === "bo" || t === "boughtout" || t === "bought out" || t === "bought-out") {
+    return "BoughtOut";
+  }
+  if (
+    t === "fg" ||
+    t === "fgitem" ||
+    t === "fg item" ||
+    t === "finished good" ||
+    t === "finished goods" ||
+    t === "component" ||
+    t === "sub assembly" ||
+    t === "sub-assembly" ||
+    t === "subassembly" ||
+    t === "assembly"
+  ) {
+    return "FGItem";
+  }
+  return "RawMaterial";
+};
+
+const normalizeFgSubType = (rawType = "", rawFgType = "") => {
+  const combined = String(rawFgType || rawType || "").trim().toLowerCase();
+  if (combined.includes("sub")) return "Sub Assembly";
+  if (combined === "assembly") return "Assembly";
+  return "Component";
+};
+
+/**
+ * POST /api/store/fg-item/bom-excel-resolve
+ * Resolves Excel BOM rows against existing RawMaterial / BoughtOut / FGItem masters.
+ * If a material exists in master, links its existing record & Dual-UOM.
+ * If not found, automatically creates the corresponding master (with synced RmBoItem & Inventory for RM/BO).
+ */
+export const resolveBomExcelItems = async (req, res) => {
+  try {
+    const companyId = getCompanyId(req);
+    const { userId, userName } = getUserAudit(req);
+    const { rows = [], parentFgId = "", parentFgName = "" } = req.body || {};
+
+    if (!companyId) {
+      return res.status(400).json({ message: "Company ID could not be determined." });
+    }
+    if (!Array.isArray(rows) || rows.length === 0) {
+      return res.status(400).json({ message: "No valid Excel BOM rows provided." });
+    }
+
+    const RawMaterial = req.getModel("RawMaterial", rawMaterialSchema);
+    const BoughtOut = req.getModel("BoughtOut", boughtOutSchema);
+    const RmBoItem = req.getModel("RmBoItem", rmBoItemSchema);
+    const FGItem = req.getModel("FGItem", fgItemSchema);
+    const Category = req.getModel("Category", categorySchema);
+    const Inventory = req.getModel("Inventory", inventorySchema);
+
+    const parentNameLower = String(parentFgName || "").trim().toLowerCase();
+    const parentIdStr = String(parentFgId || "").trim();
+
+    // Per-request caches so duplicate rows in the same Excel upload never create duplicate masters
+    const categoryCache = new Map();
+    const masterCache = new Map(); // key: `${itemType}:${nameLower}` -> doc
+
+    const resolveOrCreateCategory = async (catNameRaw, itemType) => {
+      const catName = String(catNameRaw || "").trim();
+      if (!catName) return null;
+      const cacheKey = catName.toLowerCase();
+      if (categoryCache.has(cacheKey)) return categoryCache.get(cacheKey);
+
+      let catDoc = await Category.findOne({
+        company: companyId,
+        name: { $regex: new RegExp(`^${escapeRegexChars(catName)}$`, "i") },
+      }).lean();
+
+      if (!catDoc) {
+        const catType =
+          itemType === "BoughtOut"
+            ? "Bought Out"
+            : itemType === "FGItem"
+              ? "Finished Goods"
+              : "Raw Material";
+        const created = await Category.create({
+          company: companyId,
+          name: catName,
+          type: catType,
+          createdBy: userId,
+          createdByName: userName,
+          updatedBy: userId,
+          updatedByName: userName,
+        });
+        catDoc = created.toObject ? created.toObject() : created;
+      }
+
+      categoryCache.set(cacheKey, catDoc);
+      return catDoc;
+    };
+
+    const generateUniqueCode = async (Model, prefix) => {
+      let count = (await Model.countDocuments({ company: companyId })) + 1;
+      for (let attempt = 0; attempt < 25; attempt++) {
+        const candidate = `${prefix}-${String(count + attempt).padStart(4, "0")}`;
+        const exists = await Model.exists({ company: companyId, code: candidate });
+        if (!exists) return candidate;
+      }
+      return `${prefix}-${Date.now().toString().slice(-6)}`;
+    };
+
+    const resolvedBomItems = [];
+    const createdMasters = [];
+    let matchedCount = 0;
+    let createdCount = 0;
+
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i] || {};
+      const itemType = normalizeBomItemType(r.itemType);
+      const itemName = String(r.itemName || "").trim();
+      const qtyNum = Number(r.quantity);
+      const rowUnit = String(r.unit || (itemType === "RawMaterial" ? "KG" : "NOS")).trim();
+      const description = String(r.description || "").trim();
+      const categoryName = String(r.category || "").trim();
+      const hsnCode = String(r.hsnCode || "").trim();
+      const secUnitRaw = String(r.secondaryUnit || "").trim();
+      const convFactorRaw = Number(r.conversionFactor);
+      const fgSubType = normalizeFgSubType(r.itemType, r.fgType);
+
+      if (!itemName || !Number.isFinite(qtyNum) || qtyNum <= 0) {
+        continue;
+      }
+
+      // Guard against circular self-reference
+      if (itemType === "FGItem" && parentNameLower && itemName.toLowerCase() === parentNameLower) {
+        return res.status(400).json({
+          message: `Circular BOM reference detected on row ${r.rowNumber || i + 2}: "${itemName}" cannot be added as a BOM item of itself.`,
+        });
+      }
+
+      const cacheKey = `${itemType}:${itemName.toLowerCase()}`;
+      let masterDoc = masterCache.get(cacheKey) || null;
+      let wasCreatedNow = false;
+
+      if (!masterDoc) {
+        const exactNameRegex = new RegExp(`^${escapeRegexChars(itemName)}$`, "i");
+
+        if (itemType === "RawMaterial") {
+          masterDoc = await RawMaterial.findOne({ company: companyId, name: exactNameRegex }).lean();
+          if (!masterDoc) {
+            masterDoc = await RmBoItem.findOne({
+              company: companyId,
+              name: exactNameRegex,
+              itemType: { $in: ["Raw Material", "RawMaterial", "rm", "RM"] },
+            }).lean();
+          }
+        } else if (itemType === "BoughtOut") {
+          masterDoc = await BoughtOut.findOne({ company: companyId, name: exactNameRegex }).lean();
+          if (!masterDoc) {
+            masterDoc = await RmBoItem.findOne({
+              company: companyId,
+              name: exactNameRegex,
+              itemType: { $in: ["Bought Out", "BoughtOut", "bo", "BO"] },
+            }).lean();
+          }
+        } else {
+          masterDoc = await FGItem.findOne({ company: companyId, name: exactNameRegex }).lean();
+        }
+
+        // Auto-create master if it does not exist yet
+        if (!masterDoc) {
+          const catDoc = await resolveOrCreateCategory(categoryName, itemType);
+          const hasSec = Boolean(secUnitRaw && secUnitRaw.toUpperCase() !== rowUnit.toUpperCase() && convFactorRaw > 0);
+          const uomRatios = resolveBackendUomRatios({
+            hasSecondaryUnit: hasSec,
+            secondaryUnit: hasSec ? secUnitRaw : "",
+            conversionFactor: hasSec ? convFactorRaw : 1,
+            primaryRatio: 1,
+            secondaryRatio: hasSec ? convFactorRaw : 1,
+          });
+
+          if (itemType === "RawMaterial") {
+            const code = await generateUniqueCode(RawMaterial, "RM");
+            const createdRm = await RawMaterial.create({
+              company: companyId,
+              name: itemName,
+              code,
+              unit: rowUnit || "KG",
+              descriptions: description,
+              hsnCode,
+              category: catDoc?._id || undefined,
+              categoryId: catDoc?._id || undefined,
+              hasSecondaryUnit: uomRatios.hasSecondaryUnit,
+              secondaryUnit: uomRatios.secondaryUnit,
+              conversionFactor: uomRatios.conversionFactor,
+              primaryRatio: uomRatios.primaryRatio,
+              secondaryRatio: uomRatios.secondaryRatio,
+              currentStock: 0,
+              quantity: 0,
+              status: "Active",
+              isActive: true,
+              createdBy: userId,
+              createdByName: userName,
+              updatedBy: userId,
+              updatedByName: userName,
+            });
+            masterDoc = createdRm.toObject ? createdRm.toObject() : createdRm;
+
+            // Keep RmBoItem & Inventory in sync
+            try {
+              await RmBoItem.create({
+                _id: createdRm._id,
+                company: companyId,
+                name: itemName,
+                code,
+                itemType: "Raw Material",
+                unit: rowUnit || "KG",
+                descriptions: description,
+                hsnCode,
+                categoryId: catDoc?._id || undefined,
+                hasSecondaryUnit: uomRatios.hasSecondaryUnit,
+                secondaryUnit: uomRatios.secondaryUnit,
+                conversionFactor: uomRatios.conversionFactor,
+                primaryRatio: uomRatios.primaryRatio,
+                secondaryRatio: uomRatios.secondaryRatio,
+                currentStock: 0,
+                quantity: 0,
+              }).catch(() => {});
+
+              await Inventory.create({
+                company: companyId,
+                materialId: createdRm._id,
+                materialName: itemName,
+                materialCode: code,
+                itemType: "RawMaterial",
+                categoryId: catDoc?._id || undefined,
+                unit: rowUnit || "KG",
+                hasSecondaryUnit: uomRatios.hasSecondaryUnit,
+                secondaryUnit: uomRatios.secondaryUnit,
+                conversionFactor: uomRatios.conversionFactor,
+                currentStock: 0,
+              }).catch(() => {});
+            } catch (syncErr) {
+              console.warn("[resolveBomExcelItems] RM secondary sync warning:", syncErr.message);
+            }
+          } else if (itemType === "BoughtOut") {
+            const code = await generateUniqueCode(BoughtOut, "BO");
+            const createdBo = await BoughtOut.create({
+              company: companyId,
+              name: itemName,
+              code,
+              unit: rowUnit || "NOS",
+              descriptions: description,
+              hsnCode,
+              category: catDoc?._id || undefined,
+              categoryId: catDoc?._id || undefined,
+              hasSecondaryUnit: uomRatios.hasSecondaryUnit,
+              secondaryUnit: uomRatios.secondaryUnit,
+              conversionFactor: uomRatios.conversionFactor,
+              primaryRatio: uomRatios.primaryRatio,
+              secondaryRatio: uomRatios.secondaryRatio,
+              currentStock: 0,
+              quantity: 0,
+              status: "Active",
+              isActive: true,
+              createdBy: userId,
+              createdByName: userName,
+              updatedBy: userId,
+              updatedByName: userName,
+            });
+            masterDoc = createdBo.toObject ? createdBo.toObject() : createdBo;
+
+            try {
+              await RmBoItem.create({
+                _id: createdBo._id,
+                company: companyId,
+                name: itemName,
+                code,
+                itemType: "Bought Out",
+                unit: rowUnit || "NOS",
+                descriptions: description,
+                hsnCode,
+                categoryId: catDoc?._id || undefined,
+                hasSecondaryUnit: uomRatios.hasSecondaryUnit,
+                secondaryUnit: uomRatios.secondaryUnit,
+                conversionFactor: uomRatios.conversionFactor,
+                primaryRatio: uomRatios.primaryRatio,
+                secondaryRatio: uomRatios.secondaryRatio,
+                currentStock: 0,
+                quantity: 0,
+              }).catch(() => {});
+
+              await Inventory.create({
+                company: companyId,
+                materialId: createdBo._id,
+                materialName: itemName,
+                materialCode: code,
+                itemType: "BoughtOut",
+                categoryId: catDoc?._id || undefined,
+                unit: rowUnit || "NOS",
+                hasSecondaryUnit: uomRatios.hasSecondaryUnit,
+                secondaryUnit: uomRatios.secondaryUnit,
+                conversionFactor: uomRatios.conversionFactor,
+                currentStock: 0,
+              }).catch(() => {});
+            } catch (syncErr) {
+              console.warn("[resolveBomExcelItems] BO secondary sync warning:", syncErr.message);
+            }
+          } else {
+            const code = await generateUniqueCode(FGItem, "FG");
+            const createdFg = await FGItem.create({
+              company: companyId,
+              name: itemName,
+              code,
+              type: fgSubType,
+              unit: rowUnit || "NOS",
+              description,
+              hsnCode,
+              category: catDoc?._id || undefined,
+              categoryId: catDoc?._id || undefined,
+              hasSecondaryUnit: uomRatios.hasSecondaryUnit,
+              secondaryUnit: uomRatios.secondaryUnit,
+              conversionFactor: uomRatios.conversionFactor,
+              primaryRatio: uomRatios.primaryRatio,
+              secondaryRatio: uomRatios.secondaryRatio,
+              quantity: 0,
+              status: "Active",
+              isActive: true,
+              createdBy: userId,
+              createdByName: userName,
+              updatedBy: userId,
+              updatedByName: userName,
+            });
+            masterDoc = createdFg.toObject ? createdFg.toObject() : createdFg;
+          }
+
+          wasCreatedNow = true;
+          createdCount++;
+          createdMasters.push({
+            _id: masterDoc._id,
+            itemType,
+            name: masterDoc.name,
+            unit: masterDoc.unit,
+          });
+        } else {
+          matchedCount++;
+        }
+
+        masterCache.set(cacheKey, masterDoc);
+      } else {
+        matchedCount++;
+      }
+
+      if (itemType === "FGItem" && parentIdStr && String(masterDoc._id) === parentIdStr) {
+        return res.status(400).json({
+          message: `Circular BOM reference detected: "${masterDoc.name}" cannot reference itself in its own BOM.`,
+        });
+      }
+
+      // Compute primary & secondary quantities honoring Master Dual-UOM
+      const priUnit = masterDoc.unit || rowUnit || (itemType === "RawMaterial" ? "KG" : "NOS");
+      const hasSec = Boolean(
+        masterDoc.hasSecondaryUnit && masterDoc.secondaryUnit && Number(masterDoc.conversionFactor) > 0
+      );
+      const secUnit = hasSec ? String(masterDoc.secondaryUnit).trim() : "";
+      const convFactor = hasSec ? Number(masterDoc.conversionFactor) || 1 : 1;
+      const priRatio = Number(masterDoc.primaryRatio) || 1;
+      const secRatio = hasSec ? Number(masterDoc.secondaryRatio) || convFactor : 1;
+
+      const rowMatchesSec = Boolean(
+        hasSec && secUnit && rowUnit && rowUnit.toUpperCase() === secUnit.toUpperCase()
+      );
+
+      const primaryQty = rowMatchesSec
+        ? parseFloat((qtyNum / convFactor).toFixed(4))
+        : parseFloat(qtyNum.toFixed(4));
+      const secondaryQty = hasSec
+        ? rowMatchesSec
+          ? parseFloat(qtyNum.toFixed(4))
+          : parseFloat((primaryQty * convFactor).toFixed(4))
+        : undefined;
+
+      resolvedBomItems.push({
+        itemType,
+        item: masterDoc._id,
+        itemName: masterDoc.name,
+        description: masterDoc.descriptions || masterDoc.description || description || "",
+        quantity: primaryQty,
+        unit: priUnit,
+        fgType: itemType === "FGItem" ? masterDoc.type || fgSubType : undefined,
+        hasSecondaryUnit: hasSec,
+        secondaryUnit: secUnit,
+        conversionFactor: convFactor,
+        primaryRatio: priRatio,
+        secondaryRatio: secRatio,
+        secondaryQuantity: secondaryQty,
+        selectedUnit: rowMatchesSec ? secUnit : priUnit,
+        inputQuantity: rowMatchesSec ? secondaryQty : primaryQty,
+        _wasCreated: wasCreatedNow,
+      });
+    }
+
+    return res.status(200).json({
+      message: `Resolved ${resolvedBomItems.length} BOM item(s) (${matchedCount} existing, ${createdCount} new master${createdCount === 1 ? "" : "s"} created).`,
+      resolvedBomItems,
+      summary: {
+        totalRows: resolvedBomItems.length,
+        matchedCount,
+        createdCount,
+        createdMasters,
+      },
+    });
+  } catch (error) {
+    console.error("[resolveBomExcelItems] Error:", error);
+    return res.status(500).json({ message: error.message || "Failed to resolve Excel BOM items" });
+  }
+};

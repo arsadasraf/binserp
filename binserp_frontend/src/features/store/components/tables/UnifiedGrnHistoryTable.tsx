@@ -33,7 +33,9 @@ import {
   CheckSquare,
   ShieldCheck,
   RotateCcw,
-  IndianRupee
+  IndianRupee,
+  ReceiptIndianRupee,
+  Undo2
 } from "lucide-react";
 import { useTimeLockPolicy } from "@/src/hooks/useTimeLockPolicy";
 import { useGetStoreDataQuery, useDeleteStoreRecordMutation } from "@/src/store/services/storeService";
@@ -55,6 +57,7 @@ type DateFilterMode = "preset" | "day" | "month" | "range";
 import { generateFrontendGrnPDF } from "@/src/utils/frontendPdfHelper";
 import { ItemNameAndDescription, getItemDescription } from "@/src/utils/itemDisplayHelper";
 import { API_BASE_URL } from "@/src/utils/config";
+import { apiPost } from "@/src/lib/api";
 import { isSpaceFreeMatch } from "@/src/utils/spaceFreeSearchHelper";
 import { showErrorDialog } from "@/src/features/store/utils/storeDialogHelper";
 
@@ -207,6 +210,118 @@ export default function UnifiedGrnHistoryTable({ onEdit, onDelete, initialTypeFi
   const [selectedGrn, setSelectedGrn] = useState<any>(null);
   const [isDetailModalOpen, setIsDetailModalOpen] = useState(false);
   const [photoViewerUrls, setPhotoViewerUrls] = useState<string[] | null>(null);
+  const [movingBillId, setMovingBillId] = useState<string | null>(null);
+
+  const isCommercialGrnRecord = (grn: any) => {
+    if (!grn || grn.isFgGrn) return false;
+    const rawType = String(grn.type || "").trim().toLowerCase();
+    return ["rm", "raw-material", "bo", "bought-out", "consumable", "consumables", "commercial"].includes(rawType);
+  };
+
+  const handleMoveToBill = async (grn: any) => {
+    const token = typeof window !== "undefined" ? getSessionAuthFlag() : null;
+    if (!token || !grn?._id) return;
+
+    const grnNum = grn.grnNumber || "Selected";
+    const totalAmt = Number(grn.computedTotalAmount ?? grn.totalAmount ?? 0);
+    const result = await Swal.fire({
+      title: `Move GRN #${grnNum} to Purchase Bills?`,
+      html: `
+        <div class="text-left text-sm space-y-2">
+          <p>This will create a Purchase Bill for <strong>${grn.supplierOrCustomer || "Supplier"}</strong>${totalAmt > 0 ? ` (₹${totalAmt.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })})` : ""}.</p>
+          <div class="p-2.5 bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-900 rounded-lg text-indigo-700 dark:text-indigo-300 text-xs">
+            You can <strong>Undo</strong> this anytime later as long as no payment has been recorded against the bill.
+          </div>
+        </div>
+      `,
+      icon: "question",
+      showCancelButton: true,
+      confirmButtonColor: "#4f46e5",
+      cancelButtonColor: "#64748b",
+      confirmButtonText: "Yes, Move to Bill",
+      cancelButtonText: "Cancel",
+    });
+
+    if (!result.isConfirmed) return;
+
+    try {
+      setMovingBillId(grn._id);
+      const res = await apiPost(`/api/store/grn/${grn._id}/move-to-bill`, {}, token);
+      await refetchGrn();
+      Swal.fire({
+        icon: "success",
+        title: "Moved to Purchase Bills",
+        text: res?.message || `GRN #${grnNum} moved to Purchase Bills successfully.`,
+        timer: 2200,
+        showConfirmButton: false,
+      });
+    } catch (err: any) {
+      Swal.fire({
+        icon: "error",
+        title: "Move to Bill Failed",
+        text: err?.message || "Failed to move GRN to Purchase Bills.",
+      });
+    } finally {
+      setMovingBillId(null);
+    }
+  };
+
+  const handleUndoMoveToBill = async (grn: any) => {
+    const token = typeof window !== "undefined" ? getSessionAuthFlag() : null;
+    if (!token || !grn?._id) return;
+
+    if (grn.linkedBillHasPayments) {
+      Swal.fire({
+        icon: "warning",
+        title: "Cannot Undo",
+        text: `Payment has already been recorded against Purchase Bill ${grn.linkedBillNumber || ""}.`,
+      });
+      return;
+    }
+
+    const grnNum = grn.grnNumber || "Selected";
+    const billLabel = grn.linkedBillNumber ? ` (${grn.linkedBillNumber})` : "";
+    const result = await Swal.fire({
+      title: `Undo Move to Bill for GRN #${grnNum}?`,
+      html: `
+        <div class="text-left text-sm space-y-2">
+          <p>This will remove the linked Purchase Bill<strong>${billLabel}</strong> from Purchase Bills and revert GRN #${grnNum} to unbilled.</p>
+          <div class="p-2.5 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900 rounded-lg text-amber-800 dark:text-amber-300 text-xs">
+            Inventory stock for this GRN will <strong>not</strong> be affected. You can move it to Purchase Bills again anytime.
+          </div>
+        </div>
+      `,
+      icon: "warning",
+      showCancelButton: true,
+      confirmButtonColor: "#d97706",
+      cancelButtonColor: "#64748b",
+      confirmButtonText: "Yes, Undo Move",
+      cancelButtonText: "Cancel",
+    });
+
+    if (!result.isConfirmed) return;
+
+    try {
+      setMovingBillId(grn._id);
+      const res = await apiPost(`/api/store/grn/${grn._id}/undo-move-to-bill`, {}, token);
+      await refetchGrn();
+      Swal.fire({
+        icon: "success",
+        title: "Removed from Purchase Bills",
+        text: res?.message || `GRN #${grnNum} removed from Purchase Bills.`,
+        timer: 2200,
+        showConfirmButton: false,
+      });
+    } catch (err: any) {
+      Swal.fire({
+        icon: "error",
+        title: "Undo Failed",
+        text: err?.message || "Failed to undo Move to Bill.",
+      });
+    } finally {
+      setMovingBillId(null);
+    }
+  };
 
   // Global Search
   const [search, setSearch] = useState<string>("");
@@ -1374,6 +1489,46 @@ export default function UnifiedGrnHistoryTable({ onEdit, onDelete, initialTypeFi
                               </a>
                             )}
 
+                            {/* Move to Purchase Bill / Undo (Commercial GRNs only) */}
+                            {isCommercialGrnRecord(grn) && (
+                              grn.isMovedToBill ? (
+                                <div className="inline-flex items-center gap-1 shrink-0">
+                                  <span
+                                    title={grn.linkedBillNumber ? `In Purchase Bills: ${grn.linkedBillNumber}` : "Moved to Purchase Bills"}
+                                    className="px-2 py-1 bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 rounded-lg text-[10px] font-bold inline-flex items-center gap-1 whitespace-nowrap"
+                                  >
+                                    <ReceiptIndianRupee size={11} />
+                                    {grn.linkedBillNumber || "In Bills"}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleUndoMoveToBill(grn)}
+                                    disabled={movingBillId === grn._id || Boolean(grn.linkedBillHasPayments)}
+                                    title={
+                                      grn.linkedBillHasPayments
+                                        ? `Cannot undo: payment already recorded on ${grn.linkedBillNumber || "bill"}`
+                                        : `Undo Move to Bill (remove ${grn.linkedBillNumber || "bill"} from Purchase Bills)`
+                                    }
+                                    className="px-2 py-1 bg-amber-50 hover:bg-amber-100 text-amber-700 dark:bg-amber-950/50 dark:hover:bg-amber-900/60 dark:text-amber-300 border border-amber-200 dark:border-amber-800 rounded-lg text-[10px] font-bold inline-flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap"
+                                  >
+                                    <Undo2 size={11} />
+                                    {movingBillId === grn._id ? "..." : "Undo"}
+                                  </button>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => handleMoveToBill(grn)}
+                                  disabled={movingBillId === grn._id}
+                                  title="Move this GRN to Purchase Bills"
+                                  className="px-2 py-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 dark:bg-indigo-950/50 dark:hover:bg-indigo-900/60 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 rounded-lg text-[10px] font-bold inline-flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
+                                >
+                                  <ReceiptIndianRupee size={11} />
+                                  {movingBillId === grn._id ? "Moving..." : "Move to Bill"}
+                                </button>
+                              )
+                            )}
+
                             {/* Edit & Delete Countdown & Action Buttons */}
                             {canEditOrDelete ? (
                               <>
@@ -1602,6 +1757,44 @@ export default function UnifiedGrnHistoryTable({ onEdit, onDelete, initialTypeFi
                         )}
                       </div>
                     </div>
+
+                    {/* Move to Purchase Bill / Undo Row (Mobile — Commercial GRNs only) */}
+                    {isCommercialGrnRecord(grn) && (
+                      <div className="flex items-center justify-between gap-2 pt-2 border-t border-gray-100 dark:border-gray-800">
+                        {grn.isMovedToBill ? (
+                          <>
+                            <span className="px-2.5 py-1 bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 rounded-xl text-[11px] font-bold inline-flex items-center gap-1.5">
+                              <ReceiptIndianRupee size={12} />
+                              In Bills{grn.linkedBillNumber ? ` (${grn.linkedBillNumber})` : ""}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handleUndoMoveToBill(grn)}
+                              disabled={movingBillId === grn._id || Boolean(grn.linkedBillHasPayments)}
+                              title={
+                                grn.linkedBillHasPayments
+                                  ? `Cannot undo: payment already recorded on ${grn.linkedBillNumber || "bill"}`
+                                  : "Undo Move to Bill"
+                              }
+                              className="px-2.5 py-1 bg-amber-50 hover:bg-amber-100 text-amber-700 dark:bg-amber-950/50 dark:text-amber-300 border border-amber-200 dark:border-amber-800 rounded-xl text-[11px] font-bold inline-flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                            >
+                              <Undo2 size={12} />
+                              {movingBillId === grn._id ? "..." : "Undo"}
+                            </button>
+                          </>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => handleMoveToBill(grn)}
+                            disabled={movingBillId === grn._id}
+                            className="w-full py-1.5 px-3 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 dark:bg-indigo-950/50 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 rounded-xl text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+                          >
+                            <ReceiptIndianRupee size={13} />
+                            {movingBillId === grn._id ? "Moving to Purchase Bills..." : "Move to Purchase Bill"}
+                          </button>
+                        )}
+                      </div>
+                    )}
 
                     {/* Action Row & 24h Countdown */}
                     <div className="flex items-center justify-between gap-1.5 pt-2 border-t border-gray-100 dark:border-gray-800">

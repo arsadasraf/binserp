@@ -9,6 +9,7 @@ export { getAllBOMs } from './getAllBOMs.controller.js';
 export { updateBOM } from './updateBOM.controller.js';
 export { updateGRN } from './updateGRN.controller.js';
 export { deleteGRN } from './deleteGRN.controller.js';
+export { moveGRNToPurchaseBill, undoMoveGRNToPurchaseBill } from './grnMoveToBill.controller.js';
 export { updateInventoryStock } from './updateInventoryStock.controller.js';
 export { createInventory } from './createInventory.controller.js';
 export { getInventory } from './getInventory.controller.js';
@@ -56,7 +57,7 @@ export { getAllJobWorkSuppliers } from './getAllJobWorkSuppliers.controller.js';
 export { updateJobWorkSupplier } from './updateJobWorkSupplier.controller.js';
 export { deleteJobWorkSupplier } from './deleteJobWorkSupplier.controller.js';
 
-export { createFGItem, getAllFGItems, updateFGItem, deleteFGItem } from './fgItem.controller.js';
+export { createFGItem, getAllFGItems, updateFGItem, deleteFGItem, resolveBomExcelItems } from './fgItem.controller.js';
 export { createFGGRN, getAllFGGRNs, updateFGGRN, deleteFGGRN } from './fgGRN.controller.js';
 export { getRMMonthlyInventory, getFGMonthlyInventory } from './getMonthlyInventory.controller.js';
 export { updateRMMonthlyInventory, updateFGMonthlyInventory } from './updateMonthlyInventory.controller.js';

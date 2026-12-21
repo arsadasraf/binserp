@@ -3,7 +3,7 @@ import {
     X, Calendar, User, Truck, Package, Layers, FileText, Download,
     Edit2, Trash2, CheckCircle2, Building2, Eye, Printer, MapPin,
     Hash, Sparkles, Clock, Lock, Copy, Check, ChevronDown, ChevronUp,
-    ExternalLink, CreditCard, ShieldCheck, DollarSign
+    ExternalLink, CreditCard, ShieldCheck
 } from 'lucide-react';
 import { CompanyInfo } from "@/src/features/store/types/store.types";
 import { download4CopyPDF, downloadDCExcelDocument } from '@/src/utils/frontendDocumentHelper';

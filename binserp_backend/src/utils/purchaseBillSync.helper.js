@@ -1,5 +1,6 @@
 import mongoose from "mongoose";
 import { purchaseBillSchema } from "../models/purchase/purchaseBill.model.js";
+import { grnSchema } from "../models/store/grn.model.js";
 
 const COMMERCIAL_TYPES = ["rm", "raw-material", "bo", "bought-out", "consumable", "consumables", "commercial"];
 
@@ -15,9 +16,11 @@ const getCompanyId = (req, fallback) => {
   return fallback;
 };
 
-export const syncGRNToPurchaseBill = async (req, grn, action = "update") => {
+export const syncGRNToPurchaseBill = async (req, grn, action = "update", options = {}) => {
   try {
     if (!grn) return null;
+
+    const { updateOnlyIfExists = false } = options || {};
 
     const grnType = String(grn.type || "").trim().toLowerCase();
     if (!isCommercialGRN(grnType)) {
@@ -114,6 +117,10 @@ export const syncGRNToPurchaseBill = async (req, grn, action = "update") => {
       $or: [{ grn: grn._id }, { grnNumber: grn.grnNumber }],
     });
 
+    if (!bill && updateOnlyIfExists) {
+      return null;
+    }
+
     const billDate = grn.date ? new Date(grn.date) : new Date();
 
     if (bill) {
@@ -156,6 +163,23 @@ export const syncGRNToPurchaseBill = async (req, grn, action = "update") => {
       }
 
       await bill.save();
+      try {
+        const GRNModel = req?.getModel ? req.getModel("GRN", grnSchema) : mongoose.models.GRN;
+        if (GRNModel && grn._id) {
+          await GRNModel.findByIdAndUpdate(grn._id, {
+            $set: {
+              movedToBill: true,
+              movedToBillAt: grn.movedToBillAt || new Date(),
+              isBilled: true,
+              billingStatus: "Fully Billed",
+              purchaseBill: bill._id,
+              purchaseBillNumber: bill.billNumber,
+            },
+          });
+        }
+      } catch (grnFlagErr) {
+        console.warn("[purchaseBillSync] Could not update GRN billing flags on update:", grnFlagErr);
+      }
       console.log(`[purchaseBillSync] Updated Purchase Bill #${bill.billNumber} for GRN: ${grn.grnNumber}`);
       return bill;
     } else {
@@ -210,6 +234,24 @@ export const syncGRNToPurchaseBill = async (req, grn, action = "update") => {
         createdByName: req?.user?.name || grn.createdByName || "System",
       });
 
+      try {
+        const GRNModel = req?.getModel ? req.getModel("GRN", grnSchema) : mongoose.models.GRN;
+        if (GRNModel && grn._id) {
+          await GRNModel.findByIdAndUpdate(grn._id, {
+            $set: {
+              movedToBill: true,
+              movedToBillAt: new Date(),
+              isBilled: true,
+              billingStatus: "Fully Billed",
+              purchaseBill: newBill._id,
+              purchaseBillNumber: newBill.billNumber,
+            },
+          });
+        }
+      } catch (grnFlagErr) {
+        console.warn("[purchaseBillSync] Could not update GRN billing flags on create:", grnFlagErr);
+      }
+
       console.log(`[purchaseBillSync] Created Purchase Bill #${newBill.billNumber} for GRN: ${grn.grnNumber}`);
       return newBill;
     }
@@ -232,6 +274,7 @@ export const backfillHistoricalGRNsToPurchaseBills = async (req) => {
   const commercialGRNs = await GRN.find({
     company: companyId,
     type: { $in: COMMERCIAL_TYPES },
+    movedToBill: { $ne: false },
   }).sort({ date: -1 });
 
   let syncedCount = 0;

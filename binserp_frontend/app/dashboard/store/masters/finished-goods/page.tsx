@@ -27,10 +27,10 @@ const extractErrorMessage = (error: any, fallback = "Failed to save Finished Goo
 };
 
 export default function FinishedGoodsPage() {
-  const { data: finishedGoods = [], isLoading } = useGetStoreDataQuery("fg-item");
-  const { data: rawMaterials = [] } = useGetStoreDataQuery("raw-material");
-  const { data: boughtOuts = [] } = useGetStoreDataQuery("bought-out");
-  const { data: categories = [] } = useGetStoreDataQuery("category");
+  const { data: finishedGoods = [], isLoading, refetch: refetchFg } = useGetStoreDataQuery("fg-item");
+  const { data: rawMaterials = [], refetch: refetchRm } = useGetStoreDataQuery("raw-material");
+  const { data: boughtOuts = [], refetch: refetchBo } = useGetStoreDataQuery("bought-out");
+  const { data: categories = [], refetch: refetchCategories } = useGetStoreDataQuery("category");
   const { data: locations = [] } = useGetStoreDataQuery("location");
   const { data: customers = [] } = useGetStoreDataQuery("customer");
 
@@ -547,6 +547,12 @@ export default function FinishedGoodsPage() {
             onPreviewBOM={() => {
               setPreviewTab('bom');
               setPreviewItem(formData);
+            }}
+            onMastersCreated={() => {
+              refetchRm();
+              refetchBo();
+              refetchFg();
+              refetchCategories();
             }}
           />
           <div className="flex justify-end gap-3 pt-4 border-t border-gray-100 dark:border-slate-800">

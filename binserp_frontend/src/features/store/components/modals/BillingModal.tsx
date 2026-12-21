@@ -16,7 +16,7 @@ import React, { useState, useEffect, useMemo, useRef, useCallback } from "react"
 import {
     X, Plus, Trash2, Package, User, Calendar, Hash, FileText, Truck,
     Calculator, IndianRupee, CheckCircle2, AlertTriangle, Cog, Layers,
-    FlaskConical, RefreshCw, ArrowRightLeft, DollarSign, ShoppingCart, Info,
+    FlaskConical, RefreshCw, ArrowRightLeft, ShoppingCart, Info,
     Building2, CreditCard, RotateCcw, Eye
 } from "lucide-react";
 import { BillingModalProps, RmBoItem, CompanyInfo } from "@/src/features/store/types/store.types";

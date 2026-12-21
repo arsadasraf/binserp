@@ -298,12 +298,15 @@ export default function JobWorkStore({
     const [isPreviewOpen, setIsPreviewOpen] = useState(false);
     const [previewChallan, setPreviewChallan] = useState<JobWorkChallan | null>(null);
 
-    // Live 1-second ticking timer for 24-hour edit/delete countdown
+    // Periodic countdown timer (pauses completely when any modal is open so typing/scrolling never lags)
     const [nowTime, setNowTime] = useState(Date.now());
+    const anyModalOpen = isFormOpen || isReceiveModalOpen || isPreviewOpen || isJobWorkPOModalOpen;
     useEffect(() => {
-        const timer = setInterval(() => setNowTime(Date.now()), 1000);
+        if (anyModalOpen) return;
+        setNowTime(Date.now());
+        const timer = setInterval(() => setNowTime(Date.now()), 30000);
         return () => clearInterval(timer);
-    }, []);
+    }, [anyModalOpen]);
 
     const { getPolicyHours } = useTimeLockPolicy(token);
 
@@ -2823,26 +2826,28 @@ export default function JobWorkStore({
                 </div>
             )}
 
-            {/* Forms & Modals */}
-            <JobWorkForm
-                isOpen={isFormOpen}
-                isModal={true}
-                onClose={() => { setIsFormOpen(false); setPrefillData(null); }}
-                onSuccess={handleCreateSuccess}
-                onError={onError}
-                vendors={vendors}
-                jobWorkSuppliers={jobWorkSuppliers}
-                rawMaterials={rawMaterials}
-                boughtOuts={boughtOuts}
-                materials={materials}
-                consumables={consumables}
-                inventoryList={inventoryList}
-                inHouseItems={inHouseItems}
-                mrpPlans={mrpPlans}
-                initialData={prefillData}
-                token={token}
-                companyInfo={companyInfo}
-            />
+            {/* Forms & Modals — conditionally mounted so closed form costs 0ms */}
+            {isFormOpen && (
+                <JobWorkForm
+                    isOpen={isFormOpen}
+                    isModal={true}
+                    onClose={() => { setIsFormOpen(false); setPrefillData(null); }}
+                    onSuccess={handleCreateSuccess}
+                    onError={onError}
+                    vendors={vendors}
+                    jobWorkSuppliers={jobWorkSuppliers}
+                    rawMaterials={rawMaterials}
+                    boughtOuts={boughtOuts}
+                    materials={materials}
+                    consumables={consumables}
+                    inventoryList={inventoryList}
+                    inHouseItems={inHouseItems}
+                    mrpPlans={mrpPlans}
+                    initialData={prefillData}
+                    token={token}
+                    companyInfo={companyInfo}
+                />
+            )}
 
             {/* Modals */}
             {isReceiveModalOpen && selectedChallan && (

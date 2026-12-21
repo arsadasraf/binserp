@@ -3,12 +3,14 @@ import { Category, Location } from "@/src/features/store/types/store.types";
 import { 
     X, Plus, Trash2, Box, Layers, ShoppingBag, Paperclip, FileText, 
     Upload, AlertTriangle, ChevronDown, Lock, Warehouse, MapPin, 
-    Hash, BellRing, Scale, ArrowRightLeft, Sparkles, Calculator, Search 
+    Hash, BellRing, Scale, ArrowRightLeft, Sparkles, Calculator, Search, FileSpreadsheet 
 } from 'lucide-react';
 import SearchableSelect, { SearchableOption } from '../SearchableSelect';
 import DualUomRatioInput from '../DualUomRatioInput';
+import FgBomExcelImportModal from '../modals/FgBomExcelImportModal';
 import { STANDARD_UOMS } from '@/src/constants/uomConfig';
 import { isSpaceFreeMatch } from '@/src/utils/spaceFreeSearchHelper';
+import { showSuccessToast } from '@/src/features/store/utils/storeDialogHelper';
 
 interface FGItemFormProps {
     formData: any;
@@ -23,6 +25,7 @@ interface FGItemFormProps {
     photos: File[];
     setPhotos: (photos: File[]) => void;
     onPreviewBOM?: () => void;
+    onMastersCreated?: () => void;
 }
 
 export default function FGItemForm({
@@ -36,10 +39,69 @@ export default function FGItemForm({
     fgItems = [],
     photos,
     setPhotos,
-    onPreviewBOM
+    onPreviewBOM,
+    onMastersCreated
 }: FGItemFormProps) {
     const [bomSearchQuery, setBomSearchQuery] = useState('');
     const [bomTypeFilter, setBomTypeFilter] = useState<'ALL' | 'RawMaterial' | 'BoughtOut' | 'FGItem'>('ALL');
+    const [isBomExcelModalOpen, setIsBomExcelModalOpen] = useState(false);
+
+    const handleBomExcelImportComplete = (
+        resolvedItems: any[],
+        options: { mode: 'append' | 'replace'; mergeDuplicates: boolean; summary: any }
+    ) => {
+        setFormData((prev: any) => {
+            const baseList = options.mode === 'replace' ? [] : [...(prev.bom || [])];
+            const cleanResolved = resolvedItems.map((it) => {
+                const { _wasCreated, ...rest } = it;
+                return rest;
+            });
+
+            if (options.mode === 'append' && options.mergeDuplicates) {
+                const idxByKey = new Map<string, number>();
+                baseList.forEach((b: any, idx: number) => {
+                    const id = typeof b.item === 'object' && b.item !== null ? (b.item._id || b.item.id) : b.item;
+                    if (id) idxByKey.set(`${b.itemType || 'RawMaterial'}:${String(id)}`, idx);
+                });
+
+                cleanResolved.forEach((incoming: any) => {
+                    const key = `${incoming.itemType || 'RawMaterial'}:${String(incoming.item)}`;
+                    if (idxByKey.has(key)) {
+                        const existingIdx = idxByKey.get(key)!;
+                        const existing = baseList[existingIdx];
+                        const combinedPri = parseFloat(((Number(existing.quantity) || 0) + (Number(incoming.quantity) || 0)).toFixed(4));
+                        const hasSec = Boolean(existing.hasSecondaryUnit && existing.secondaryUnit && Number(existing.conversionFactor) > 0);
+                        const factor = Number(existing.conversionFactor) || 1;
+                        const combinedSec = hasSec ? parseFloat((combinedPri * factor).toFixed(4)) : undefined;
+                        baseList[existingIdx] = {
+                            ...existing,
+                            quantity: combinedPri,
+                            secondaryQuantity: combinedSec,
+                            inputQuantity:
+                                hasSec && existing.selectedUnit && existing.selectedUnit.toUpperCase() === String(existing.secondaryUnit).toUpperCase()
+                                    ? combinedSec
+                                    : combinedPri,
+                        };
+                    } else {
+                        idxByKey.set(key, baseList.length);
+                        baseList.push(incoming);
+                    }
+                });
+
+                return { ...prev, bom: baseList };
+            }
+
+            return { ...prev, bom: [...baseList, ...cleanResolved] };
+        });
+
+        const { totalRows = resolvedItems.length, matchedCount = 0, createdCount = 0 } = options.summary || {};
+        if (createdCount > 0 && onMastersCreated) {
+            onMastersCreated();
+        }
+        showSuccessToast(
+            `Imported ${totalRows} BOM item${totalRows === 1 ? '' : 's'} (${matchedCount} existing, ${createdCount} new master${createdCount === 1 ? '' : 's'} created)`
+        );
+    };
 
     // Merge fallback materials if rawMaterials / boughtOuts are empty
     const effectiveRM = (rawMaterials && rawMaterials.length > 0) 
@@ -847,7 +909,7 @@ export default function FGItemForm({
                             </span>
                         </div>
 
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
                             {onPreviewBOM && (formData.bom || []).length > 0 && (
                                 <button
                                     type="button"
@@ -859,6 +921,15 @@ export default function FGItemForm({
                                     <span>Preview Multi-Level BOM</span>
                                 </button>
                             )}
+                            <button
+                                type="button"
+                                onClick={() => setIsBomExcelModalOpen(true)}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800/80 hover:bg-emerald-100 dark:hover:bg-emerald-900/40 rounded-xl shadow-2xs transition-all cursor-pointer active:scale-95"
+                                title="Import BOM materials from Excel template (auto-creates missing masters)"
+                            >
+                                <FileSpreadsheet size={14} />
+                                <span>Import Excel</span>
+                            </button>
                             <button
                                 type="button"
                                 onClick={addBOMItem}

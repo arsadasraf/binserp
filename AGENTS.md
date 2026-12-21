@@ -202,6 +202,19 @@ Across all HR Payroll / Salary calculation views, backend controllers (`getSalar
    - Individual `Comb`, `Sal`, and `OT` PDF slips and the 14-column Attendance-cum-Salary sheet must always use a clean, light/white print-friendly theme (never dark headers/backgrounds).
    - The `Salary Statement ▾` dropdown in Saved Salaries supports both **Excel (`.xlsx`)** and **PDF (`.pdf`)** across three modes: `Only Salaries` (21 columns), `Only OT` (17 columns, OT-applicable employees), and `Total (Salary + OT)` (21 columns) with `DEPARTMENT` and a bottom `TOTAL` row.
 
+## 11. Currency Icon & Symbol Standard (Strict Rule: Always INR, Never Dollar)
+Across all modules, dashboards, modals, tables, buttons, and documents in the entire application:
+
+- **Strict Rule**:
+  Whenever displaying a currency/billing/payment icon or symbol, **ALWAYS use Indian Rupee (INR)** icons and symbols (`₹`).
+  **NEVER** use dollar-based icons (`DollarSign`, `CircleDollarSign`, `BadgeDollarSign`, or `Receipt` from `lucide-react`, which renders a `$` symbol inside the receipt) or `$` for currency values.
+
+- **Approved `lucide-react` Currency & Bill Icons**:
+  - Currency / Amount / Pricing: `IndianRupee`
+  - Bills / Invoices / Receipts: `ReceiptIndianRupee` (or `BadgeIndianRupee` / `FileText`)
+  - Prohibited: `DollarSign`, `CircleDollarSign`, `BadgeDollarSign`, `Receipt` (use `ReceiptIndianRupee` instead).
+
+
 
 
 

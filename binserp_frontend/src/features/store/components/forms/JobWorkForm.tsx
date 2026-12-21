@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { 
   X, 
   Plus, 
@@ -71,8 +71,11 @@ export default function JobWorkForm({
     const [loading, setLoading] = useState(false);
     const [successData, setSuccessData] = useState<any>(null);
     const [formErrors, setFormErrors] = useState<Record<string, string>>({});
+    const [serverError, setServerError] = useState<string | null>(null);
+    const formScrollRef = useRef<HTMLFormElement>(null);
 
     const clearError = (key: string) => {
+        if (serverError) setServerError(null);
         setFormErrors(prev => {
             if (!prev[key]) return prev;
             const next = { ...prev };
@@ -167,34 +170,34 @@ export default function JobWorkForm({
     const [wipRmItems, setWipRmItems] = useState<any[]>([]);
     const [wipBoItems, setWipBoItems] = useState<any[]>([]);
     const [wipFgItems, setWipFgItems] = useState<any[]>([]);
+    const [wipConsumableItems, setWipConsumableItems] = useState<any[]>([]);
     const [fetchedConsumables, setFetchedConsumables] = useState<any[]>([]);
 
-    // Fetch live Shopfloor WIP Inventory for RM, BO, and FG (strictly Shopfloor WIP stock)
+    // Fetch live Shopfloor WIP Inventory for RM, BO, FG, and Consumables in ONE single API call (?type=all)
     useEffect(() => {
         if (isOpen && token) {
-            apiGet('/api/store/wip/inventory?type=rm', token)
+            setServerError(null);
+            apiGet('/api/store/wip/inventory?type=all', token)
                 .then((res: any) => {
-                    if (res?.wipItems && Array.isArray(res.wipItems)) {
-                        setWipRmItems(res.wipItems);
+                    const allWip = Array.isArray(res?.wipItems) ? res.wipItems : [];
+                    const rm: any[] = [];
+                    const bo: any[] = [];
+                    const fg: any[] = [];
+                    const cons: any[] = [];
+                    for (let i = 0; i < allWip.length; i++) {
+                        const it = allWip[i];
+                        const t = String(it?.itemType || '').toLowerCase();
+                        if (t === 'rm') rm.push(it);
+                        else if (t === 'bo') bo.push(it);
+                        else if (t === 'fg') fg.push(it);
+                        else if (t === 'consumable') cons.push(it);
                     }
+                    setWipRmItems(rm);
+                    setWipBoItems(bo);
+                    setWipFgItems(fg);
+                    setWipConsumableItems(cons);
                 })
-                .catch((err: any) => console.warn("Failed to fetch WIP RM inventory in JobWorkForm:", err));
-
-            apiGet('/api/store/wip/inventory?type=bo', token)
-                .then((res: any) => {
-                    if (res?.wipItems && Array.isArray(res.wipItems)) {
-                        setWipBoItems(res.wipItems);
-                    }
-                })
-                .catch((err: any) => console.warn("Failed to fetch WIP BO inventory in JobWorkForm:", err));
-
-            apiGet('/api/store/wip/inventory?type=fg', token)
-                .then((res: any) => {
-                    if (res?.wipItems && Array.isArray(res.wipItems)) {
-                        setWipFgItems(res.wipItems);
-                    }
-                })
-                .catch((err: any) => console.warn("Failed to fetch WIP FG inventory in JobWorkForm:", err));
+                .catch((err: any) => console.warn("Failed to fetch WIP inventory in JobWorkForm:", err));
 
             // Fallback fetch for consumables if not provided by parent
             if (!consumables || consumables.length === 0) {
@@ -212,129 +215,136 @@ export default function JobWorkForm({
         return (consumables && consumables.length > 0) ? consumables : fetchedConsumables;
     }, [consumables, fetchedConsumables]);
 
-    // Helper to get available stock from WIP inventory (for WIP-to-WIP) or Main Store (for Store flows)
-    const getItemStock = useCallback((itemId: string, itemType?: string): number => {
-        if (!itemId) return 0;
-        const cleanId = (val: any) => {
-            if (!val) return '';
-            const s = typeof val === 'object' && val !== null ? (val._id || val.id || '') : String(val);
-            return s.includes('_') ? s.split('_').slice(1).join('_') : s;
+    const cleanIdHelper = useCallback((val: any): string => {
+        if (!val) return '';
+        const s = typeof val === 'object' && val !== null ? (val._id || val.id || '') : String(val);
+        return s.includes('_') ? s.split('_').slice(1).join('_') : s;
+    }, []);
+
+    // O(1) Shopfloor WIP Stock Lookup Index (eliminates O(N*M) scans across thousands of items)
+    const wipStockIndex = useMemo(() => {
+        const byType = {
+            rm: new Map<string, number>(),
+            bo: new Map<string, number>(),
+            fg: new Map<string, number>(),
+            consumable: new Map<string, number>(),
+            any: new Map<string, number>(),
         };
-        const targetClean = cleanId(itemId);
-
-        // If in WIP-to-WIP workflow, all outward materials come strictly from Shopfloor WIP stock!
-        if (formData.jobWorkType === 'wip-to-wip') {
-            if (itemType === 'rm') {
-                const wip = wipRmItems.find((r: any) => cleanId(r.materialId || r._id || r.id) === targetClean);
-                return Number(wip?.shopfloorWipQty) || 0;
-            }
-            if (itemType === 'bo') {
-                const wip = wipBoItems.find((b: any) => cleanId(b.materialId || b._id || b.id) === targetClean);
-                return Number(wip?.shopfloorWipQty) || 0;
-            }
-            if (itemType === 'fg') {
-                const wip = wipFgItems.find((f: any) => cleanId(f.materialId || f._id || f.id) === targetClean);
-                return Number(wip?.shopfloorWipQty) || 0;
-            }
-            if (itemType === 'consumable') {
-                const inv = (inventoryList || []).find((i: any) => cleanId(i.materialId || i._id) === targetClean);
-                if (inv) return Number(inv.currentStock ?? inv.quantity ?? 0);
-                const cons = (effectiveConsumables || []).find((c: any) => cleanId(c._id || c.id) === targetClean);
-                return Number(cons?.currentStock ?? cons?.quantity ?? 0);
-            }
-            // If itemType not specified, check across WIP collections
-            const wipRm = wipRmItems.find((r: any) => cleanId(r.materialId || r._id || r.id) === targetClean);
-            if (wipRm) return Number(wipRm.shopfloorWipQty) || 0;
-            const wipBo = wipBoItems.find((b: any) => cleanId(b.materialId || b._id || b.id) === targetClean);
-            if (wipBo) return Number(wipBo.shopfloorWipQty) || 0;
-            const wipFg = wipFgItems.find((f: any) => cleanId(f.materialId || f._id || f.id) === targetClean);
-            if (wipFg) return Number(wipFg.shopfloorWipQty) || 0;
-            return 0;
-        }
-
-        // 1. For Finished Goods (FG / WIP Components), query strictly from Shopfloor WIP stock
-        if (itemType === 'fg') {
-            if (wipFgItems && wipFgItems.length > 0) {
-                const wip = wipFgItems.find((f: any) => cleanId(f.materialId || f.id || f._id) === targetClean);
-                if (wip) {
-                    return Number(wip.shopfloorWipQty) || 0;
+        const indexList = (list: any[], bucket: Map<string, number>) => {
+            for (let i = 0; i < (list || []).length; i++) {
+                const it = list[i];
+                const id = cleanIdHelper(it?.materialId || it?._id || it?.id);
+                if (!id) continue;
+                const qty = Number(it?.shopfloorWipQty) || 0;
+                bucket.set(id, qty);
+                if (!byType.any.has(id) || qty > (byType.any.get(id) || 0)) {
+                    byType.any.set(id, qty);
                 }
             }
-            const comp = (inHouseItems || []).find((f: any) => cleanId(f._id || f.id) === targetClean);
-            if (comp) {
-                return Number(comp.quantity ?? comp.currentStock ?? 0);
-            }
-            return 0;
-        }
-
-        // 2. Check inventoryList for RM / BO / Consumables in Main Store
-        if (inventoryList && inventoryList.length > 0) {
-            const inv = inventoryList.find((i: any) => {
-                const mId = typeof i.materialId === 'object' && i.materialId ? i.materialId._id : i.materialId;
-                return cleanId(mId) === targetClean || cleanId(i._id) === targetClean;
-            });
-            if (inv) {
-                if (inv.currentStock !== undefined) return Number(inv.currentStock) || 0;
-                if (inv.quantity !== undefined) return Number(inv.quantity) || 0;
-            }
-        }
-
-        // 3. Fallback to master collections for RM / BO / Consumables in Main Store
-        if (itemType === 'rm') {
-            const rm = (rawMaterials.length > 0 ? rawMaterials : materials).find((m: any) => cleanId(m._id || m.id) === targetClean);
-            if (rm) {
-                if (rm.quantity !== undefined) return Number(rm.quantity) || 0;
-                if (rm.currentStock !== undefined) return Number(rm.currentStock) || 0;
-            }
-        } else if (itemType === 'bo') {
-            const bo = (boughtOuts.length > 0 ? boughtOuts : materials).find((m: any) => cleanId(m._id || m.id) === targetClean);
-            if (bo) {
-                if (bo.quantity !== undefined) return Number(bo.quantity) || 0;
-                if (bo.currentStock !== undefined) return Number(bo.currentStock) || 0;
-            }
-        } else if (itemType === 'consumable') {
-            const cons = (effectiveConsumables || []).find((c: any) => cleanId(c._id || c.id) === targetClean);
-            if (cons) {
-                if (cons.quantity !== undefined) return Number(cons.quantity) || 0;
-                if (cons.currentStock !== undefined) return Number(cons.currentStock) || 0;
-            }
-        }
-        return 0;
-    }, [formData.jobWorkType, inventoryList, rawMaterials, boughtOuts, materials, inHouseItems, effectiveConsumables, wipRmItems, wipBoItems, wipFgItems]);
-
-    // Helper to get quantity originally sent in this DC (for initialData when editing)
-    const getInitialItemQuantity = useCallback((itemId: string): number => {
-        if (!initialData || !itemId) return 0;
-        const cleanId = (val: any) => {
-            if (!val) return '';
-            const s = typeof val === 'object' && val !== null ? (val._id || val.id || '') : String(val);
-            return s.includes('_') ? s.split('_').slice(1).join('_') : s;
         };
-        const targetClean = cleanId(itemId);
-        let totalQty = 0;
+        indexList(wipRmItems, byType.rm);
+        indexList(wipBoItems, byType.bo);
+        indexList(wipFgItems, byType.fg);
+        indexList(wipConsumableItems, byType.consumable);
+        return byType;
+    }, [wipRmItems, wipBoItems, wipFgItems, wipConsumableItems, cleanIdHelper]);
 
+    // O(1) Main Store Stock Lookup Index (eliminates O(N*M) inventoryList.filter inside option maps)
+    const mainStoreStockIndex = useMemo(() => {
+        const invMap = new Map<string, number>();
+        for (let i = 0; i < (inventoryList || []).length; i++) {
+            const inv = inventoryList[i];
+            const q = Number(inv?.currentStock !== undefined ? inv.currentStock : inv?.quantity) || 0;
+            const mId = typeof inv?.materialId === 'object' && inv?.materialId ? inv.materialId._id : inv?.materialId;
+            const cleanM = cleanIdHelper(mId);
+            const cleanDoc = cleanIdHelper(inv?._id);
+            if (cleanM) invMap.set(cleanM, Math.max(invMap.get(cleanM) ?? 0, q));
+            if (cleanDoc) invMap.set(cleanDoc, Math.max(invMap.get(cleanDoc) ?? 0, q));
+        }
+
+        const masterFallback = {
+            rm: new Map<string, number>(),
+            bo: new Map<string, number>(),
+            fg: new Map<string, number>(),
+            consumable: new Map<string, number>(),
+        };
+        const indexMaster = (list: any[], bucket: Map<string, number>) => {
+            for (let i = 0; i < (list || []).length; i++) {
+                const it = list[i];
+                const id = cleanIdHelper(it?._id || it?.id);
+                if (!id) continue;
+                const q = Number(it?.currentStock ?? it?.quantity ?? 0) || 0;
+                bucket.set(id, q);
+            }
+        };
+        indexMaster(rawMaterials.length > 0 ? rawMaterials : materials, masterFallback.rm);
+        indexMaster(boughtOuts.length > 0 ? boughtOuts : materials, masterFallback.bo);
+        indexMaster(inHouseItems || [], masterFallback.fg);
+        indexMaster(effectiveConsumables || [], masterFallback.consumable);
+
+        return { invMap, masterFallback };
+    }, [inventoryList, rawMaterials, boughtOuts, materials, inHouseItems, effectiveConsumables, cleanIdHelper]);
+
+    // O(1) Initial DC Item Quantity Map (for Edit mode)
+    const initialItemQtyMap = useMemo(() => {
+        const map = new Map<string, number>();
+        if (!initialData) return map;
+        const addQty = (rawItem: any, qty: any) => {
+            const q = Number(qty) || 0;
+            if (!rawItem || q <= 0) return;
+            const c = cleanIdHelper(rawItem);
+            if (c) map.set(c, (map.get(c) || 0) + q);
+        };
         if (initialData.operationMode === 'assembly' && Array.isArray((initialData as any).assemblyGroups)) {
             (initialData as any).assemblyGroups.forEach((grp: any) => {
-                (grp.items || []).forEach((it: any) => {
-                    const itClean = cleanId(it.item);
-                    if (itClean === targetClean || String(it.item) === String(itemId)) {
-                        totalQty += Number(it.quantitySent) || 0;
-                    }
-                });
+                (grp.items || []).forEach((it: any) => addQty(it.item, it.quantitySent));
             });
         }
-
         if (Array.isArray(initialData.items)) {
-            initialData.items.forEach((it: any) => {
-                const itClean = cleanId(it.item);
-                if (itClean === targetClean || String(it.item) === String(itemId)) {
-                    totalQty += Number(it.quantitySent) || 0;
-                }
-            });
+            initialData.items.forEach((it: any) => addQty(it.item, it.quantitySent));
         }
+        return map;
+    }, [initialData, cleanIdHelper]);
 
-        return totalQty;
-    }, [initialData]);
+    // Helper to get Shopfloor WIP stock for an item (O(1))
+    const getWipStockOnly = useCallback((itemId: string, itemType?: string): number => {
+        if (!itemId) return 0;
+        const targetClean = cleanIdHelper(itemId);
+        if (itemType === 'rm' && wipStockIndex.rm.has(targetClean)) return wipStockIndex.rm.get(targetClean)!;
+        if (itemType === 'bo' && wipStockIndex.bo.has(targetClean)) return wipStockIndex.bo.get(targetClean)!;
+        if (itemType === 'fg' && wipStockIndex.fg.has(targetClean)) return wipStockIndex.fg.get(targetClean)!;
+        if (itemType === 'consumable' && wipStockIndex.consumable.has(targetClean)) return wipStockIndex.consumable.get(targetClean)!;
+        return wipStockIndex.any.get(targetClean) ?? 0;
+    }, [wipStockIndex, cleanIdHelper]);
+
+    // Helper to get Main Store stock for an item (RM, BO, Consumable, or FG) (O(1))
+    const getMainStoreStockOnly = useCallback((itemId: string, itemType?: string): number => {
+        if (!itemId) return 0;
+        const targetClean = cleanIdHelper(itemId);
+        if (mainStoreStockIndex.invMap.has(targetClean)) {
+            return mainStoreStockIndex.invMap.get(targetClean)!;
+        }
+        if (itemType === 'fg') return mainStoreStockIndex.masterFallback.fg.get(targetClean) ?? 0;
+        if (itemType === 'rm') return mainStoreStockIndex.masterFallback.rm.get(targetClean) ?? 0;
+        if (itemType === 'bo') return mainStoreStockIndex.masterFallback.bo.get(targetClean) ?? 0;
+        if (itemType === 'consumable') return mainStoreStockIndex.masterFallback.consumable.get(targetClean) ?? 0;
+        return 0;
+    }, [mainStoreStockIndex, cleanIdHelper]);
+
+    // Helper to get available stock strictly for the active DC type (WIP-to-WIP -> Shopfloor WIP; Store flows -> Main Store)
+    const getItemStock = useCallback((itemId: string, itemType?: string): number => {
+        if (!itemId) return 0;
+        if (formData.jobWorkType === 'wip-to-wip') {
+            return getWipStockOnly(itemId, itemType);
+        }
+        return getMainStoreStockOnly(itemId, itemType);
+    }, [formData.jobWorkType, getWipStockOnly, getMainStoreStockOnly]);
+
+    // Helper to get quantity originally sent in this DC (O(1) for initialData when editing)
+    const getInitialItemQuantity = useCallback((itemId: string): number => {
+        if (!itemId || initialItemQtyMap.size === 0) return 0;
+        return initialItemQtyMap.get(cleanIdHelper(itemId)) ?? 0;
+    }, [initialItemQtyMap, cleanIdHelper]);
 
     // Helper to get effective available stock: Live stock + quantity already allocated in this DC (if editing)
     const getEffectiveAvailableStock = useCallback((itemId: string, itemType: string): number => {
@@ -398,11 +408,11 @@ export default function JobWorkForm({
         return Array.from(uniqueMap.values());
     }, [vendors, jobWorkSuppliers]);
 
-    // Item options for Raw Materials (RM) with live stock display (accounting for current DC in edit mode)
+    // Item options for Raw Materials (RM) with live Main Store stock display (accounting for current DC in edit mode)
     const rmOptions = useMemo(() => {
         const sourceList = rawMaterials.length > 0 ? rawMaterials : (materials || []).filter((m: any) => m.type !== 'bo' && m.itemType !== 'bo');
         return sourceList.map((m: any) => {
-            const liveStock = getItemStock(m._id, 'rm');
+            const liveStock = getMainStoreStockOnly(m._id, 'rm');
             const inDcQty = getInitialItemQuantity(m._id);
             const effectiveStock = liveStock + inDcQty;
             const unit = m.unit || (m as any).categoryId?.unit || 'PCS';
@@ -414,13 +424,13 @@ export default function JobWorkForm({
                 label: `${m.name || 'Raw Material'}${descSuffix} • Stock: ${effectiveStock} ${unit}${dcSuffix}`
             };
         });
-    }, [rawMaterials, materials, getItemStock, getInitialItemQuantity]);
+    }, [rawMaterials, materials, getMainStoreStockOnly, getInitialItemQuantity]);
 
-    // Item options for Bought Outs (BO) with live stock display (accounting for current DC in edit mode)
+    // Item options for Bought Outs (BO) with live Main Store stock display (accounting for current DC in edit mode)
     const boOptions = useMemo(() => {
         const sourceList = boughtOuts.length > 0 ? boughtOuts : (materials || []).filter((m: any) => m.type === 'bo' || m.itemType === 'bo');
         return sourceList.map((m: any) => {
-            const liveStock = getItemStock(m._id, 'bo');
+            const liveStock = getMainStoreStockOnly(m._id, 'bo');
             const inDcQty = getInitialItemQuantity(m._id);
             const effectiveStock = liveStock + inDcQty;
             const unit = m.unit || (m as any).categoryId?.unit || 'PCS';
@@ -432,7 +442,7 @@ export default function JobWorkForm({
                 label: `${m.name || 'Bought Out Item'}${descSuffix} • Stock: ${effectiveStock} ${unit}${dcSuffix}`
             };
         });
-    }, [boughtOuts, materials, getItemStock, getInitialItemQuantity]);
+    }, [boughtOuts, materials, getMainStoreStockOnly, getInitialItemQuantity]);
 
     // Item options for In-House / Finished Goods (FG) with live Shopfloor WIP stock display (accounting for current DC in edit mode)
     const fgOptions = useMemo(() => {
@@ -543,10 +553,36 @@ export default function JobWorkForm({
             });
     }, [wipFgItems, getInitialItemQuantity]);
 
-    // Item options for Consumables with live stock display (accounting for current DC in edit mode)
+    // Item options for WIP Consumables (Shopfloor WIP only)
+    const wipConsumableOptions = useMemo(() => {
+        return (wipConsumableItems || [])
+            .filter((c: any) => {
+                const targetId = c.materialId || c._id || c.id;
+                const wipQty = Number(c.shopfloorWipQty) || 0;
+                const inDcQty = getInitialItemQuantity(targetId);
+                return (wipQty + inDcQty) > 0;
+            })
+            .map((c: any) => {
+                const targetId = c.materialId || c._id || c.id;
+                const wipQty = Number(c.shopfloorWipQty) || 0;
+                const inDcQty = getInitialItemQuantity(targetId);
+                const effectiveStock = wipQty + inDcQty;
+                const unit = c.unit || 'PCS';
+                const nameStr = c.materialName || c.name || 'Consumable Item';
+                const desc = getItemDescription(c);
+                const descSuffix = desc ? ` — ${desc}` : '';
+                const dcSuffix = inDcQty > 0 ? ` (${inDcQty} in this DC)` : '';
+                return {
+                    value: targetId,
+                    label: `${nameStr}${descSuffix} • WIP Stock: ${effectiveStock} ${unit}${dcSuffix}`
+                };
+            });
+    }, [wipConsumableItems, getInitialItemQuantity]);
+
+    // Item options for Consumables with live Main Store stock display (accounting for current DC in edit mode)
     const consumableOptions = useMemo(() => {
         return (effectiveConsumables || []).map((c: any) => {
-            const liveStock = getItemStock(c._id, 'consumable');
+            const liveStock = getMainStoreStockOnly(c._id, 'consumable');
             const inDcQty = getInitialItemQuantity(c._id);
             const effectiveStock = liveStock + inDcQty;
             const unit = c.unit || (c as any).categoryId?.unit || 'PCS';
@@ -558,7 +594,7 @@ export default function JobWorkForm({
                 label: `${c.name || 'Consumable Item'}${descSuffix} • Stock: ${effectiveStock} ${unit}${dcSuffix}`
             };
         });
-    }, [effectiveConsumables, getItemStock, getInitialItemQuantity]);
+    }, [effectiveConsumables, getMainStoreStockOnly, getInitialItemQuantity]);
 
     // Unified materials dictionary for O(1) attribute lookup and auto-type detection
     const allMaterialsMap = useMemo(() => {
@@ -609,9 +645,13 @@ export default function JobWorkForm({
             const id = cleanId(w.materialId || w._id || w.id);
             if (id && !map.has(id)) map.set(id, { item: w, itemType: 'fg' });
         });
+        (wipConsumableItems || []).forEach((w: any) => {
+            const id = cleanId(w.materialId || w._id || w.id);
+            if (id && !map.has(id)) map.set(id, { item: w, itemType: 'consumable' });
+        });
 
         return map;
-    }, [rawMaterials, boughtOuts, materials, effectiveConsumables, inHouseItems, wipRmItems, wipBoItems, wipFgItems]);
+    }, [rawMaterials, boughtOuts, materials, effectiveConsumables, inHouseItems, wipRmItems, wipBoItems, wipFgItems, wipConsumableItems]);
 
     // Unified Outward Material Options list for SearchableSelect across ALL categories (RM, BO, Consumables, FG)
     const unifiedOutwardOptions = useMemo(() => {
@@ -629,7 +669,7 @@ export default function JobWorkForm({
             wipRmOptions.forEach(opt => addOption(opt.value, `[RM] ${opt.label.replace(/^\[.*?\]\s*/, '')}`));
             wipBoOptions.forEach(opt => addOption(opt.value, `[BO] ${opt.label.replace(/^\[.*?\]\s*/, '')}`));
             wipFgOutwardOptions.forEach(opt => addOption(opt.value, `[FG] ${opt.label.replace(/^\[.*?\]\s*/, '')}`));
-            consumableOptions.forEach(opt => addOption(opt.value, `[Consumable] ${opt.label.replace(/^\[.*?\]\s*/, '')}`));
+            wipConsumableOptions.forEach(opt => addOption(opt.value, `[Consumable] ${opt.label.replace(/^\[.*?\]\s*/, '')}`));
         } else {
             rmOptions.forEach(opt => addOption(opt.value, `[RM] ${opt.label.replace(/^\[.*?\]\s*/, '')}`));
             boOptions.forEach(opt => addOption(opt.value, `[BO] ${opt.label.replace(/^\[.*?\]\s*/, '')}`));
@@ -638,7 +678,27 @@ export default function JobWorkForm({
         }
 
         return list;
-    }, [formData.jobWorkType, rmOptions, boOptions, consumableOptions, fgOptions, wipRmOptions, wipBoOptions, wipFgOutwardOptions]);
+    }, [formData.jobWorkType, rmOptions, boOptions, consumableOptions, fgOptions, wipRmOptions, wipBoOptions, wipFgOutwardOptions, wipConsumableOptions]);
+
+    // Unified Expected Return Options across ALL Master categories (RM, BO, Consumables, FG) — no WIP stock required
+    const unifiedReturnMasterOptions = useMemo(() => {
+        const list: { value: string; label: string }[] = [];
+        const seen = new Set<string>();
+
+        const addOption = (val: string, label: string) => {
+            if (val && !seen.has(String(val))) {
+                seen.add(String(val));
+                list.push({ value: String(val), label });
+            }
+        };
+
+        rmOptions.forEach(opt => addOption(opt.value, `[RM] ${opt.label.replace(/^\[.*?\]\s*/, '')}`));
+        boOptions.forEach(opt => addOption(opt.value, `[BO] ${opt.label.replace(/^\[.*?\]\s*/, '')}`));
+        consumableOptions.forEach(opt => addOption(opt.value, `[Consumable] ${opt.label.replace(/^\[.*?\]\s*/, '')}`));
+        fgOptions.forEach(opt => addOption(opt.value, `[FG] ${opt.label.replace(/^\[.*?\]\s*/, '')}`));
+
+        return list;
+    }, [rmOptions, boOptions, consumableOptions, fgOptions]);
 
     const [fetchedMrpPlans, setFetchedMrpPlans] = useState<any[]>([]);
 
@@ -1038,6 +1098,7 @@ export default function JobWorkForm({
                         processType: 'Machining',
                         unitPrice: 0,
                         description: '',
+                        isSameItemReturning: true,
                         returningItems: [
                             {
                                 receivedItem: '',
@@ -1125,7 +1186,7 @@ export default function JobWorkForm({
                 defaultSentType = (item.itemType === 'bo' || item.itemType === 'fg' || item.itemType === 'rm') ? item.itemType : 'rm';
             }
 
-            const isSame = isWipToWip ? (item.isSameItemReturning !== undefined ? item.isSameItemReturning : true) : Boolean(item.isSameItemReturning);
+            const isSame = item.isSameItemReturning !== false;
 
             let updatedRetItems = (item.returningItems || []).map(r => {
                 let retType = r.receivedItemType || 'rm';
@@ -1342,22 +1403,13 @@ export default function JobWorkForm({
         const currentRet = { ...newRetList[retIdx], [field]: value };
 
         if (field === 'receivedItem') {
-            const selectedId = value;
-            const type = currentRet.receivedItemType;
-            let found: any = null;
-            if (type === 'rm') {
-                found = [...wipRmItems, ...(rawMaterials.length > 0 ? rawMaterials : materials)].find((m: any) => String(m._id || m.materialId || m.id) === String(selectedId));
-            } else if (type === 'bo') {
-                found = [...wipBoItems, ...(boughtOuts.length > 0 ? boughtOuts : materials)].find((m: any) => String(m._id || m.materialId || m.id) === String(selectedId));
-            } else if (type === 'fg') {
-                const sourceList = [...wipFgItems, ...(inHouseItems || [])];
-                found = sourceList.find((i: any) => 
-                    String(i.materialId) === String(selectedId) || 
-                    String(i.id) === String(selectedId) || 
-                    String(i._id) === String(selectedId)
-                );
-            }
-            if (found) {
+            const selectedId = String(value || '').trim();
+            const cleanSelectedId = selectedId.includes('_') ? selectedId.split('_').slice(1).join('_') : selectedId;
+            const unifiedMatch = allMaterialsMap.get(cleanSelectedId) || allMaterialsMap.get(selectedId);
+
+            if (unifiedMatch) {
+                const found = unifiedMatch.item;
+                currentRet.receivedItemType = unifiedMatch.itemType;
                 currentRet.receivedItemName = found.materialName || found.name || found.componentName || 'Returning Material';
                 currentRet.receivingUnit = found.unit || (found as any).categoryId?.unit || 'PCS';
                 currentRet.description = found.descriptions || found.description || found.specification || '';
@@ -1368,9 +1420,10 @@ export default function JobWorkForm({
                 currentRet.selectedUnit = currentRet.receivingUnit;
                 const priQty = Number(currentRet.quantityToBeReceived) || 1;
                 currentRet.secondaryQuantityToBeReceived = hasSec ? parseFloat((priQty * currentRet.conversionFactor).toFixed(4)) : 0;
-            } else if (value) {
-                currentRet.receivedItemName = String(value);
+            } else if (selectedId) {
+                currentRet.receivedItemName = selectedId;
                 currentRet.receivingUnit = currentRet.receivingUnit || 'PCS';
+                currentRet.receivedItemType = currentRet.receivedItemType || (formData.jobWorkType === 'store-conversion' ? 'rm' : 'fg');
             }
         }
 
@@ -1697,42 +1750,27 @@ export default function JobWorkForm({
         };
 
         if (field === 'item') {
-            const selectedId = value;
-            const sourceList = [...wipFgItems, ...(inHouseItems || [])];
-            const foundFg = sourceList.find((i: any) => 
-                String(i.materialId) === String(selectedId) || 
-                String(i.id) === String(selectedId) || 
-                String(i._id) === String(selectedId)
-            );
-            if (foundFg) {
-                currentOut.itemName = foundFg.materialName || foundFg.name || foundFg.componentName || 'Assembled Product';
-                currentOut.receivingUnit = foundFg.unit || 'PCS';
-                currentOut.itemType = 'fg';
-                const hasSec = Boolean(foundFg.hasSecondaryUnit || (foundFg.secondaryUnit && Number(foundFg.conversionFactor) > 0));
+            const selectedId = String(value || '').trim();
+            const cleanSelectedId = selectedId.includes('_') ? selectedId.split('_').slice(1).join('_') : selectedId;
+            const unifiedMatch = allMaterialsMap.get(cleanSelectedId) || allMaterialsMap.get(selectedId);
+
+            if (unifiedMatch) {
+                const found = unifiedMatch.item;
+                currentOut.itemName = found.materialName || found.name || found.componentName || 'Assembled Product';
+                currentOut.receivingUnit = found.unit || (found as any).categoryId?.unit || 'PCS';
+                currentOut.itemType = unifiedMatch.itemType;
+                currentOut.description = found.descriptions || found.description || found.specification || '';
+                const hasSec = Boolean(found.hasSecondaryUnit || (found.secondaryUnit && Number(found.conversionFactor) > 0));
                 currentOut.hasSecondaryUnit = hasSec;
-                currentOut.secondaryUnit = foundFg.secondaryUnit || '';
-                currentOut.conversionFactor = Number(foundFg.conversionFactor) || 1;
+                currentOut.secondaryUnit = found.secondaryUnit || '';
+                currentOut.conversionFactor = Number(found.conversionFactor) || 1;
                 currentOut.selectedUnit = currentOut.receivingUnit;
                 const priQty = Number(currentOut.quantityToBeReceived) || 1;
                 currentOut.secondaryQuantityToBeReceived = hasSec ? parseFloat((priQty * currentOut.conversionFactor).toFixed(4)) : 0;
-            } else {
-                const foundMat = [...rawMaterials, ...boughtOuts, ...(materials || [])].find((m: any) => String(m._id) === String(selectedId));
-                if (foundMat) {
-                    currentOut.itemName = foundMat.name || 'Converted Material';
-                    currentOut.receivingUnit = foundMat.unit || (foundMat as any).categoryId?.unit || 'PCS';
-                    currentOut.itemType = (foundMat.type === 'bo' || foundMat.itemType === 'bo') ? 'bo' : 'rm';
-                    const hasSec = Boolean(foundMat.hasSecondaryUnit || (foundMat.secondaryUnit && Number(foundMat.conversionFactor) > 0));
-                    currentOut.hasSecondaryUnit = hasSec;
-                    currentOut.secondaryUnit = foundMat.secondaryUnit || '';
-                    currentOut.conversionFactor = Number(foundMat.conversionFactor) || 1;
-                    currentOut.selectedUnit = currentOut.receivingUnit;
-                    const priQty = Number(currentOut.quantityToBeReceived) || 1;
-                    currentOut.secondaryQuantityToBeReceived = hasSec ? parseFloat((priQty * currentOut.conversionFactor).toFixed(4)) : 0;
-                } else if (value) {
-                    currentOut.itemName = String(value);
-                    currentOut.receivingUnit = currentOut.receivingUnit || 'PCS';
-                    currentOut.itemType = formData.jobWorkType === 'store-conversion' ? 'rm' : 'fg';
-                }
+            } else if (selectedId) {
+                currentOut.itemName = selectedId;
+                currentOut.receivingUnit = currentOut.receivingUnit || 'PCS';
+                currentOut.itemType = formData.jobWorkType === 'store-conversion' ? 'rm' : 'fg';
             }
         }
 
@@ -1948,7 +1986,7 @@ export default function JobWorkForm({
                     processAmount: 0,
                     unitPrice: 0,
                     description: '',
-                    isSameItemReturning: isWipToWip,
+                    isSameItemReturning: true,
                     returningItems: [
                         {
                             receivedItem: '',
@@ -2059,10 +2097,20 @@ export default function JobWorkForm({
                             } else if (it.item) {
                                 const availStock = getEffectiveAvailableStock(it.item, it.itemType);
                                 const reqQty = Number(it.quantitySent) || 0;
-                                if (availStock <= 0) {
-                                    errors[`grp_${g}_item_${i}_quantitySent`] = `Out of stock`;
-                                } else if (reqQty > availStock) {
-                                    errors[`grp_${g}_item_${i}_quantitySent`] = `Exceeds stock (${availStock})`;
+                                if (availStock <= 0 || reqQty > availStock) {
+                                    const isWip = formData.jobWorkType === 'wip-to-wip';
+                                    const otherStock = isWip
+                                        ? getMainStoreStockOnly(it.item, it.itemType)
+                                        : getWipStockOnly(it.item, it.itemType);
+                                    if (otherStock > 0) {
+                                        errors[`grp_${g}_item_${i}_quantitySent`] = isWip
+                                            ? `${it.itemName || 'Item'}: Shopfloor WIP has ${availStock}, but Main Store has ${otherStock} — switch DC type to Store-to-WIP or RM Conversion`
+                                            : `${it.itemName || 'Item'}: Main Store has ${availStock}, but Shopfloor WIP has ${otherStock} — switch DC type to WIP-to-WIP`;
+                                    } else if (availStock <= 0) {
+                                        errors[`grp_${g}_item_${i}_quantitySent`] = `Out of stock`;
+                                    } else {
+                                        errors[`grp_${g}_item_${i}_quantitySent`] = `Exceeds stock (${availStock})`;
+                                    }
                                 }
                             }
                         }
@@ -2090,10 +2138,20 @@ export default function JobWorkForm({
                     const availStock = getEffectiveAvailableStock(item.item, item.itemType);
                     const reqQty = Number(item.quantitySent) || 0;
 
-                    if (availStock <= 0) {
-                        errors[`item_${i}_quantitySent`] = `Out of stock (Avail: 0)`;
-                    } else if (reqQty > availStock) {
-                        errors[`item_${i}_quantitySent`] = `Exceeds stock (Avail: ${availStock})`;
+                    if (availStock <= 0 || reqQty > availStock) {
+                        const isWip = formData.jobWorkType === 'wip-to-wip';
+                        const otherStock = isWip
+                            ? getMainStoreStockOnly(item.item, item.itemType)
+                            : getWipStockOnly(item.item, item.itemType);
+                        if (otherStock > 0) {
+                            errors[`item_${i}_quantitySent`] = isWip
+                                ? `${item.itemName || 'Item'}: Shopfloor WIP has ${availStock}, but Main Store has ${otherStock} — switch DC type to Store-to-WIP or RM Conversion`
+                                : `${item.itemName || 'Item'}: Main Store has ${availStock}, but Shopfloor WIP has ${otherStock} — switch DC type to WIP-to-WIP`;
+                        } else if (availStock <= 0) {
+                            errors[`item_${i}_quantitySent`] = `Out of stock (Avail: 0)`;
+                        } else {
+                            errors[`item_${i}_quantitySent`] = `Exceeds stock (Avail: ${availStock})`;
+                        }
                     }
                 }
 
@@ -2118,6 +2176,8 @@ export default function JobWorkForm({
 
         if (Object.keys(errors).length > 0) {
             setFormErrors(errors);
+            setServerError(null);
+            formScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
             const targetForm = e.currentTarget as HTMLElement;
             if (targetForm) {
                 setTimeout(() => {
@@ -2131,6 +2191,7 @@ export default function JobWorkForm({
         }
 
         setFormErrors({});
+        setServerError(null);
 
         try {
             setLoading(true);
@@ -2197,7 +2258,9 @@ export default function JobWorkForm({
             onSuccess();
         } catch (err: any) {
             console.error(err);
-            onError(err.message || 'Failed to save Job Work Challan');
+            const errMsg = err?.message || 'Failed to save Job Work Challan';
+            setServerError(errMsg);
+            formScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
         } finally {
             setLoading(false);
         }
@@ -2304,25 +2367,67 @@ export default function JobWorkForm({
                     </button>
                 </div>
 
-                {/* Form Body */}
-                <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4">
-                    
-                    {/* Visual Error Summary Alert Banner */}
-                    {Object.keys(formErrors).length > 0 && (
-                        <div className="p-3 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/80 rounded-xl flex items-center justify-between gap-2.5 text-rose-800 dark:text-rose-300 animate-in fade-in duration-150 shadow-2xs">
-                            <div className="flex items-center gap-2">
-                                <AlertCircle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
-                                <span className="text-xs font-bold">
-                                    {initialData 
-                                        ? `Please correct the highlighted field${Object.keys(formErrors).length > 1 ? 's' : ''} before updating Challan.` 
-                                        : `Please fill in the highlighted compulsory field${Object.keys(formErrors).length > 1 ? 's' : ''} before creating Challan.`}
-                                </span>
+                {/* Pinned Top Error Banner (Always Visible Above Scrollable Form Body) */}
+                {(serverError || Object.keys(formErrors).length > 0) && (
+                    <div className="flex-shrink-0 px-4 sm:px-5 pt-3 pb-2 bg-white dark:bg-slate-900 border-b border-rose-200/80 dark:border-rose-900/60 space-y-2 z-20">
+                        {serverError && (
+                            <div className="p-3 bg-rose-50 dark:bg-rose-950/60 border border-rose-300 dark:border-rose-800 rounded-xl flex items-start justify-between gap-2.5 text-rose-900 dark:text-rose-200 animate-in fade-in duration-150 shadow-xs">
+                                <div className="flex items-start gap-2 min-w-0">
+                                    <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
+                                    <div className="text-xs font-bold leading-relaxed break-words">
+                                        {serverError}
+                                    </div>
+                                </div>
+                                <button
+                                    type="button"
+                                    onClick={() => setServerError(null)}
+                                    className="p-1 rounded-lg text-rose-500 hover:text-rose-700 hover:bg-rose-100 dark:hover:bg-rose-900/50 transition-colors shrink-0 cursor-pointer"
+                                    title="Dismiss error"
+                                >
+                                    <X size={14} />
+                                </button>
                             </div>
-                            <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-rose-200 dark:bg-rose-900 text-rose-900 dark:text-rose-200">
-                                {Object.keys(formErrors).length} required
-                            </span>
-                        </div>
-                    )}
+                        )}
+                        {Object.keys(formErrors).length > 0 && (
+                            <div className="p-3 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/80 rounded-xl flex items-start justify-between gap-2.5 text-rose-800 dark:text-rose-300 animate-in fade-in duration-150 shadow-2xs">
+                                <div className="flex items-start gap-2 min-w-0">
+                                    <AlertCircle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
+                                    <div className="text-xs font-bold space-y-0.5">
+                                        <div>
+                                            {initialData 
+                                                ? `Please correct the highlighted field${Object.keys(formErrors).length > 1 ? 's' : ''} before updating Challan:` 
+                                                : `Please fix the highlighted issue${Object.keys(formErrors).length > 1 ? 's' : ''} before creating Challan:`}
+                                        </div>
+                                        <ul className="list-disc list-inside text-[11px] font-semibold text-rose-700 dark:text-rose-300 space-y-0.5">
+                                            {Array.from(new Set(Object.values(formErrors))).slice(0, 4).map((msg, idx) => (
+                                                <li key={idx}>{msg}</li>
+                                            ))}
+                                            {Object.values(formErrors).length > 4 && (
+                                                <li>+{Object.values(formErrors).length - 4} more issue(s)</li>
+                                            )}
+                                        </ul>
+                                    </div>
+                                </div>
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                    <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-rose-200 dark:bg-rose-900 text-rose-900 dark:text-rose-200">
+                                        {Object.keys(formErrors).length} {Object.keys(formErrors).length === 1 ? 'issue' : 'issues'}
+                                    </span>
+                                    <button
+                                        type="button"
+                                        onClick={() => setFormErrors({})}
+                                        className="p-1 rounded-lg text-rose-500 hover:text-rose-700 hover:bg-rose-100 dark:hover:bg-rose-900/50 transition-colors cursor-pointer"
+                                        title="Dismiss"
+                                    >
+                                        <X size={14} />
+                                    </button>
+                                </div>
+                            </div>
+                        )}
+                    </div>
+                )}
+
+                {/* Form Body */}
+                <form ref={formScrollRef} onSubmit={handleSubmit} className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4">
 
                     {/* Segmented Returnable DC Type Bar with Clear Direction Subtitles */}
                     <div className="grid grid-cols-1 sm:grid-cols-3 p-1.5 bg-slate-100 dark:bg-slate-800/80 rounded-xl border border-slate-200 dark:border-slate-700 gap-1.5 relative">
@@ -2969,7 +3074,7 @@ export default function JobWorkForm({
                                                         )}
                                                     </label>
                                                     <SearchableSelect
-                                                        options={formData.jobWorkType === 'store-conversion' ? [...rmOptions, ...boOptions] : fgOptions}
+                                                        options={unifiedReturnMasterOptions}
                                                         value={group.assemblyOutputItem?.item || ''}
                                                         hasError={!!formErrors[`grp_${grpIdx}_output_item`]}
                                                         allowCustom={true}
@@ -2977,7 +3082,7 @@ export default function JobWorkForm({
                                                             handleGroupAssemblyOutputChange(grpIdx, 'item', val);
                                                             if (val) clearError(`grp_${grpIdx}_output_item`);
                                                         }}
-                                                        placeholder="Select or enter assembled / welded item..."
+                                                        placeholder="Search any master item (RM, BO, Consumable, FG)..."
                                                     />
                                                 </div>
 
@@ -3464,73 +3569,31 @@ export default function JobWorkForm({
                                                                     key={retIdx}
                                                                     className="grid grid-cols-1 sm:grid-cols-12 gap-2 p-2.5 bg-indigo-50/30 dark:bg-indigo-950/20 rounded-lg border border-indigo-100 dark:border-indigo-900/40 items-end"
                                                                 >
-                                                                    {/* Return Type */}
-                                                                    <div className="sm:col-span-3 lg:col-span-2">
-                                                                        <label className="block text-[10px] font-semibold text-slate-500 mb-1">
-                                                                            Return Type
-                                                                        </label>
-                                                                        <div className="flex bg-white dark:bg-slate-900 p-0.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold">
-                                                                            {isStoreConversion ? (
-                                                                                <button
-                                                                                    type="button"
-                                                                                    className="flex-1 py-1 rounded-md bg-blue-600 text-white font-bold cursor-default text-center text-[11px] whitespace-nowrap"
-                                                                                >
-                                                                                    🔵 RM
-                                                                                </button>
-                                                                            ) : isWipToWip ? (
-                                                                                <>
-                                                                                    <button
-                                                                                        type="button"
-                                                                                        onClick={() => handleReturningItemChange(itemIdx, retIdx, 'receivedItemType', 'rm')}
-                                                                                        className={`flex-1 py-1 rounded-md text-[10px] font-bold transition-all cursor-pointer ${
-                                                                                            (retItem.receivedItemType || 'rm') === 'rm'
-                                                                                                ? 'bg-blue-600 text-white shadow-xs'
-                                                                                                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-                                                                                        }`}
-                                                                                        title="Raw Material Return"
-                                                                                    >
-                                                                                        🔵 RM
-                                                                                    </button>
-                                                                                    <button
-                                                                                        type="button"
-                                                                                        onClick={() => handleReturningItemChange(itemIdx, retIdx, 'receivedItemType', 'bo')}
-                                                                                        className={`flex-1 py-1 rounded-md text-[10px] font-bold transition-all cursor-pointer ${
-                                                                                            retItem.receivedItemType === 'bo'
-                                                                                                ? 'bg-emerald-600 text-white shadow-xs'
-                                                                                                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-                                                                                        }`}
-                                                                                        title="Bought Out Return"
-                                                                                    >
-                                                                                        🟢 BO
-                                                                                    </button>
-                                                                                    <button
-                                                                                        type="button"
-                                                                                        onClick={() => handleReturningItemChange(itemIdx, retIdx, 'receivedItemType', 'fg')}
-                                                                                        className={`flex-1 py-1 rounded-md text-[10px] font-bold transition-all cursor-pointer ${
-                                                                                            retItem.receivedItemType === 'fg'
-                                                                                                ? 'bg-purple-600 text-white shadow-xs'
-                                                                                                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-                                                                                        }`}
-                                                                                        title="Finished Good / Component Return"
-                                                                                    >
-                                                                                        🟣 FG
-                                                                                    </button>
-                                                                                </>
-                                                                            ) : (
-                                                                                <button
-                                                                                    type="button"
-                                                                                    className="flex-1 py-1 rounded-md bg-purple-600 text-white font-bold cursor-default text-center text-[11px] whitespace-nowrap"
-                                                                                >
-                                                                                    🟣 WIP FG
-                                                                                </button>
-                                                                            )}
-                                                                        </div>
-                                                                    </div>
-
-                                                                    {/* Return Item Selector */}
-                                                                    <div className="sm:col-span-4 lg:col-span-3" data-has-error={!!formErrors[`item_${itemIdx}_ret_${retIdx}_item`]}>
+                                                                    {/* Unified Master Return Item Selector (RM, BO, Consumable, FG — no type buttons or WIP stock requirement) */}
+                                                                    <div className="sm:col-span-7 lg:col-span-5" data-has-error={!!formErrors[`item_${itemIdx}_ret_${retIdx}_item`]}>
                                                                         <label className="block text-[10px] font-semibold text-slate-500 mb-1 flex items-center justify-between">
-                                                                            <span>Returning Item <span className="text-red-500">*</span></span>
+                                                                            <span className="flex items-center gap-1.5">
+                                                                                <span>Returning Item <span className="text-red-500">*</span></span>
+                                                                                {retItem.receivedItem && (
+                                                                                    <span className={`px-1.5 py-0.2 rounded text-[9px] font-extrabold border ${
+                                                                                        retItem.receivedItemType === 'bo'
+                                                                                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800'
+                                                                                            : retItem.receivedItemType === 'consumable'
+                                                                                            ? 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800'
+                                                                                            : retItem.receivedItemType === 'fg'
+                                                                                            ? 'bg-purple-50 text-purple-700 border-purple-200 dark:bg-purple-950/60 dark:text-purple-300 dark:border-purple-800'
+                                                                                            : 'bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-950/60 dark:text-blue-300 dark:border-blue-800'
+                                                                                    }`}>
+                                                                                        {retItem.receivedItemType === 'bo'
+                                                                                            ? '🟢 BO'
+                                                                                            : retItem.receivedItemType === 'consumable'
+                                                                                            ? '🟡 Consumable'
+                                                                                            : retItem.receivedItemType === 'fg'
+                                                                                            ? '🟣 FG'
+                                                                                            : '🔵 RM'}
+                                                                                    </span>
+                                                                                )}
+                                                                            </span>
                                                                             {formErrors[`item_${itemIdx}_ret_${retIdx}_item`] && (
                                                                                 <span className="text-[10px] text-rose-600 dark:text-rose-400 font-bold">
                                                                                     {formErrors[`item_${itemIdx}_ret_${retIdx}_item`]}
@@ -3538,11 +3601,7 @@ export default function JobWorkForm({
                                                                             )}
                                                                         </label>
                                                                         <SearchableSelect
-                                                                            options={
-                                                                                retItem.receivedItemType === 'rm' ? (isWipToWip && wipRmOptions.length > 0 ? wipRmOptions : rmOptions) :
-                                                                                retItem.receivedItemType === 'bo' ? (isWipToWip && wipBoOptions.length > 0 ? wipBoOptions : boOptions) :
-                                                                                fgOptions
-                                                                            }
+                                                                            options={unifiedReturnMasterOptions}
                                                                             value={retItem.receivedItem || ''}
                                                                             hasError={!!formErrors[`item_${itemIdx}_ret_${retIdx}_item`]}
                                                                             allowCustom={true}
@@ -3550,7 +3609,7 @@ export default function JobWorkForm({
                                                                                 handleReturningItemChange(itemIdx, retIdx, 'receivedItem', val);
                                                                                 if (val) clearError(`item_${itemIdx}_ret_${retIdx}_item`);
                                                                             }}
-                                                                            placeholder="Select Returning Item..."
+                                                                            placeholder="Search any master item (RM, BO, Consumable, FG)..."
                                                                         />
                                                                         {retItem.description && (
                                                                             <div className="text-[10px] text-slate-500 italic mt-0.5 line-clamp-1">
