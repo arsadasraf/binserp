@@ -103,10 +103,10 @@ export default function UnifiedGrnHistoryTable({ onEdit, onDelete, initialTypeFi
     }
   }, []);
 
-  // Live 1-second ticking timer for dynamic edit/delete countdown
+  // Periodic 30-second countdown timer (avoids 1-second full-table re-renders)
   const [nowTime, setNowTime] = useState(Date.now());
   React.useEffect(() => {
-    const timer = setInterval(() => setNowTime(Date.now()), 1000);
+    const timer = setInterval(() => setNowTime(Date.now()), 30000);
     return () => clearInterval(timer);
   }, []);
 

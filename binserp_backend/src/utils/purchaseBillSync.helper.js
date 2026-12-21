@@ -1,5 +1,5 @@
 import mongoose from "mongoose";
-import { purchaseBillSchema } from "../models/purchase/purchaseBill.model.js";
+import { purchaseBillSchema, purchaseOrderSchema } from "../models/purchase/index.js";
 import { grnSchema } from "../models/store/grn.model.js";
 
 const COMMERCIAL_TYPES = ["rm", "raw-material", "bo", "bought-out", "consumable", "consumables", "commercial"];
@@ -121,6 +121,37 @@ export const syncGRNToPurchaseBill = async (req, grn, action = "update", options
       return null;
     }
 
+    // Auto-inherit MRP linkage from linked PO when creating or if bill has no MRP yet
+    let inheritedMrpPlanId = bill?.mrpPlanId || null;
+    let inheritedMrpNumber = bill?.mrpNumber || "";
+    if (!inheritedMrpPlanId && !inheritedMrpNumber && (grn.purchaseOrder || grn.poNumber)) {
+      try {
+        const PurchaseOrder = req?.getModel
+          ? req.getModel("PurchaseOrder", purchaseOrderSchema)
+          : mongoose.models.PurchaseOrder;
+        if (PurchaseOrder) {
+          const poOr = [];
+          if (grn.purchaseOrder && mongoose.Types.ObjectId.isValid(String(grn.purchaseOrder))) {
+            poOr.push({ _id: grn.purchaseOrder });
+          }
+          if (grn.poNumber && String(grn.poNumber).trim()) {
+            poOr.push({ poNumber: String(grn.poNumber).trim() });
+          }
+          if (poOr.length > 0) {
+            const linkedPo = await PurchaseOrder.findOne({ company: companyId, $or: poOr })
+              .select("mrpPlanId mrpNumber")
+              .lean();
+            if (linkedPo) {
+              inheritedMrpPlanId = linkedPo.mrpPlanId || null;
+              inheritedMrpNumber = linkedPo.mrpNumber || "";
+            }
+          }
+        }
+      } catch (poLookupErr) {
+        console.warn("[purchaseBillSync] Optional PO MRP lookup warning:", poLookupErr.message);
+      }
+    }
+
     const billDate = grn.date ? new Date(grn.date) : new Date();
 
     if (bill) {
@@ -207,6 +238,8 @@ export const syncGRNToPurchaseBill = async (req, grn, action = "update", options
         grnCategory: normalizedCategory,
         poNumber: grn.poNumber || "",
         poReference: grn.poReference || "",
+        mrpPlanId: inheritedMrpPlanId || null,
+        mrpNumber: inheritedMrpNumber || "",
         items,
         subtotal,
         taxRate,

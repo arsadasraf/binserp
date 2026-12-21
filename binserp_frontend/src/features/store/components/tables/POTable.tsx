@@ -122,7 +122,7 @@ const formatNoteTime = (d: string | Date): string => {
     }
 };
 
-export default function POTable({ data = [], onEdit, onDelete, onCreatePO, vendors = [], materials = [], companyInfo, onStatusChange }: POTableProps) {
+export default function POTable({ data = [], onEdit, onDelete, onCreatePO, vendors = [], materials = [], companyInfo, onStatusChange, onRefresh }: POTableProps) {
     const [isImportModalOpen, setIsImportModalOpen] = useState(false);
     const [selectedPoPreview, setSelectedPoPreview] = useState<any | null>(null);
     const [searchTerm, setSearchTerm] = useState('');
@@ -215,6 +215,7 @@ export default function POTable({ data = [], onEdit, onDelete, onCreatePO, vendo
     const [poTypeFilter, setPoTypeFilter] = useState<'all' | 'standard' | 'jobwork' | 'service'>('all');
     const [colFilterType, setColFilterType] = useState<string[]>([]);
     const [colFilterVendor, setColFilterVendor] = useState<string[]>([]);
+    const [colFilterMrp, setColFilterMrp] = useState<string[]>([]);
     const [colFilterStatus, setColFilterStatus] = useState<string[]>([]);
     const [tableSortConfig, setTableSortConfig] = useState<{ key: string; direction: 'asc' | 'desc' } | null>(null);
 
@@ -391,12 +392,15 @@ export default function POTable({ data = [], onEdit, onDelete, onCreatePO, vendo
         }
     }, [companyInfo]);
 
-    // Live 1-second ticking timer for 24h edit/delete countdown
+    // Periodic 30-second countdown timer (pauses while modals are open to prevent UI lag)
     const [nowTime, setNowTime] = useState(Date.now());
+    const isPoModalActive = Boolean(selectedPoPreview || linkingPO || isImportModalOpen);
     useEffect(() => {
-        const timer = setInterval(() => setNowTime(Date.now()), 1000);
+        if (isPoModalActive) return;
+        setNowTime(Date.now());
+        const timer = setInterval(() => setNowTime(Date.now()), 30000);
         return () => clearInterval(timer);
-    }, []);
+    }, [isPoModalActive]);
 
     const { getPolicyHours } = useTimeLockPolicy();
 
@@ -776,6 +780,7 @@ export default function POTable({ data = [], onEdit, onDelete, onCreatePO, vendo
             }
 
             setLinkingPO(null);
+            onRefresh?.();
             showSuccessToast("MRP Plan linked successfully");
         } catch (e: any) {
             console.error("Failed to save MRP link:", e);
@@ -820,6 +825,7 @@ export default function POTable({ data = [], onEdit, onDelete, onCreatePO, vendo
             }
 
             setLinkingPO(null);
+            onRefresh?.();
             showSuccessToast("MRP Plan unlinked successfully");
         } catch (e: any) {
             console.error("Failed to unlink MRP Plan:", e);
@@ -1001,9 +1007,12 @@ export default function POTable({ data = [], onEdit, onDelete, onCreatePO, vendo
                 matchType = colFilterType.includes(catLabel) || colFilterType.includes(cat);
             }
 
-            return matchSearch && matchStatus && matchVendor && matchType;
+            const mrpFilterLabel = mrpNo || 'No MRP';
+            const matchMrp = colFilterMrp.length === 0 || colFilterMrp.includes(mrpFilterLabel);
+
+            return matchSearch && matchStatus && matchVendor && matchType && matchMrp;
         });
-    }, [poTypeFilteredData, searchTerm, colFilterStatus, colFilterVendor, colFilterType, localMrpMap]);
+    }, [poTypeFilteredData, searchTerm, colFilterStatus, colFilterVendor, colFilterType, colFilterMrp, localMrpMap]);
 
     // 3. Sorted Dataset
     const sortedData = useMemo(() => {
@@ -1018,6 +1027,9 @@ export default function POTable({ data = [], onEdit, onDelete, onCreatePO, vendo
             } else if (key === 'vendorName') {
                 aVal = getVendorNameStr(a).toLowerCase();
                 bVal = getVendorNameStr(b).toLowerCase();
+            } else if (key === 'mrp') {
+                aVal = (getResolvedMrp(a) || 'zzz').toLowerCase();
+                bVal = (getResolvedMrp(b) || 'zzz').toLowerCase();
             } else if (key === 'status') {
                 aVal = (a.status || 'Released').toLowerCase();
                 bVal = (b.status || 'Released').toLowerCase();
@@ -1048,7 +1060,7 @@ export default function POTable({ data = [], onEdit, onDelete, onCreatePO, vendo
     const totalPages = Math.max(1, Math.ceil(sortedData.length / pageSize));
     useEffect(() => {
         setCurrentPage(1);
-    }, [searchTerm, poTypeFilter, dateMode, selectedDay, selectedMonth, selectedYear, startDate, endDate, colFilterType, colFilterVendor, colFilterStatus, tableSortConfig, pageSize]);
+    }, [searchTerm, poTypeFilter, dateMode, selectedDay, selectedMonth, selectedYear, startDate, endDate, colFilterType, colFilterVendor, colFilterMrp, colFilterStatus, tableSortConfig, pageSize]);
     useEffect(() => {
         if (currentPage > totalPages) setCurrentPage(1);
     }, [sortedData.length, totalPages, currentPage]);
@@ -1730,6 +1742,18 @@ export default function POTable({ data = [], onEdit, onDelete, onCreatePO, vendo
                                             onSortChange={handleSortChange}
                                         />
                                     </th>
+                                    <th className="px-4 py-3.5 w-44 bg-slate-50 dark:bg-slate-800">
+                                        <ColumnFilter
+                                            column="mrp"
+                                            title="MRP Plan"
+                                            data={dateFilteredData}
+                                            currentFilters={colFilterMrp}
+                                            onFilterChange={setColFilterMrp}
+                                            getValue={(item) => getResolvedMrp(item) || 'No MRP'}
+                                            sortConfig={tableSortConfig}
+                                            onSortChange={handleSortChange}
+                                        />
+                                    </th>
                                     <th className="px-6 py-3.5 bg-slate-50 dark:bg-slate-800">
                                         <ColumnFilter
                                             column="vendorName"
@@ -1813,35 +1837,6 @@ export default function POTable({ data = [], onEdit, onDelete, onCreatePO, vendo
                                                         )}
                                                     </div>
                                                     <span className="text-xs text-gray-500 font-medium mt-0.5">{poDate}</span>
-                                                    {(() => {
-                                                        const currentMrp = getResolvedMrp(item);
-                                                        return currentMrp ? (
-                                                            <div className="mt-1 flex items-center gap-1.5">
-                                                                <button
-                                                                    type="button"
-                                                                    onClick={(e) => { e.stopPropagation(); handleOpenLinkMrp(item); }}
-                                                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10.5px] font-mono font-bold bg-purple-50 text-purple-700 hover:bg-purple-100 border border-purple-200 dark:bg-purple-950/60 dark:text-purple-300 dark:border-purple-800 transition-colors cursor-pointer group shadow-2xs"
-                                                                    title="Click to change or view linked MRP Plan"
-                                                                >
-                                                                    <Link2 size={10} className="text-purple-600 dark:text-purple-400 shrink-0" />
-                                                                    <span className="truncate max-w-[130px]">MRP: {currentMrp}</span>
-                                                                    <Edit2 size={9} className="opacity-0 group-hover:opacity-100 transition-opacity ml-0.5 text-purple-500 shrink-0" />
-                                                                </button>
-                                                            </div>
-                                                        ) : (
-                                                            <div className="mt-1">
-                                                                <button
-                                                                    type="button"
-                                                                    onClick={(e) => { e.stopPropagation(); handleOpenLinkMrp(item); }}
-                                                                    className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-bold text-slate-400 hover:text-purple-600 hover:bg-purple-50 dark:hover:bg-slate-800 rounded border border-dashed border-slate-200 dark:border-slate-700 transition-colors cursor-pointer"
-                                                                    title="Link this PO to an MRP Plan"
-                                                                >
-                                                                    <Plus size={10} />
-                                                                    <span>Link MRP</span>
-                                                                </button>
-                                                            </div>
-                                                        );
-                                                    })()}
                                                     {(item.createdByName || item.createdBy?.name) && (
                                                         <span className="text-[10px] text-slate-400 flex items-center gap-1 mt-0.5">
                                                             <User size={10} className="shrink-0" />
@@ -1886,6 +1881,35 @@ export default function POTable({ data = [], onEdit, onDelete, onCreatePO, vendo
                                                         )}
                                                     </div>
                                                 )}
+                                            </td>
+
+                                            {/* Dedicated MRP Plan Column with Quick Link Button */}
+                                            <td className="px-4 py-4">
+                                                {(() => {
+                                                    const currentMrp = getResolvedMrp(item);
+                                                    return currentMrp ? (
+                                                        <button
+                                                            type="button"
+                                                            onClick={(e) => { e.stopPropagation(); handleOpenLinkMrp(item); }}
+                                                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-mono font-bold bg-indigo-50 text-indigo-700 hover:bg-indigo-100 border border-indigo-200 dark:bg-indigo-950/60 dark:text-indigo-300 dark:border-indigo-800 transition-colors cursor-pointer group shadow-2xs max-w-[165px]"
+                                                            title={`Linked to ${currentMrp} — click to change or unlink`}
+                                                        >
+                                                            <Link2 size={11} className="text-indigo-600 dark:text-indigo-400 shrink-0" />
+                                                            <span className="truncate">{currentMrp}</span>
+                                                            <Edit2 size={10} className="opacity-0 group-hover:opacity-100 transition-opacity text-indigo-500 shrink-0" />
+                                                        </button>
+                                                    ) : (
+                                                        <button
+                                                            type="button"
+                                                            onClick={(e) => { e.stopPropagation(); handleOpenLinkMrp(item); }}
+                                                            className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold text-slate-500 hover:text-indigo-700 hover:bg-indigo-50 dark:text-slate-400 dark:hover:text-indigo-300 dark:hover:bg-indigo-950/40 rounded-lg border border-dashed border-slate-300 dark:border-slate-700 hover:border-indigo-300 transition-colors cursor-pointer whitespace-nowrap"
+                                                            title="Link this Purchase Order to an MRP Plan"
+                                                        >
+                                                            <Link2 size={11} />
+                                                            <span>Link MRP</span>
+                                                        </button>
+                                                    );
+                                                })()}
                                             </td>
 
                                             <td className="px-6 py-4 font-bold text-gray-900 dark:text-white">

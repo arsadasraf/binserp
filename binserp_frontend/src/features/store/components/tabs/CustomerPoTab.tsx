@@ -130,12 +130,14 @@ export default function CustomerPoTab({ token, onError, onSuccess }: CustomerPoT
     // Order Acknowledgement Modal State
     const [acknowledgingPo, setAcknowledgingPo] = useState<any | null>(null);
 
-    // Live 1-second ticking timer for dynamic edit/delete countdown
+    // Periodic 30-second countdown timer (pauses while OA modal is open to avoid UI lag)
     const [nowTime, setNowTime] = useState(Date.now());
     useEffect(() => {
-        const timer = setInterval(() => setNowTime(Date.now()), 1000);
+        if (acknowledgingPo) return;
+        setNowTime(Date.now());
+        const timer = setInterval(() => setNowTime(Date.now()), 30000);
         return () => clearInterval(timer);
-    }, []);
+    }, [acknowledgingPo]);
 
     const { getPolicyHours } = useTimeLockPolicy(token);
 
@@ -3051,108 +3053,160 @@ export default function CustomerPoTab({ token, onError, onSuccess }: CustomerPoT
                                     </div>
 
                                     {/* Ordered FG Items Section */}
-                                    <div>
-                                        <h4 className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-2">Ordered FG Items & Rates</h4>
-                                        <div className="border border-slate-200 dark:border-slate-700 rounded-xl overflow-hidden">
-                                            <table className="w-full text-xs text-left">
-                                                <thead className="bg-slate-100 dark:bg-slate-800 font-bold text-slate-600 dark:text-slate-300">
-                                                    <tr>
-                                                        <th className="p-3">Item Name & Description</th>
-                                                        <th className="p-3 text-center">HSN</th>
-                                                        <th className="p-3 text-center">Ordered Qty</th>
-                                                        <th className="p-3 text-right">Unit Rate ({selectedPo.currency || 'INR'})</th>
-                                                        <th className="p-3 text-center">GST %</th>
-                                                        <th className="p-3 text-right">Line Total ({selectedPo.currency || 'INR'})</th>
-                                                    </tr>
-                                                </thead>
-                                                <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-                                                    {(selectedPo.items || []).map((item: any, idx: number) => {
-                                                        const qty = Number(item.quantity) || 1;
-                                                        const rate = Number(item.rate) || 0;
-                                                        const tax = Number(item.taxRate != null ? item.taxRate : 18);
-                                                        const lineTotal = item.amount ? Number(item.amount) : (qty * rate * (1 + tax / 100));
-                                                        const itemName = item.fgItem?.name || item.productName || 'FG Item';
-                                                        const itemDesc = item.description || item.fgItem?.description || item.fgItem?.descriptions || '';
+                                    {(() => {
+                                        const hasOaRaised = Boolean(
+                                            selectedPo.isAcknowledged ||
+                                            selectedPo.acknowledgementNumber ||
+                                            selectedPo.acknowledgementDate ||
+                                            selectedPo.committedDispatchDate ||
+                                            (selectedPo.items || []).some((it: any) => Boolean(it?.committedDeliveryDate))
+                                        );
+                                        const oaNumDisplay = getPoOaNumber(selectedPo);
 
-                                                        return (
-                                                            <tr key={idx}>
-                                                                <td className="p-3">
-                                                                    <div className="font-bold text-xs sm:text-sm text-slate-900 dark:text-slate-100">
-                                                                        {itemName}
-                                                                    </div>
-                                                                    {itemDesc && (
-                                                                        <div className="text-[11px] text-slate-500 italic mt-0.5 line-clamp-2">
-                                                                            {itemDesc}
-                                                                        </div>
-                                                                    )}
-                                                                    {item.deliverySchedule && item.deliverySchedule.length > 0 && (
-                                                                        <div className="flex flex-wrap items-center gap-1.5 mt-2 p-2 bg-slate-50 dark:bg-slate-800/80 rounded-lg border border-slate-200 dark:border-slate-700">
-                                                                            <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider flex items-center gap-1">
-                                                                                <Calendar size={11} className="text-indigo-600" />
-                                                                                Monthly Delivery Plan ({item.deliverySchedule.length} Months):
-                                                                            </span>
-                                                                            {item.deliverySchedule.map((s: any, sIdx: number) => {
-                                                                                const plannedQty = Number(s.plannedQuantity ?? (s.isPlanned ? s.quantity : 0));
-                                                                                const totalQty = Number(s.quantity || 0);
-                                                                                const pendingQty = Math.max(0, totalQty - plannedQty);
-                                                                                const isFullyPlanned = plannedQty >= totalQty && totalQty > 0;
-                                                                                const isPartiallyPlanned = plannedQty > 0 && pendingQty > 0;
-                                                                                const mrpList = Array.isArray(s.linkedMrps) && s.linkedMrps.length > 0
-                                                                                    ? s.linkedMrps.map((m: any) => `${m.mrpNumber || 'MRP'} (${m.quantity || plannedQty})`).join(', ')
-                                                                                    : (s.mrpNumber || 'MRP Planned');
-
-                                                                                if (isPartiallyPlanned) {
-                                                                                    return (
-                                                                                        <span key={sIdx} className="inline-flex flex-wrap items-center gap-1.5 px-2 py-0.5 rounded text-[11px] font-medium border shadow-2xs bg-amber-50/70 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border-amber-300 dark:border-amber-800">
-                                                                                            <span className="font-semibold">{s.monthLabel || s.monthKey}:</span>
-                                                                                            <span className="font-mono font-bold">{s.quantity} {item.unit || 'PCS'}</span>
-                                                                                            <span className="text-[9px] font-mono font-bold bg-emerald-100 dark:bg-emerald-900/60 text-emerald-800 dark:text-emerald-200 px-1 py-0.2 rounded border border-emerald-300 dark:border-emerald-700" title={`Planned: ${mrpList}`}>
-                                                                                                ✓ {plannedQty} ({mrpList})
-                                                                                            </span>
-                                                                                            <span className="text-[9px] font-bold bg-amber-200/80 dark:bg-amber-900/80 text-amber-900 dark:text-amber-100 px-1 py-0.2 rounded border border-amber-400 dark:border-amber-700">
-                                                                                                ⚡ {pendingQty} Pending
-                                                                                            </span>
-                                                                                        </span>
-                                                                                    );
-                                                                                }
-
-                                                                                if (isFullyPlanned) {
-                                                                                    return (
-                                                                                        <span key={sIdx} className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] font-medium border shadow-2xs bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-300 dark:border-emerald-800">
-                                                                                            <span className="font-semibold">{s.monthLabel || s.monthKey}:</span>
-                                                                                            <span className="font-mono font-bold">{s.quantity} {item.unit || 'PCS'}</span>
-                                                                                            <span className="text-[9px] font-mono font-bold bg-emerald-200/70 dark:bg-emerald-800 text-emerald-900 dark:text-emerald-100 px-1 rounded" title={`Planned in: ${mrpList}`}>
-                                                                                                ✓ {mrpList}
-                                                                                            </span>
-                                                                                        </span>
-                                                                                    );
-                                                                                }
-
-                                                                                return (
-                                                                                    <span key={sIdx} className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] font-medium border shadow-2xs bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 border-blue-200 dark:border-blue-800">
-                                                                                        <span className="font-semibold">{s.monthLabel || s.monthKey}:</span>
-                                                                                        <span className="font-mono font-bold">{s.quantity} {item.unit || 'PCS'}</span>
-                                                                                        <span className="text-[9px] font-bold text-blue-600 dark:text-blue-400">
-                                                                                            Pending
-                                                                                        </span>
-                                                                                    </span>
-                                                                                );
-                                                                            })}
-                                                                        </div>
-                                                                    )}
-                                                                </td>
-                                                                <td className="p-3 text-center font-mono text-xs text-slate-600 dark:text-slate-400">{item.hsnCode || item.hsn || '-'}</td>
-                                                                <td className="p-3 text-center font-bold text-blue-600">{qty} {item.unit || 'PCS'}</td>
-                                                                <td className="p-3 text-right font-bold font-mono">{getCurrencySymbol(selectedPo.currency)}{rate.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
-                                                                <td className="p-3 text-center font-bold text-slate-600">{tax}%</td>
-                                                                <td className="p-3 text-right font-extrabold font-mono text-blue-600">{getCurrencySymbol(selectedPo.currency)}{lineTotal.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+                                        return (
+                                            <div>
+                                                <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                                                    <h4 className="text-xs font-bold text-slate-500 uppercase tracking-wider">
+                                                        Ordered FG Items &amp; Rates
+                                                    </h4>
+                                                    {hasOaRaised && (
+                                                        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+                                                            <CheckCircle size={12} className="shrink-0" />
+                                                            <span>OA Raised{oaNumDisplay ? `: ${oaNumDisplay}` : ''}</span>
+                                                            {selectedPo.acknowledgementDate && (
+                                                                <span className="text-emerald-600/80 dark:text-emerald-400/80 font-mono text-[10px]">
+                                                                    • {formatOtdDate(selectedPo.acknowledgementDate)}
+                                                                </span>
+                                                            )}
+                                                        </span>
+                                                    )}
+                                                </div>
+                                                <div className="border border-slate-200 dark:border-slate-700 rounded-xl overflow-x-auto">
+                                                    <table className="w-full text-xs text-left">
+                                                        <thead className="bg-slate-100 dark:bg-slate-800 font-bold text-slate-600 dark:text-slate-300">
+                                                            <tr>
+                                                                <th className="p-3">Item Name &amp; Description</th>
+                                                                <th className="p-3 text-center">HSN</th>
+                                                                <th className="p-3 text-center">Ordered Qty</th>
+                                                                {hasOaRaised && (
+                                                                    <th className="p-3 text-center whitespace-nowrap">Committed Date</th>
+                                                                )}
+                                                                <th className="p-3 text-right">Unit Rate ({selectedPo.currency || 'INR'})</th>
+                                                                <th className="p-3 text-center">GST %</th>
+                                                                <th className="p-3 text-right">Line Total ({selectedPo.currency || 'INR'})</th>
                                                             </tr>
-                                                        );
-                                                    })}
-                                                </tbody>
-                                            </table>
-                                        </div>
-                                    </div>
+                                                        </thead>
+                                                        <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                                                            {(selectedPo.items || []).map((item: any, idx: number) => {
+                                                                const qty = Number(item.quantity) || 1;
+                                                                const rate = Number(item.rate) || 0;
+                                                                const tax = Number(item.taxRate != null ? item.taxRate : 18);
+                                                                const lineTotal = item.amount ? Number(item.amount) : (qty * rate * (1 + tax / 100));
+                                                                const itemName = item.fgItem?.name || item.productName || 'FG Item';
+                                                                const itemDesc = item.description || item.fgItem?.description || item.fgItem?.descriptions || '';
+                                                                const lineCommittedDate = item.committedDeliveryDate || selectedPo.committedDispatchDate || null;
+                                                                const isFromPoOa = !item.committedDeliveryDate && Boolean(selectedPo.committedDispatchDate);
+
+                                                                return (
+                                                                    <tr key={idx}>
+                                                                        <td className="p-3">
+                                                                            <div className="font-bold text-xs sm:text-sm text-slate-900 dark:text-slate-100">
+                                                                                {itemName}
+                                                                            </div>
+                                                                            {itemDesc && (
+                                                                                <div className="text-[11px] text-slate-500 italic mt-0.5 line-clamp-2">
+                                                                                    {itemDesc}
+                                                                                </div>
+                                                                            )}
+                                                                            {item.deliverySchedule && item.deliverySchedule.length > 0 && (
+                                                                                <div className="flex flex-wrap items-center gap-1.5 mt-2 p-2 bg-slate-50 dark:bg-slate-800/80 rounded-lg border border-slate-200 dark:border-slate-700">
+                                                                                    <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider flex items-center gap-1">
+                                                                                        <Calendar size={11} className="text-indigo-600" />
+                                                                                        Monthly Delivery Plan ({item.deliverySchedule.length} Months):
+                                                                                    </span>
+                                                                                    {item.deliverySchedule.map((s: any, sIdx: number) => {
+                                                                                        const plannedQty = Number(s.plannedQuantity ?? (s.isPlanned ? s.quantity : 0));
+                                                                                        const totalQty = Number(s.quantity || 0);
+                                                                                        const pendingQty = Math.max(0, totalQty - plannedQty);
+                                                                                        const isFullyPlanned = plannedQty >= totalQty && totalQty > 0;
+                                                                                        const isPartiallyPlanned = plannedQty > 0 && pendingQty > 0;
+                                                                                        const mrpList = Array.isArray(s.linkedMrps) && s.linkedMrps.length > 0
+                                                                                            ? s.linkedMrps.map((m: any) => `${m.mrpNumber || 'MRP'} (${m.quantity || plannedQty})`).join(', ')
+                                                                                            : (s.mrpNumber || 'MRP Planned');
+
+                                                                                        if (isPartiallyPlanned) {
+                                                                                            return (
+                                                                                                <span key={sIdx} className="inline-flex flex-wrap items-center gap-1.5 px-2 py-0.5 rounded text-[11px] font-medium border shadow-2xs bg-amber-50/70 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border-amber-300 dark:border-amber-800">
+                                                                                                    <span className="font-semibold">{s.monthLabel || s.monthKey}:</span>
+                                                                                                    <span className="font-mono font-bold">{s.quantity} {item.unit || 'PCS'}</span>
+                                                                                                    <span className="text-[9px] font-mono font-bold bg-emerald-100 dark:bg-emerald-900/60 text-emerald-800 dark:text-emerald-200 px-1 py-0.2 rounded border border-emerald-300 dark:border-emerald-700" title={`Planned: ${mrpList}`}>
+                                                                                                        ✓ {plannedQty} ({mrpList})
+                                                                                                    </span>
+                                                                                                    <span className="text-[9px] font-bold bg-amber-200/80 dark:bg-amber-900/80 text-amber-900 dark:text-amber-100 px-1 py-0.2 rounded border border-amber-400 dark:border-amber-700">
+                                                                                                        ⚡ {pendingQty} Pending
+                                                                                                    </span>
+                                                                                                </span>
+                                                                                            );
+                                                                                        }
+
+                                                                                        if (isFullyPlanned) {
+                                                                                            return (
+                                                                                                <span key={sIdx} className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] font-medium border shadow-2xs bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-300 dark:border-emerald-800">
+                                                                                                    <span className="font-semibold">{s.monthLabel || s.monthKey}:</span>
+                                                                                                    <span className="font-mono font-bold">{s.quantity} {item.unit || 'PCS'}</span>
+                                                                                                    <span className="text-[9px] font-mono font-bold bg-emerald-200/70 dark:bg-emerald-800 text-emerald-900 dark:text-emerald-100 px-1 rounded" title={`Planned in: ${mrpList}`}>
+                                                                                                        ✓ {mrpList}
+                                                                                                    </span>
+                                                                                                </span>
+                                                                                            );
+                                                                                        }
+
+                                                                                        return (
+                                                                                            <span key={sIdx} className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] font-medium border shadow-2xs bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 border-blue-200 dark:border-blue-800">
+                                                                                                <span className="font-semibold">{s.monthLabel || s.monthKey}:</span>
+                                                                                                <span className="font-mono font-bold">{s.quantity} {item.unit || 'PCS'}</span>
+                                                                                                <span className="text-[9px] font-bold text-blue-600 dark:text-blue-400">
+                                                                                                    Pending
+                                                                                                </span>
+                                                                                            </span>
+                                                                                        );
+                                                                                    })}
+                                                                                </div>
+                                                                            )}
+                                                                        </td>
+                                                                        <td className="p-3 text-center font-mono text-xs text-slate-600 dark:text-slate-400">{item.hsnCode || item.hsn || '-'}</td>
+                                                                        <td className="p-3 text-center font-bold text-blue-600 whitespace-nowrap">{qty} {item.unit || 'PCS'}</td>
+                                                                        {hasOaRaised && (
+                                                                            <td className="p-3 text-center whitespace-nowrap">
+                                                                                {lineCommittedDate ? (
+                                                                                    <div className="inline-flex flex-col items-center">
+                                                                                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-mono font-bold bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
+                                                                                            <Calendar size={10} className="shrink-0" />
+                                                                                            <span>{formatOtdDate(lineCommittedDate)}</span>
+                                                                                        </span>
+                                                                                        {isFromPoOa && (
+                                                                                            <span className="text-[9px] font-semibold text-slate-400 mt-0.5">
+                                                                                                (PO OA)
+                                                                                            </span>
+                                                                                        )}
+                                                                                    </div>
+                                                                                ) : (
+                                                                                    <span className="text-slate-400 font-mono">-</span>
+                                                                                )}
+                                                                            </td>
+                                                                        )}
+                                                                        <td className="p-3 text-right font-bold font-mono whitespace-nowrap">{getCurrencySymbol(selectedPo.currency)}{rate.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+                                                                        <td className="p-3 text-center font-bold text-slate-600">{tax}%</td>
+                                                                        <td className="p-3 text-right font-extrabold font-mono text-blue-600 whitespace-nowrap">{getCurrencySymbol(selectedPo.currency)}{lineTotal.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+                                                                    </tr>
+                                                                );
+                                                            })}
+                                                        </tbody>
+                                                    </table>
+                                                </div>
+                                            </div>
+                                        );
+                                    })()}
 
                                     {/* Customer PO Attachment Card */}
                                     {(selectedPo.pdf || (Array.isArray(selectedPo.photos) && selectedPo.photos.length > 0)) ? (

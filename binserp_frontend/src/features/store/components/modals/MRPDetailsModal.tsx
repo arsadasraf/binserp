@@ -3,7 +3,7 @@ import {
   X, Layers, Calendar, User, FileText, CheckCircle2, 
   Package, Clock, Check, Building2, Truck, ShieldCheck,
   RefreshCw, ChevronRight, ChevronDown, Download, Boxes, AlertTriangle, Cpu, Wrench,
-  Wallet, TrendingUp, IndianRupee, FileSpreadsheet, Loader2
+  Wallet, TrendingUp, IndianRupee, ReceiptIndianRupee, FileSpreadsheet, Loader2
 } from 'lucide-react';
 import { apiGet, apiPost } from '@/src/lib/api';
 import { getCurrencySymbol } from '@/src/utils/currencyHelper';
@@ -1419,6 +1419,111 @@ export default function MRPDetailsModal({ isOpen, onClose, mrpPlan, onPlanUpdate
               );
             })()}
           </div>
+
+          {/* 2.8 Linked Purchase Bills (Directly linked to MRP or via Linked POs) */}
+          {(() => {
+            const linkedBills: any[] = Array.isArray(currentPlan?.linkedBills) ? currentPlan.linkedBills : [];
+            const totalBilled = linkedBills.reduce((s, b) => s + (Number(b.grandTotal) || 0), 0);
+            const totalPaid = linkedBills.reduce((s, b) => s + (Number(b.paidAmount) || 0), 0);
+            const totalBalance = Math.max(0, totalBilled - totalPaid);
+
+            return (
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider flex items-center gap-1.5">
+                    <ReceiptIndianRupee size={14} className="text-emerald-600" />
+                    Linked Purchase Bills ({linkedBills.length} Bill{linkedBills.length === 1 ? '' : 's'})
+                  </h3>
+                  {linkedBills.length > 0 && (
+                    <div className="flex items-center gap-3 text-[11px] font-mono">
+                      <span className="font-bold text-slate-700 dark:text-slate-200">
+                        Billed: <strong className="text-indigo-600 dark:text-indigo-400">₹{Math.round(totalBilled).toLocaleString('en-IN')}</strong>
+                      </span>
+                      <span className="font-bold text-slate-700 dark:text-slate-200">
+                        Paid: <strong className="text-emerald-600 dark:text-emerald-400">₹{Math.round(totalPaid).toLocaleString('en-IN')}</strong>
+                      </span>
+                      <span className="font-bold text-slate-700 dark:text-slate-200">
+                        Bal: <strong className="text-amber-600 dark:text-amber-400">₹{Math.round(totalBalance).toLocaleString('en-IN')}</strong>
+                      </span>
+                    </div>
+                  )}
+                </div>
+
+                {linkedBills.length === 0 ? (
+                  <div className="p-5 text-center bg-slate-50 dark:bg-slate-800/40 rounded-2xl border border-slate-200 dark:border-slate-800">
+                    <ReceiptIndianRupee className="w-7 h-7 text-slate-300 mx-auto mb-1.5 opacity-60" />
+                    <p className="text-xs font-bold text-slate-700 dark:text-slate-300">No Purchase Bills Linked Yet</p>
+                    <p className="text-[11px] text-slate-400 mt-0.5">
+                      Link a Purchase Bill from Store &gt; Purchase &gt; Purchase Bills to MRP #{currentPlan.mrpNumber} to track actual billed &amp; paid amounts here.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="border border-slate-200 dark:border-slate-800 rounded-2xl overflow-x-auto shadow-xs">
+                    <table className="w-full text-xs text-left">
+                      <thead className="bg-slate-50 dark:bg-slate-800/60 font-bold text-slate-500 border-b border-slate-200 dark:border-slate-700">
+                        <tr>
+                          <th className="p-3">Bill # / Inv #</th>
+                          <th className="p-3">Date</th>
+                          <th className="p-3">Vendor</th>
+                          <th className="p-3">PO / GRN Ref</th>
+                          <th className="p-3 text-right">Bill Amount (₹)</th>
+                          <th className="p-3 text-right">Paid (₹)</th>
+                          <th className="p-3 text-right">Balance (₹)</th>
+                          <th className="p-3 text-center">Status</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                        {linkedBills.map((b: any, bIdx: number) => {
+                          const bDate = b.date ? new Date(b.date).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) : '-';
+                          const vName = b.vendorName || (typeof b.vendor === 'object' ? b.vendor?.name : '') || 'Vendor';
+                          const pStatus = b.paymentStatus || 'Unpaid';
+                          return (
+                            <tr key={b._id || bIdx} className="hover:bg-slate-50/60 dark:hover:bg-slate-800/40">
+                              <td className="p-3">
+                                <div className="font-mono font-bold text-indigo-600 dark:text-indigo-400">{b.billNumber || '-'}</div>
+                                {b.supplierInvoiceNumber && (
+                                  <div className="text-[10px] font-mono text-slate-400">Inv: {b.supplierInvoiceNumber}</div>
+                                )}
+                              </td>
+                              <td className="p-3 whitespace-nowrap text-slate-700 dark:text-slate-300 font-medium">{bDate}</td>
+                              <td className="p-3 font-semibold text-slate-800 dark:text-slate-200">{vName}</td>
+                              <td className="p-3 font-mono text-[11px] text-slate-600 dark:text-slate-400">
+                                {b.poNumber && <div>PO: {b.poNumber}</div>}
+                                {b.grnNumber && <div className="text-[10px] text-slate-400">GRN: {b.grnNumber}</div>}
+                                {!b.poNumber && !b.grnNumber && <span>-</span>}
+                              </td>
+                              <td className="p-3 text-right font-mono font-bold text-slate-900 dark:text-white whitespace-nowrap">
+                                ₹{Number(b.grandTotal || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                              </td>
+                              <td className="p-3 text-right font-mono font-bold text-emerald-600 dark:text-emerald-400 whitespace-nowrap">
+                                ₹{Number(b.paidAmount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                              </td>
+                              <td className="p-3 text-right font-mono font-bold text-amber-600 dark:text-amber-400 whitespace-nowrap">
+                                ₹{Number(b.balanceAmount ?? Math.max(0, Number(b.grandTotal || 0) - Number(b.paidAmount || 0))).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                              </td>
+                              <td className="p-3 text-center">
+                                <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                  pStatus === 'Paid'
+                                    ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                                    : pStatus === 'Partially Paid'
+                                      ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                                      : pStatus === 'Overdue'
+                                        ? 'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300'
+                                        : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                                }`}>
+                                  {pStatus}
+                                </span>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
 
           {/* 3. FG GRN Receipts & Inward Dates History Table */}
           <div className="space-y-2">

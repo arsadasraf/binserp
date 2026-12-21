@@ -809,6 +809,16 @@ export const resolveBomExcelItems = async (req, res) => {
     const categoryCache = new Map();
     const masterCache = new Map(); // key: `${itemType}:${nameLower}` -> doc
 
+    const generateUniqueCode = async (Model, prefix) => {
+      let count = (await Model.countDocuments({ company: companyId })) + 1;
+      for (let attempt = 0; attempt < 25; attempt++) {
+        const candidate = `${prefix}-${String(count + attempt).padStart(4, "0")}`;
+        const exists = await Model.exists({ company: companyId, code: candidate });
+        if (!exists) return candidate;
+      }
+      return `${prefix}-${Date.now().toString().slice(-6)}`;
+    };
+
     const resolveOrCreateCategory = async (catNameRaw, itemType) => {
       const catName = String(catNameRaw || "").trim();
       if (!catName) return null;
@@ -821,36 +831,33 @@ export const resolveBomExcelItems = async (req, res) => {
       }).lean();
 
       if (!catDoc) {
-        const catType =
-          itemType === "BoughtOut"
-            ? "Bought Out"
-            : itemType === "FGItem"
-              ? "Finished Goods"
-              : "Raw Material";
-        const created = await Category.create({
-          company: companyId,
-          name: catName,
-          type: catType,
-          createdBy: userId,
-          createdByName: userName,
-          updatedBy: userId,
-          updatedByName: userName,
-        });
-        catDoc = created.toObject ? created.toObject() : created;
+        const catCode = await generateUniqueCode(Category, "CAT");
+        try {
+          const created = await Category.create({
+            company: companyId,
+            name: catName,
+            code: catCode,
+            description: `${itemType === "BoughtOut" ? "Bought Out" : itemType === "FGItem" ? "Finished Goods" : "Raw Material"} category`,
+            createdBy: userId,
+            createdByName: userName,
+            updatedBy: userId,
+            updatedByName: userName,
+          });
+          catDoc = created.toObject ? created.toObject() : created;
+        } catch (catErr) {
+          if (catErr?.code === 11000) {
+            catDoc = await Category.findOne({
+              company: companyId,
+              name: { $regex: new RegExp(`^${escapeRegexChars(catName)}$`, "i") },
+            }).lean();
+          } else {
+            throw catErr;
+          }
+        }
       }
 
-      categoryCache.set(cacheKey, catDoc);
+      if (catDoc) categoryCache.set(cacheKey, catDoc);
       return catDoc;
-    };
-
-    const generateUniqueCode = async (Model, prefix) => {
-      let count = (await Model.countDocuments({ company: companyId })) + 1;
-      for (let attempt = 0; attempt < 25; attempt++) {
-        const candidate = `${prefix}-${String(count + attempt).padStart(4, "0")}`;
-        const exists = await Model.exists({ company: companyId, code: candidate });
-        if (!exists) return candidate;
-      }
-      return `${prefix}-${Date.now().toString().slice(-6)}`;
     };
 
     const resolvedBomItems = [];

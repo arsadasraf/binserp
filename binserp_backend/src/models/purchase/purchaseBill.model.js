@@ -109,6 +109,20 @@ export const purchaseBillSchema = new mongoose.Schema(
     poNumbers: [String],
     jobWorkGrnNumber: String,
 
+    // MRP Plan Linkage (Optional — direct link or inherited from linked PO)
+    mrpPlanId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "MRPPlan",
+      index: true,
+      default: null,
+    },
+    mrpNumber: {
+      type: String,
+      trim: true,
+      index: true,
+      default: "",
+    },
+
     // Line items with description per AGENTS.md standard
     items: [
       {

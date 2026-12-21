@@ -68,7 +68,8 @@ export const getAllGRNs = async (req, res) => {
         .populate("items.consumable", "name code category categoryId descriptions description specification hsnCode")
         .populate("items.fgItem", "name code descriptions description specification hsnCode")
         .populate("items.component", "componentName componentCode descriptions description specification hsnCode")
-        .sort({ createdAt: -1 }),
+        .sort({ createdAt: -1 })
+        .lean(),
       PurchaseBill.find({
         company: companyId,
         $or: [{ grn: { $ne: null } }, { grnNumber: { $exists: true, $ne: "" } }],
@@ -86,7 +87,7 @@ export const getAllGRNs = async (req, res) => {
 
     // Sign photos and pdfs for preview & attach live Purchase Bill link status
     const signedGrns = await Promise.all(grns.map(async (grn) => {
-      const grnObj = grn.toObject();
+      const grnObj = { ...grn };
       if (grnObj.photos && grnObj.photos.length > 0) grnObj.photos = await signPhotos(grnObj.photos);
       if (grnObj.pdf) grnObj.pdf = (await signPhotos([grnObj.pdf]))[0];
 

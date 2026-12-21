@@ -26,11 +26,16 @@ import {
   Trash2,
   Lock,
   ShieldCheck,
-  FileSpreadsheet
+  FileSpreadsheet,
+  Link2,
+  Link2Off,
+  Loader2
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { PurchaseBill, PurchaseBillMetrics } from '@/src/features/purchase/types/purchaseBill.types';
 import ColumnFilter from './ColumnFilter';
+import SearchableSelect, { SearchableOption } from '../SearchableSelect';
+import { apiGet, apiPut } from '@/src/lib/api';
 import RecordPaymentModal from '../modals/RecordPaymentModal';
 import PurchaseBillDetailModal from '../modals/PurchaseBillDetailModal';
 import CreateServiceBillModal from '../modals/CreateServiceBillModal';
@@ -89,6 +94,134 @@ export default function PurchaseBillTable({
   const [approvingBillId, setApprovingBillId] = useState<string | null>(null);
   const [syncing, setSyncing] = useState<boolean>(false);
   const [syncMessage, setSyncMessage] = useState<string>("");
+
+  // MRP Quick Linking Modal State
+  const [linkingBill, setLinkingBill] = useState<PurchaseBill | null>(null);
+  const [linkingMrpNumber, setLinkingMrpNumber] = useState<string>('');
+  const [linkingMrpPlanId, setLinkingMrpPlanId] = useState<string>('');
+  const [isSavingLinkMrp, setIsSavingLinkMrp] = useState<boolean>(false);
+  const [mrpPlanList, setMrpPlanList] = useState<any[]>([]);
+  const [isLoadingMrpPlans, setIsLoadingMrpPlans] = useState<boolean>(false);
+  const [localMrpMap, setLocalMrpMap] = useState<Record<string, { mrpNumber?: string; mrpPlanId?: any }>>({});
+
+  const getResolvedBillMrp = (bill: PurchaseBill): string => {
+    if (!bill) return '';
+    const billId = bill._id;
+    if (billId && localMrpMap[billId]?.mrpNumber !== undefined) {
+      return localMrpMap[billId]?.mrpNumber || '';
+    }
+    return (
+      bill.mrpNumber ||
+      (typeof bill.mrpPlanId === 'object' && bill.mrpPlanId ? (bill.mrpPlanId.mrpNumber || bill.mrpPlanId.planNumber || '') : '') ||
+      ''
+    );
+  };
+
+  const mrpPlanOptions = useMemo<SearchableOption[]>(() => {
+    const inactiveStatuses = new Set(['completed', 'cancelled', 'closed']);
+    return (mrpPlanList || [])
+      .filter((plan: any) => {
+        const st = String(plan.status || '').trim().toLowerCase();
+        if (!inactiveStatuses.has(st)) return true;
+        const num = plan.mrpNumber || plan.planNumber || '';
+        return (
+          (linkingMrpPlanId && String(plan._id || plan.id) === String(linkingMrpPlanId)) ||
+          (linkingMrpNumber && num.toLowerCase() === linkingMrpNumber.trim().toLowerCase())
+        );
+      })
+      .map((plan: any) => {
+        const num = plan.mrpNumber || plan.planNumber || 'MRP';
+        const cust = plan.customerName || plan.customerPoNumber || '';
+        const st = plan.status || 'Active';
+        return {
+          value: String(plan._id || plan.id || num),
+          label: `${num}${cust ? ` • ${cust}` : ''}`,
+          description: `Status: ${st}`,
+          mrpNumber: num,
+          planId: String(plan._id || plan.id || ''),
+        };
+      });
+  }, [mrpPlanList, linkingMrpPlanId, linkingMrpNumber]);
+
+  const handleOpenLinkMrp = (bill: PurchaseBill) => {
+    setLinkingBill(bill);
+    const currentMrp = getResolvedBillMrp(bill);
+    setLinkingMrpNumber(currentMrp || '');
+    const curPlanId =
+      bill.mrpPlanId && typeof bill.mrpPlanId === 'object'
+        ? (bill.mrpPlanId._id || bill.mrpPlanId.id || '')
+        : (bill.mrpPlanId || '');
+    setLinkingMrpPlanId(localMrpMap[bill._id]?.mrpPlanId ?? curPlanId ?? '');
+
+    if (mrpPlanList.length === 0) {
+      setIsLoadingMrpPlans(true);
+      apiGet('/api/purchase/mrp/plans', token)
+        .then((res) => {
+          const plans = Array.isArray(res?.mrpPlans)
+            ? res.mrpPlans
+            : Array.isArray(res?.data)
+              ? res.data
+              : Array.isArray(res)
+                ? res
+                : [];
+          setMrpPlanList(plans);
+        })
+        .catch(() => setMrpPlanList([]))
+        .finally(() => setIsLoadingMrpPlans(false));
+    }
+  };
+
+  const handleSaveLinkMrp = async () => {
+    if (!linkingBill) return;
+    setIsSavingLinkMrp(true);
+    try {
+      await apiPut(
+        `/api/purchase/bills/${linkingBill._id}`,
+        {
+          mrpNumber: linkingMrpNumber.trim(),
+          mrpPlanId: linkingMrpPlanId || null,
+        },
+        token
+      );
+      setLocalMrpMap((prev) => ({
+        ...prev,
+        [linkingBill._id]: {
+          mrpNumber: linkingMrpNumber.trim(),
+          mrpPlanId: linkingMrpPlanId || null,
+        },
+      }));
+      setLinkingBill(null);
+      showSuccessToast(linkingMrpNumber.trim() ? `Linked to ${linkingMrpNumber.trim()}` : 'MRP link removed');
+      onRefresh();
+    } catch (err: any) {
+      await showErrorDialog('MRP Link Failed', err?.message || 'Failed to update MRP link on Purchase Bill.');
+    } finally {
+      setIsSavingLinkMrp(false);
+    }
+  };
+
+  const handleUnlinkMrp = async () => {
+    if (!linkingBill) return;
+    setIsSavingLinkMrp(true);
+    try {
+      await apiPut(
+        `/api/purchase/bills/${linkingBill._id}`,
+        { mrpNumber: '', mrpPlanId: null },
+        token
+      );
+      setLocalMrpMap((prev) => ({
+        ...prev,
+        [linkingBill._id]: { mrpNumber: '', mrpPlanId: null },
+      }));
+      setLinkingBill(null);
+      showSuccessToast('MRP Plan unlinked from Purchase Bill');
+      onRefresh();
+    } catch (err: any) {
+      await showErrorDialog('Unlink Failed', err?.message || 'Failed to unlink MRP Plan.');
+    } finally {
+      setIsSavingLinkMrp(false);
+    }
+  };
 
   // Excel-style Table Column Filters & Sorting
   const [colFilters, setColFilters] = useState<Record<string, string[]>>({});
@@ -161,6 +294,7 @@ export default function PurchaseBillTable({
         let val = '-';
         if (key === 'billNumber') val = bill.billNumber || '-';
         else if (key === 'vendorName') val = bill.vendorName || '-';
+        else if (key === 'mrp') val = getResolvedBillMrp(bill) || 'No MRP';
         else if (key === 'billType') val = getBillTypeFilterLabel(bill);
         else if (key === 'itemName') val = getFirstItemLabel(bill);
         else if (key === 'grandTotal') val = `₹${Number(bill.grandTotal || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -187,6 +321,7 @@ export default function PurchaseBillTable({
         let aStr = '';
         let bStr = '';
         if (key === 'vendorName') { aStr = a.vendorName || ''; bStr = b.vendorName || ''; }
+        else if (key === 'mrp') { aStr = getResolvedBillMrp(a) || 'zzz'; bStr = getResolvedBillMrp(b) || 'zzz'; }
         else if (key === 'billType') { aStr = getBillTypeFilterLabel(a); bStr = getBillTypeFilterLabel(b); }
         else if (key === 'itemName') { aStr = getFirstItemLabel(a); bStr = getFirstItemLabel(b); }
         else if (key === 'paymentTerms') { aStr = a.paymentTerms || ''; bStr = b.paymentTerms || ''; }
@@ -198,7 +333,7 @@ export default function PurchaseBillTable({
       });
     }
     return list;
-  }, [bills, colFilters, tableSortConfig, isApprovalRequired]);
+  }, [bills, colFilters, tableSortConfig, isApprovalRequired, localMrpMap]);
 
   // 50-Row Default Pagination for Purchase Bills
   const [currentPage, setCurrentPage] = useState<number>(1);
@@ -1287,6 +1422,30 @@ export default function PurchaseBillTable({
                           PO: {bill.poNumber}
                         </span>
                       )}
+                      {(() => {
+                        const mrpVal = getResolvedBillMrp(bill);
+                        return mrpVal ? (
+                          <button
+                            type="button"
+                            onClick={() => handleOpenLinkMrp(bill)}
+                            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono font-bold text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200 dark:border-indigo-800 cursor-pointer"
+                            title="Change or unlink MRP Plan"
+                          >
+                            <Link2 size={9} />
+                            <span>{mrpVal}</span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => handleOpenLinkMrp(bill)}
+                            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold text-slate-500 hover:text-indigo-700 border border-dashed border-slate-300 dark:border-slate-700 cursor-pointer"
+                            title="Link MRP Plan"
+                          >
+                            <Link2 size={9} />
+                            <span>Link MRP</span>
+                          </button>
+                        );
+                      })()}
                     </div>
                   </div>
 
@@ -1590,6 +1749,18 @@ export default function PurchaseBillTable({
                     onSortChange={handleTableSortChange}
                   />
                 </th>
+                <th className="py-3 px-2.5 min-w-[140px]">
+                  <ColumnFilter
+                    column="mrp"
+                    title="MRP Plan"
+                    data={bills}
+                    currentFilters={colFilters['mrp'] || []}
+                    onFilterChange={(vals) => handleColFilterChange('mrp', vals)}
+                    getValue={(b: PurchaseBill) => getResolvedBillMrp(b) || 'No MRP'}
+                    sortConfig={tableSortConfig}
+                    onSortChange={handleTableSortChange}
+                  />
+                </th>
                 <th className="py-3 px-3 min-w-[220px]">
                   <ColumnFilter
                     column="itemName"
@@ -1657,14 +1828,14 @@ export default function PurchaseBillTable({
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
               {loading ? (
                 <tr>
-                  <td colSpan={11} className="py-12 text-center text-slate-400">
+                  <td colSpan={12} className="py-12 text-center text-slate-400">
                     <RefreshCw size={24} className="animate-spin mx-auto mb-2 text-indigo-500" />
                     <span>Loading Purchase Bills...</span>
                   </td>
                 </tr>
               ) : displayedBills.length === 0 ? (
                 <tr>
-                  <td colSpan={11} className="py-12 text-center text-slate-400">
+                  <td colSpan={12} className="py-12 text-center text-slate-400">
                     <Package size={32} className="mx-auto mb-2 text-slate-300 dark:text-slate-700" />
                     <div className="text-sm font-bold text-slate-600 dark:text-slate-300">No Purchase Bills found</div>
                     <div className="text-xs text-slate-400 mt-1">
@@ -1763,6 +1934,35 @@ export default function PurchaseBillTable({
                                 {isBo ? 'BO' : isConsumable ? 'Consumable' : 'RM'}
                               </span>
                             </div>
+                          );
+                        })()}
+                      </td>
+
+                      {/* Dedicated MRP Plan Column with Quick Link Button */}
+                      <td className="py-3 px-2.5">
+                        {(() => {
+                          const currentMrp = getResolvedBillMrp(bill);
+                          return currentMrp ? (
+                            <button
+                              type="button"
+                              onClick={() => handleOpenLinkMrp(bill)}
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-mono font-bold bg-indigo-50 text-indigo-700 hover:bg-indigo-100 border border-indigo-200 dark:bg-indigo-950/60 dark:text-indigo-300 dark:border-indigo-800 transition-colors cursor-pointer group shadow-2xs max-w-[155px]"
+                              title={`Linked to ${currentMrp} — click to change or unlink`}
+                            >
+                              <Link2 size={11} className="text-indigo-600 dark:text-indigo-400 shrink-0" />
+                              <span className="truncate">{currentMrp}</span>
+                              <Pencil size={10} className="opacity-0 group-hover:opacity-100 transition-opacity text-indigo-500 shrink-0" />
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => handleOpenLinkMrp(bill)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold text-slate-500 hover:text-indigo-700 hover:bg-indigo-50 dark:text-slate-400 dark:hover:text-indigo-300 dark:hover:bg-indigo-950/40 rounded-lg border border-dashed border-slate-300 dark:border-slate-700 hover:border-indigo-300 transition-colors cursor-pointer whitespace-nowrap"
+                              title="Link this Purchase Bill to an MRP Plan"
+                            >
+                              <Link2 size={11} />
+                              <span>Link MRP</span>
+                            </button>
                           );
                         })()}
                       </td>
@@ -2082,6 +2282,102 @@ export default function PurchaseBillTable({
             onRefresh();
           }}
         />
+      )}
+
+      {/* Link MRP Plan Modal */}
+      {linkingBill && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-in fade-in duration-200">
+          <div className="relative w-full max-w-lg flex flex-col bg-white dark:bg-slate-900 rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden">
+            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 dark:border-slate-800 bg-gradient-to-r from-indigo-50/70 to-blue-50/70 dark:from-slate-800/80 dark:to-slate-800/40">
+              <div className="flex items-center gap-3">
+                <div className="p-2.5 rounded-2xl bg-indigo-600 text-white shadow-md shadow-indigo-500/25">
+                  <Link2 size={16} />
+                </div>
+                <div>
+                  <h3 className="text-base font-black text-slate-900 dark:text-white">
+                    Link MRP Plan to Bill
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    {linkingBill.billNumber} • {linkingBill.vendorName}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setLinkingBill(null)}
+                className="p-2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 rounded-xl hover:bg-white dark:hover:bg-slate-800 transition-colors cursor-pointer"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="p-6 space-y-4">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
+                  Select MRP Demand Plan
+                </label>
+                {isLoadingMrpPlans ? (
+                  <div className="flex items-center gap-2 text-xs text-slate-500 py-2">
+                    <Loader2 size={14} className="animate-spin text-indigo-600" />
+                    <span>Loading MRP Plans...</span>
+                  </div>
+                ) : (
+                  <SearchableSelect
+                    options={mrpPlanOptions}
+                    value={linkingMrpPlanId || linkingMrpNumber}
+                    onChange={(val) => {
+                      const matched = mrpPlanOptions.find((o) => o.value === val || o.mrpNumber === val);
+                      if (matched) {
+                        setLinkingMrpPlanId(matched.planId || matched.value);
+                        setLinkingMrpNumber(matched.mrpNumber || matched.label.split('•')[0].trim());
+                      } else {
+                        setLinkingMrpPlanId('');
+                        setLinkingMrpNumber(val);
+                      }
+                    }}
+                    placeholder="Search MRP Plan by number or customer..."
+                  />
+                )}
+              </div>
+
+              {getResolvedBillMrp(linkingBill) && (
+                <div className="flex items-center justify-between p-3 rounded-xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 text-xs">
+                  <span className="font-semibold text-amber-800 dark:text-amber-200">
+                    Currently linked: <strong className="font-mono">{getResolvedBillMrp(linkingBill)}</strong>
+                  </span>
+                  <button
+                    type="button"
+                    disabled={isSavingLinkMrp}
+                    onClick={handleUnlinkMrp}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-slate-800 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-800 font-bold hover:bg-rose-50 transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    <Link2Off size={12} />
+                    <span>Unlink</span>
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center justify-end gap-3 px-6 py-4 border-t border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/80">
+              <button
+                type="button"
+                onClick={() => setLinkingBill(null)}
+                className="px-4 py-2 text-xs font-bold text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl transition-colors cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={isSavingLinkMrp || !linkingMrpNumber.trim()}
+                onClick={handleSaveLinkMrp}
+                className="px-5 py-2 text-xs font-bold text-white bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-700 hover:to-blue-700 rounded-xl shadow-md shadow-indigo-500/25 transition-all cursor-pointer flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                {isSavingLinkMrp ? <Loader2 size={14} className="animate-spin" /> : <Link2 size={14} />}
+                <span>Save MRP Link</span>
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Create Bill Modal (Purchase / Job Work / Service with PO Linking) */}

@@ -51,6 +51,8 @@ export interface PurchaseBill {
   vendorGst?: string;
   poReference?: string;
   poNumber?: string;
+  mrpPlanId?: any;
+  mrpNumber?: string;
   grnReference?: string;
   grnNumber?: string;
   grn?: any;

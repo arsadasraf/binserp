@@ -1327,19 +1327,43 @@ export default function FGItemForm({
                                 <p className="text-xs font-semibold text-gray-600 dark:text-slate-300">
                                     No BOM items added
                                 </p>
-                                <button
-                                    type="button"
-                                    onClick={addBOMItem}
-                                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-indigo-600 hover:text-indigo-700 bg-indigo-50 hover:bg-indigo-100 rounded-lg transition-colors cursor-pointer"
-                                >
-                                    <Plus size={13} />
-                                    <span>Add First Item</span>
-                                </button>
+                                <div className="flex flex-wrap items-center justify-center gap-2">
+                                    <button
+                                        type="button"
+                                        onClick={addBOMItem}
+                                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-indigo-600 hover:text-indigo-700 bg-indigo-50 hover:bg-indigo-100 rounded-lg transition-colors cursor-pointer"
+                                    >
+                                        <Plus size={13} />
+                                        <span>Add First Item</span>
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() => setIsBomExcelModalOpen(true)}
+                                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-emerald-700 hover:text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg transition-colors cursor-pointer"
+                                    >
+                                        <FileSpreadsheet size={13} />
+                                        <span>Import from Excel</span>
+                                    </button>
+                                </div>
                             </div>
                         )}
                     </div>
                 </div>
             </div>
+
+            {isBomExcelModalOpen && (
+                <FgBomExcelImportModal
+                    isOpen={isBomExcelModalOpen}
+                    onClose={() => setIsBomExcelModalOpen(false)}
+                    rawMaterials={effectiveRM}
+                    boughtOuts={effectiveBO}
+                    fgItems={fgItems}
+                    parentFgId={formData._id || formData.id || ''}
+                    parentFgName={formData.name || ''}
+                    existingBomCount={(formData.bom || []).length}
+                    onImportComplete={handleBomExcelImportComplete}
+                />
+            )}
         </div>
     );
 }

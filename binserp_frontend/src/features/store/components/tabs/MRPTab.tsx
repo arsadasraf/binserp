@@ -6,7 +6,7 @@ import {
   LayoutGrid, List, Edit2, ShieldCheck, Download, ShoppingCart, 
   Sparkles, RefreshCw, FileText, AlertCircle, Send, CheckSquare, Square,
   Check, Boxes, ChevronRight, Factory, Play, ChevronDown, ChevronUp, Target, RotateCcw, Lock,
-  IndianRupee, AlertTriangle, TrendingUp, TrendingDown, ExternalLink, Users, FileSpreadsheet, Loader2
+  IndianRupee, ReceiptIndianRupee, AlertTriangle, TrendingUp, TrendingDown, ExternalLink, Users, FileSpreadsheet, Loader2
 } from 'lucide-react';
 import { apiGet, apiPost, apiPut, apiDelete } from '@/src/lib/api';
 import Swal from 'sweetalert2';
@@ -335,10 +335,13 @@ export default function MRPTab({ token: propToken, onError, onSuccess }: MRPTabP
   const [preselectedMonth, setPreselectedMonth] = useState<string>('');
   const [currentTime, setCurrentTime] = useState<number>(Date.now());
 
+  // Periodic 30-second countdown timer (avoids 1-second full-tree re-renders)
   useEffect(() => {
-    const timer = setInterval(() => setCurrentTime(Date.now()), 1000);
+    if (isCreateModalOpen) return;
+    setCurrentTime(Date.now());
+    const timer = setInterval(() => setCurrentTime(Date.now()), 30000);
     return () => clearInterval(timer);
-  }, []);
+  }, [isCreateModalOpen]);
 
   const { getPolicyHours } = useTimeLockPolicy(propToken);
 
@@ -704,6 +707,9 @@ export default function MRPTab({ token: propToken, onError, onSuccess }: MRPTabP
     let totalRevenue = 0;
     let totalEstimatedCost = 0;
     let totalCommittedExpense = 0;
+    let totalBilledAmount = 0;
+    let totalBillPaidAmount = 0;
+    let totalLinkedBillsCount = 0;
     let totalTargetBudget = 0;
     let overBudgetCount = 0;
 
@@ -723,6 +729,9 @@ export default function MRPTab({ token: propToken, onError, onSuccess }: MRPTabP
       totalRevenue += Number(plan.totalIncome || 0);
       totalEstimatedCost += Number(plan.totalGrossMaterialCost || plan.totalEstimatedExpense || 0);
       totalCommittedExpense += Number(plan.committedExpense || 0);
+      totalBilledAmount += Number(plan.totalBilledAmount || 0);
+      totalBillPaidAmount += Number(plan.totalBillPaidAmount || 0);
+      totalLinkedBillsCount += Number(plan.linkedBillCount || (Array.isArray(plan.linkedBills) ? plan.linkedBills.length : 0) || 0);
       totalTargetBudget += Number(plan.targetExpense || 0);
       if (plan.budgetStatus === 'Over Budget') {
         overBudgetCount++;
@@ -755,6 +764,9 @@ export default function MRPTab({ token: propToken, onError, onSuccess }: MRPTabP
       totalRevenue,
       totalEstimatedCost,
       totalCommittedExpense,
+      totalBilledAmount,
+      totalBillPaidAmount,
+      totalLinkedBillsCount,
       totalTargetBudget,
       overBudgetCount,
       totalFgTargetQty,
@@ -1185,6 +1197,10 @@ export default function MRPTab({ token: propToken, onError, onSuccess }: MRPTabP
                         <span className="text-[10px] uppercase font-bold text-slate-400 block tracking-wider truncate">Committed POs</span>
                         <span className="text-xs sm:text-sm font-black text-blue-600 dark:text-blue-400 font-mono truncate block">
                           ₹{financialKPIs.totalCommittedExpense.toLocaleString('en-IN')}
+                        </span>
+                        <span className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400 font-mono truncate flex items-center gap-1 mt-0.5">
+                          <ReceiptIndianRupee size={10} className="shrink-0" />
+                          <span>Bills ({financialKPIs.totalLinkedBillsCount}): ₹{Math.round(financialKPIs.totalBilledAmount).toLocaleString('en-IN')}</span>
                         </span>
                       </div>
                     </div>
@@ -2193,9 +2209,27 @@ export default function MRPTab({ token: propToken, onError, onSuccess }: MRPTabP
                                     </span>
                                   </div>
                                   <div className="flex items-center justify-between text-[11px] font-mono">
-                                    <span className="text-slate-400 text-[10px]">Committed:</span>
+                                    <span className="text-slate-400 text-[10px]">
+                                      PO Raised{Number(plan.linkedPOCount || 0) > 0 ? ` (${plan.linkedPOCount})` : ''}:
+                                    </span>
                                     <span className="font-bold text-indigo-600 dark:text-indigo-400">
-                                      ₹{(plan.committedExpense || 0).toLocaleString('en-IN')}
+                                      ₹{Number(plan.poCommittedExpense ?? plan.committedExpense ?? 0).toLocaleString('en-IN')}
+                                    </span>
+                                  </div>
+                                  <div
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      handleOpenDetails(plan);
+                                    }}
+                                    title="Click to view linked Purchase Bills & POs in MRP Details"
+                                    className="flex items-center justify-between text-[11px] font-mono cursor-pointer hover:bg-teal-50/70 dark:hover:bg-teal-950/30 rounded px-1 -mx-1 transition-colors"
+                                  >
+                                    <span className="text-slate-400 text-[10px] inline-flex items-center gap-0.5">
+                                      <ReceiptIndianRupee size={10} className="text-teal-600 dark:text-teal-400 shrink-0" />
+                                      <span>Bills{Number(plan.linkedBillCount || 0) > 0 ? ` (${plan.linkedBillCount})` : ''}:</span>
+                                    </span>
+                                    <span className="font-bold text-teal-600 dark:text-teal-400">
+                                      ₹{Math.round(Number(plan.totalBilledAmount || 0)).toLocaleString('en-IN')}
                                     </span>
                                   </div>
                                   {plan.targetExpense > 0 ? (
@@ -2490,9 +2524,20 @@ export default function MRPTab({ token: propToken, onError, onSuccess }: MRPTabP
                               </span>
                             </div>
                             <div className="flex items-center justify-between text-[11px]">
-                              <span className="text-slate-500 font-medium">Committed PO Spend:</span>
+                              <span className="text-slate-500 font-medium">
+                                PO Raised{Number(plan.linkedPOCount || 0) > 0 ? ` (${plan.linkedPOCount})` : ''}:
+                              </span>
                               <span className="font-mono font-bold text-indigo-600 dark:text-indigo-400">
-                                ₹{(plan.committedExpense || 0).toLocaleString('en-IN')}
+                                ₹{Number(plan.poCommittedExpense ?? plan.committedExpense ?? 0).toLocaleString('en-IN')}
+                              </span>
+                            </div>
+                            <div className="flex items-center justify-between text-[11px]">
+                              <span className="text-slate-500 font-medium inline-flex items-center gap-1">
+                                <ReceiptIndianRupee size={11} className="text-teal-600 dark:text-teal-400" />
+                                <span>Purchase Bills{Number(plan.linkedBillCount || 0) > 0 ? ` (${plan.linkedBillCount})` : ''}:</span>
+                              </span>
+                              <span className="font-mono font-bold text-teal-600 dark:text-teal-400">
+                                ₹{Math.round(Number(plan.totalBilledAmount || 0)).toLocaleString('en-IN')}
                               </span>
                             </div>
                             {plan.targetExpense > 0 && (

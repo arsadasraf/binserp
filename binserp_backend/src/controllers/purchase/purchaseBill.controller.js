@@ -1,4 +1,4 @@
-import { purchaseBillSchema, purchaseOrderSchema } from "../../models/purchase/index.js";
+import { purchaseBillSchema, purchaseOrderSchema, mrpPlanSchema } from "../../models/purchase/index.js";
 import { grnSchema, jobWorkSchema, vendorSchema, rmBoItemSchema, storePrefixSchema } from "../../models/store/index.js";
 import { checkTimeLockGovernance } from "../../utils/timeLockGovernance.js";
 import { asyncHandler } from "../../utils/asyncHandler.js";
@@ -43,6 +43,8 @@ export const createPurchaseBill = asyncHandler(async (req, res) => {
     poReferences = [],
     poNumbers = [],
     jobWorkGrnNumber = "",
+    mrpPlanId,
+    mrpNumber,
     items,
     subtotal,
     taxRate,
@@ -255,6 +257,13 @@ export const createPurchaseBill = asyncHandler(async (req, res) => {
     jobWorkChallans: incomingChallanIds,
     jobWorkChallanNumbers: incomingChallanNums,
     jobWorkGrnNumber: jobWorkGrnNumber || "",
+    mrpPlanId: mrpPlanId && isValidObjectId(String(mrpPlanId))
+      ? String(mrpPlanId)
+      : (matchedJobWorkPO?.mrpPlanId || matchedJobWork?.mrpPlan || null),
+    mrpNumber: (mrpNumber ? String(mrpNumber).trim() : "") ||
+      matchedJobWorkPO?.mrpNumber ||
+      matchedJobWork?.mrpNumber ||
+      "",
     items: items || [],
     subtotal: parsedSubtotal,
     taxRate: Number(taxRate) || 0,
@@ -443,6 +452,7 @@ export const getPurchaseBills = asyncHandler(async (req, res) => {
       'supplierInvoiceNumber',
       'grnNumber',
       'poNumber',
+      'mrpNumber',
       'vendorName',
       'items.itemName',
       'items.materialName',
@@ -711,13 +721,44 @@ export const updatePurchaseBill = asyncHandler(async (req, res) => {
   }
 
   // Check dynamic timeLock governance from Prefix Settings
-  const entityKey = existingBill.billType === 'job-work-service' ? 'jobWorkBill' : 'purchaseBill';
-  const governance = await checkTimeLockGovernance(req, entityKey, existingBill.createdAt || existingBill.date, 'edit');
-  if (!governance.allowed) {
-    throw new ApiError(403, governance.message || "Purchase Bill cannot be edited due to prefix policy time lock.");
+  // Bypass time-lock for MRP-only linking/unlinking updates (matches PO quick-link governance)
+  const bodyKeys = Object.keys(req.body || {}).filter((k) => req.body[k] !== undefined);
+  const isOnlyMrpLinkUpdate =
+    bodyKeys.length > 0 && bodyKeys.every((k) => ["mrpPlanId", "mrpNumber"].includes(k));
+
+  if (!isOnlyMrpLinkUpdate) {
+    const entityKey = existingBill.billType === 'job-work-service' ? 'jobWorkBill' : 'purchaseBill';
+    const governance = await checkTimeLockGovernance(req, entityKey, existingBill.createdAt || existingBill.date, 'edit');
+    if (!governance.allowed) {
+      throw new ApiError(403, governance.message || "Purchase Bill cannot be edited due to prefix policy time lock.");
+    }
   }
 
   const updatePayload = { ...req.body };
+
+  // Normalize MRP Plan linkage if provided
+  if (req.body.mrpNumber !== undefined || req.body.mrpPlanId !== undefined) {
+    const MRPPlan = req.getModel("MRPPlan", mrpPlanSchema);
+    const rawNum = req.body.mrpNumber ? String(req.body.mrpNumber).trim() : "";
+    const rawId = req.body.mrpPlanId && isValidObjectId(String(req.body.mrpPlanId)) ? String(req.body.mrpPlanId) : null;
+    if (rawNum || rawId) {
+      if (rawId && !rawNum) {
+        const planDoc = await MRPPlan.findOne({ _id: rawId, company: companyId }).select("_id mrpNumber").lean();
+        updatePayload.mrpPlanId = planDoc?._id || rawId;
+        updatePayload.mrpNumber = planDoc?.mrpNumber || "";
+      } else if (rawNum && !rawId) {
+        const planDoc = await MRPPlan.findOne({ company: companyId, mrpNumber: rawNum }).select("_id mrpNumber").lean();
+        updatePayload.mrpPlanId = planDoc?._id || null;
+        updatePayload.mrpNumber = rawNum;
+      } else {
+        updatePayload.mrpPlanId = rawId;
+        updatePayload.mrpNumber = rawNum;
+      }
+    } else {
+      updatePayload.mrpPlanId = null;
+      updatePayload.mrpNumber = "";
+    }
+  }
   delete updatePayload._id;
   delete updatePayload.company;
   // Never allow client edit payloads to overwrite an immutable approval snapshot

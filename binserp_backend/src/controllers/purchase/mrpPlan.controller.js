@@ -1,5 +1,5 @@
 import mongoose from "mongoose";
-import { mrpPlanSchema, purchaseOrderSchema, vendorPriceListSchema } from "../../models/purchase/index.js";
+import { mrpPlanSchema, purchaseOrderSchema, purchaseBillSchema, vendorPriceListSchema } from "../../models/purchase/index.js";
 import { bomSchema, inventorySchema, rmBoItemSchema, categorySchema, fgItemSchema, rawMaterialSchema, boughtOutSchema, storePrefixSchema, vendorSchema } from "../../models/store/index.js";
 import { incomingPOSchema, priceListSchema } from "../../models/sales/index.js";
 import { componentSchema } from "../../models/ppc/index.js";
@@ -1669,6 +1669,95 @@ export const getAllMRPPlans = async (req, res) => {
       });
     });
 
+    // Batch query linked Purchase Bills for all plans (direct mrpPlanId/mrpNumber OR via linked PO)
+    const planUniqueBillsMap = new Map(); // planId -> Map<billId, billSummary>
+    try {
+      const PurchaseBill = req.getModel("PurchaseBill", purchaseBillSchema);
+      const poIdToPlanIds = new Map();
+      const poNumFromLinkedPOsToPlanIds = new Map();
+
+      (linkedPOs || []).forEach(po => {
+        const poIdStr = String(po._id);
+        const targetPlanIds = new Set();
+        if (po.mrpPlanId) targetPlanIds.add(String(po.mrpPlanId));
+        if (po.mrpNumber) {
+          String(po.mrpNumber).split(',').map(s => s.trim()).filter(Boolean).forEach(mNum => {
+            if (planNumToId.has(mNum)) targetPlanIds.add(planNumToId.get(mNum));
+          });
+        }
+        if (po.poNumber && poNumToPlanIds.has(po.poNumber)) {
+          poNumToPlanIds.get(po.poNumber).forEach(pId => targetPlanIds.add(pId));
+        }
+        if (targetPlanIds.size > 0) {
+          poIdToPlanIds.set(poIdStr, targetPlanIds);
+          if (po.poNumber) {
+            const k = String(po.poNumber).trim();
+            if (!poNumFromLinkedPOsToPlanIds.has(k)) poNumFromLinkedPOsToPlanIds.set(k, new Set());
+            targetPlanIds.forEach(pId => poNumFromLinkedPOsToPlanIds.get(k).add(pId));
+          }
+        }
+      });
+
+      const billOrClauses = [
+        { mrpPlanId: { $in: planIds } },
+        { mrpNumber: { $in: planNumbers } }
+      ];
+      const allLinkedPoIds = Array.from(poIdToPlanIds.keys());
+      const allLinkedPoNums = Array.from(new Set([...allReqPoNumbers, ...poNumFromLinkedPOsToPlanIds.keys()]));
+      if (allLinkedPoIds.length > 0) {
+        billOrClauses.push({ poReference: { $in: allLinkedPoIds } });
+        billOrClauses.push({ poReferences: { $in: allLinkedPoIds } });
+      }
+      if (allLinkedPoNums.length > 0) {
+        billOrClauses.push({ poNumber: { $in: allLinkedPoNums } });
+        billOrClauses.push({ poNumbers: { $in: allLinkedPoNums } });
+      }
+
+      const linkedBills = await PurchaseBill.find({
+        company: companyId,
+        $or: billOrClauses,
+        status: { $ne: "Cancelled" }
+      })
+        .select("_id billNumber supplierInvoiceNumber date vendorName poReference poNumber poReferences poNumbers grnNumber grandTotal paidAmount balanceAmount paymentStatus billType mrpPlanId mrpNumber")
+        .sort({ date: -1 })
+        .lean()
+        .catch(() => []);
+
+      (linkedBills || []).forEach(bill => {
+        const billIdStr = String(bill._id);
+        const targetPlanIds = new Set();
+        if (bill.mrpPlanId) targetPlanIds.add(String(bill.mrpPlanId));
+        if (bill.mrpNumber) {
+          String(bill.mrpNumber).split(',').map(s => s.trim()).filter(Boolean).forEach(mNum => {
+            if (planNumToId.has(mNum)) targetPlanIds.add(planNumToId.get(mNum));
+          });
+        }
+        if (bill.poReference && poIdToPlanIds.has(String(bill.poReference))) {
+          poIdToPlanIds.get(String(bill.poReference)).forEach(pId => targetPlanIds.add(pId));
+        }
+        (bill.poReferences || []).forEach(pr => {
+          if (poIdToPlanIds.has(String(pr))) {
+            poIdToPlanIds.get(String(pr)).forEach(pId => targetPlanIds.add(pId));
+          }
+        });
+        const billPoNums = [
+          ...(bill.poNumber ? String(bill.poNumber).split(',').map(s => s.trim()).filter(Boolean) : []),
+          ...(Array.isArray(bill.poNumbers) ? bill.poNumbers.map(s => String(s || '').trim()).filter(Boolean) : []),
+        ];
+        billPoNums.forEach(pNum => {
+          if (poNumToPlanIds.has(pNum)) poNumToPlanIds.get(pNum).forEach(pId => targetPlanIds.add(pId));
+          if (poNumFromLinkedPOsToPlanIds.has(pNum)) poNumFromLinkedPOsToPlanIds.get(pNum).forEach(pId => targetPlanIds.add(pId));
+        });
+
+        targetPlanIds.forEach(pId => {
+          if (!planUniqueBillsMap.has(pId)) planUniqueBillsMap.set(pId, new Map());
+          planUniqueBillsMap.get(pId).set(billIdStr, bill);
+        });
+      });
+    } catch (billErr) {
+      console.warn("[getMRPPlans] Linked Purchase Bills lookup warning:", billErr.message);
+    }
+
     // Resolve company time-lock policy for mrpPlan
     const StorePrefix = req.getModel("StorePrefix", storePrefixSchema);
     const prefixDoc = await StorePrefix.findOne({ company: companyId }).lean() || await StorePrefix.findOne().lean();
@@ -1786,12 +1875,52 @@ export const getAllMRPPlans = async (req, res) => {
       const planLinkedMap = planUniquePOsMap.get(String(p._id));
       const poCount = planLinkedMap ? planLinkedMap.size : 0;
       let sumAmt = 0;
+      const planPoIdSet = new Set();
       if (planLinkedMap) {
-        for (const amt of planLinkedMap.values()) {
+        for (const [poIdKey, amt] of planLinkedMap.entries()) {
+          planPoIdSet.add(String(poIdKey));
           sumAmt += amt;
         }
       }
-      const liveCommitted = Math.round(sumAmt * 100) / 100;
+      const poCommittedExpense = Math.round(sumAmt * 100) / 100;
+
+      // Build set of PO numbers belonging to this plan so bills already covered by a linked PO are not double-counted
+      const planPoNumSet = new Set(extractPlanPoNumbers(p).map(s => String(s).trim().toLowerCase()));
+      (linkedPOs || []).forEach(po => {
+        if (planPoIdSet.has(String(po._id)) && po.poNumber) {
+          planPoNumSet.add(String(po.poNumber).trim().toLowerCase());
+        }
+      });
+
+      const billsMapForPlan = planUniqueBillsMap.get(String(p._id));
+      const planLinkedBills = billsMapForPlan ? Array.from(billsMapForPlan.values()) : [];
+      const linkedBillCount = planLinkedBills.length;
+      const totalBilledAmount = Math.round(
+        planLinkedBills.reduce((s, b) => s + (Number(b.grandTotal) || 0), 0) * 100
+      ) / 100;
+      const totalBillPaidAmount = Math.round(
+        planLinkedBills.reduce((s, b) => s + (Number(b.paidAmount) || 0), 0) * 100
+      ) / 100;
+
+      // Direct bills not already tied to a counted PO in this MRP (prevents double-counting PO + its Bill)
+      const directBillsAmount = Math.round(
+        planLinkedBills.reduce((s, b) => {
+          const refs = [
+            ...(b.poReference ? [String(b.poReference)] : []),
+            ...(Array.isArray(b.poReferences) ? b.poReferences.map(String) : []),
+          ];
+          const nums = [
+            ...(b.poNumber ? String(b.poNumber).split(',').map(x => x.trim().toLowerCase()).filter(Boolean) : []),
+            ...(Array.isArray(b.poNumbers) ? b.poNumbers.map(x => String(x || '').trim().toLowerCase()).filter(Boolean) : []),
+          ];
+          const coveredByPlanPo =
+            refs.some(r => planPoIdSet.has(r)) ||
+            nums.some(n => planPoNumSet.has(n));
+          return coveredByPlanPo ? s : s + (Number(b.grandTotal) || 0);
+        }, 0) * 100
+      ) / 100;
+
+      const liveCommitted = Math.round((poCommittedExpense + directBillsAmount) * 100) / 100;
       const targetExpense = Number(p.targetExpense || 0);
       const estimatedExp = Number(p.totalEstimatedExpense || 0);
 
@@ -1812,7 +1941,7 @@ export const getAllMRPPlans = async (req, res) => {
         (p.fgItems || []).some(f => (f.receivedQuantity && f.receivedQuantity > 0));
       const isProductionActive = p.status !== 'Planned' || p.ppcStatus === 'Sent';
       
-      const hasTransactions = poCount > 0 || hasActiveReqs || isProductionActive;
+      const hasTransactions = poCount > 0 || linkedBillCount > 0 || hasActiveReqs || isProductionActive;
       const createdAtMs = new Date(p.createdAt || Date.now()).getTime();
 
       let isExpired = false;
@@ -1826,9 +1955,14 @@ export const getAllMRPPlans = async (req, res) => {
 
       return {
         ...planObj,
+        poCommittedExpense,
+        directBillsAmount,
         committedExpense: liveCommitted,
         budgetStatus: dynamicBudgetStatus,
         linkedPOCount: poCount,
+        linkedBillCount,
+        totalBilledAmount,
+        totalBillPaidAmount,
         hasTransactions,
         policyHours,
         is24hExpired: isExpired,
@@ -1925,12 +2059,82 @@ export const getMRPPlanById = async (req, res) => {
       }, 0) * 100
     ) / 100;
 
+    // Fetch linked Purchase Bills (direct mrpPlanId/mrpNumber OR via any linked PO)
+    let linkedBills = [];
+    try {
+      const PurchaseBill = req.getModel("PurchaseBill", purchaseBillSchema);
+      const billOr = [
+        { mrpPlanId: mrpPlan._id },
+        { mrpNumber: mrpPlan.mrpNumber }
+      ];
+      if (escapedMrpNum) {
+        billOr.push({ mrpNumber: { $regex: `(^|,\\s*)${escapedMrpNum}(\\s*,|$)`, $options: "i" } });
+      }
+      const linkedPoIds = linkedPOs.map(po => String(po._id)).filter(Boolean);
+      const linkedPoNums = Array.from(new Set([
+        ...reqPoNums,
+        ...linkedPOs.map(po => String(po.poNumber || "").trim()).filter(Boolean)
+      ]));
+      if (linkedPoIds.length > 0) {
+        billOr.push({ poReference: { $in: linkedPoIds } });
+        billOr.push({ poReferences: { $in: linkedPoIds } });
+      }
+      if (linkedPoNums.length > 0) {
+        billOr.push({ poNumber: { $in: linkedPoNums } });
+        billOr.push({ poNumbers: { $in: linkedPoNums } });
+      }
+
+      linkedBills = await PurchaseBill.find({
+        company: companyId,
+        $or: billOr,
+        status: { $ne: "Cancelled" }
+      })
+        .populate("vendor", "name code gst phone email")
+        .sort({ date: -1, createdAt: -1 })
+        .lean()
+        .catch(() => []);
+    } catch (billErr) {
+      console.warn("[getMRPPlanById] Linked Purchase Bills lookup warning:", billErr.message);
+    }
+
+    const linkedBillCount = linkedBills.length;
+    const totalBilledAmount = Math.round(
+      linkedBills.reduce((sum, b) => sum + (Number(b.grandTotal) || 0), 0) * 100
+    ) / 100;
+    const totalBillPaidAmount = Math.round(
+      linkedBills.reduce((sum, b) => sum + (Number(b.paidAmount) || 0), 0) * 100
+    ) / 100;
+
+    const poCommittedExpense = committedExpense;
+    const singlePlanPoIdSet = new Set(linkedPOs.map(po => String(po._id)).filter(Boolean));
+    const singlePlanPoNumSet = new Set([
+      ...Array.from(reqPoNums).map(x => String(x).trim().toLowerCase()),
+      ...linkedPOs.map(po => String(po.poNumber || "").trim().toLowerCase()).filter(Boolean)
+    ]);
+    const directBillsAmount = Math.round(
+      linkedBills.reduce((sum, b) => {
+        const refs = [
+          ...(b.poReference ? [String(b.poReference)] : []),
+          ...(Array.isArray(b.poReferences) ? b.poReferences.map(String) : []),
+        ];
+        const nums = [
+          ...(b.poNumber ? String(b.poNumber).split(',').map(x => x.trim().toLowerCase()).filter(Boolean) : []),
+          ...(Array.isArray(b.poNumbers) ? b.poNumbers.map(x => String(x || '').trim().toLowerCase()).filter(Boolean) : []),
+        ];
+        const coveredByPlanPo =
+          refs.some(r => singlePlanPoIdSet.has(r)) ||
+          nums.some(n => singlePlanPoNumSet.has(n));
+        return coveredByPlanPo ? sum : sum + (Number(b.grandTotal) || 0);
+      }, 0) * 100
+    ) / 100;
+    const combinedCommittedExpense = Math.round((poCommittedExpense + directBillsAmount) * 100) / 100;
+
     const targetExpense = Number(mrpPlan.targetExpense || 0);
     const estimatedExp = Number(mrpPlan.totalEstimatedExpense || 0);
 
     let dynamicBudgetStatus = mrpPlan.budgetStatus || "Unset";
     if (targetExpense > 0) {
-      const effectiveExpense = committedExpense > 0 ? committedExpense : estimatedExp;
+      const effectiveExpense = combinedCommittedExpense > 0 ? combinedCommittedExpense : estimatedExp;
       if (effectiveExpense > targetExpense) {
         dynamicBudgetStatus = "Over Budget";
       } else if (effectiveExpense >= targetExpense * 0.85) {
@@ -2083,10 +2287,16 @@ export const getMRPPlanById = async (req, res) => {
       success: true,
       mrpPlan: {
         ...planObj,
-        committedExpense,
+        poCommittedExpense,
+        directBillsAmount,
+        committedExpense: combinedCommittedExpense,
         budgetStatus: dynamicBudgetStatus,
         linkedPOCount,
         linkedPOs,
+        linkedBillCount,
+        linkedBills,
+        totalBilledAmount,
+        totalBillPaidAmount,
         hasTransactions,
         policyHours,
         is24hExpired: isExpired,
