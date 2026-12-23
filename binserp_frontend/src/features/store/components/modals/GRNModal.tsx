@@ -115,9 +115,11 @@ export default function GRNModal({
     const [mrpNumber, setMrpNumber] = useState('');
     const [mrpPlansList, setMrpPlansList] = useState<any[]>([]);
     const [isMrpRequired, setIsMrpRequired] = useState(false);
+    const [showMrpPreviewList, setShowMrpPreviewList] = useState(false);
 
-    // QC & Media
+    // QC, WIP Consumption & Media
     const [qcRequired, setQcRequired] = useState(false);
+    const [consumeWipMaterials, setConsumeWipMaterials] = useState(false);
     const [pdfFile, setPdfFile] = useState<File | null>(null);
     const [photoFiles, setPhotoFiles] = useState<File[]>([]);
     const [existingPhotos, setExistingPhotos] = useState<string[]>([]);
@@ -306,6 +308,7 @@ export default function GRNModal({
                 setIsMrpRequired(!!(initialData as any).mrpPlan);
                 setExistingPhotos((initialData as any).photos || []);
                 setQcRequired((initialData as any).qcRequired || false);
+                setConsumeWipMaterials(Boolean((initialData as any).consumeWipMaterials));
                 const headerTax = Number((initialData as any).taxRate) || 0;
                 setGlobalTaxRate(headerTax);
                 setTransportationCharges(Number((initialData as any).transportationCharges) || 0);
@@ -388,12 +391,14 @@ export default function GRNModal({
                 setMrpPlan('');
                 setMrpNumber('');
                 setIsMrpRequired(false);
+                setShowMrpPreviewList(false);
                 setPoLinkedNotice(null);
                 setAutoFetchAllPOItems(false);
                 setIsPoItemPickerOpen(false);
                 setSelectedPoItemIndices(new Set());
                 setPoPickerSearch('');
                 setQcRequired(false);
+                setConsumeWipMaterials(false);
                 setGlobalTaxRate(0);
                 setTransportationCharges(0);
                 setIsTransportationTaxable(true);
@@ -852,7 +857,64 @@ export default function GRNModal({
         return (mrpPlansList || []).filter((p: any) => p && p.status !== 'Completed');
     }, [mrpPlansList]);
 
-    // Handle MRP Plan Selection for InHouse / FG GRN
+    // Selected MRP Plan object for FG GRN Preview (never auto-fills all items into table)
+    const selectedMrpPlanObj = useMemo(() => {
+        if (!mrpPlan) return null;
+        return (mrpPlansList || []).find((p: any) => String(p._id) === String(mrpPlan)) || null;
+    }, [mrpPlan, mrpPlansList]);
+
+    const buildMaterialEntryFromMrpFg = (mrpItem: any): MaterialEntry => {
+        const fgObj = mrpItem.fgItem || mrpItem.product || mrpItem.finishedGood;
+        const fgId = typeof fgObj === 'object' && fgObj !== null ? fgObj._id : (fgObj || mrpItem.material || mrpItem._id || '');
+        const fgName = typeof fgObj === 'object' && fgObj !== null ? (fgObj.name || fgObj.fgItemName) : (mrpItem.fgItemName || mrpItem.productName || mrpItem.name || '');
+        const desc = mrpItem.description || (typeof fgObj === 'object' ? (fgObj.descriptions || fgObj.description) : '') || '';
+        const hsn = (typeof fgObj === 'object' && fgObj !== null ? (fgObj.hsnCode || fgObj.hsn) : '') || mrpItem.hsnCode || '';
+        const unit = mrpItem.unit || (typeof fgObj === 'object' ? fgObj?.unit : 'PCS') || 'PCS';
+        const plannedQty = Number(mrpItem.quantity) || Number(mrpItem.plannedQuantity) || 0;
+        const receivedQty = Number(mrpItem.receivedQuantity) || 0;
+        const qtyRemaining = mrpItem.pendingQuantity !== undefined
+            ? Number(mrpItem.pendingQuantity)
+            : Math.max(0, plannedQty - receivedQty);
+
+        const hasSec = Boolean((typeof fgObj === 'object' && fgObj?.hasSecondaryUnit) || mrpItem.hasSecondaryUnit);
+        const secUnit = (typeof fgObj === 'object' ? fgObj?.secondaryUnit : mrpItem.secondaryUnit) || '';
+        const convFactor = Number((typeof fgObj === 'object' ? fgObj?.conversionFactor : mrpItem.conversionFactor)) || 0;
+        const curStock = Number(typeof fgObj === 'object' ? (fgObj.quantity ?? fgObj.currentStock) : 0) || 0;
+        const secStock = hasSec && convFactor ? curStock * convFactor : 0;
+        const finalPriQty = qtyRemaining > 0 ? qtyRemaining : plannedQty;
+        const finalSecQty = hasSec && convFactor ? parseFloat((finalPriQty * convFactor).toFixed(4)) : 0;
+
+        return {
+            material: fgId,
+            materialName: fgName,
+            description: desc,
+            hsnCode: hsn || '',
+            quantity: finalPriQty,
+            unit: unit,
+            category: 'Finished Goods',
+            locationId: '',
+            rate: Number(mrpItem.rate) || 0,
+            hasSecondaryUnit: hasSec,
+            secondaryUnit: secUnit,
+            conversionFactor: convFactor,
+            secondaryQuantity: finalSecQty,
+            currentStock: curStock,
+            secondaryCurrentStock: secStock,
+            selectedUnit: unit,
+        };
+    };
+
+    const handleAddSingleMrpFgItem = (mrpItem: any) => {
+        const entry = buildMaterialEntryFromMrpFg(mrpItem);
+        setMaterialEntries((prev) => {
+            const isSingleBlankRow =
+                prev.length === 1 && !prev[0].material && !prev[0].materialName && Number(prev[0].quantity || 0) <= 0;
+            if (isSingleBlankRow) return [entry];
+            return [...prev, entry];
+        });
+    };
+
+    // Handle MRP Plan Selection for InHouse / FG GRN (Preview only — does NOT auto-fetch all FG items)
     const handleSelectMRPPlan = (planId: string) => {
         setMrpPlan(planId);
         if (!planId) {
@@ -870,51 +932,8 @@ export default function GRNModal({
             setCustomer(cId || '');
         }
 
-        const fgList = foundPlan.fgItems || foundPlan.items || [];
-        if (Array.isArray(fgList) && fgList.length > 0) {
-            const newEntries: MaterialEntry[] = fgList.map((mrpItem: any) => {
-                const fgObj = mrpItem.fgItem || mrpItem.product || mrpItem.finishedGood;
-                const fgId = typeof fgObj === 'object' && fgObj !== null ? fgObj._id : (fgObj || mrpItem.material || mrpItem._id || '');
-                const fgName = typeof fgObj === 'object' && fgObj !== null ? (fgObj.name || fgObj.fgItemName) : (mrpItem.fgItemName || mrpItem.productName || mrpItem.name || '');
-                const desc = mrpItem.description || (typeof fgObj === 'object' ? (fgObj.descriptions || fgObj.description) : '') || '';
-                const hsn = (typeof fgObj === 'object' && fgObj !== null ? (fgObj.hsnCode || fgObj.hsn) : '') || mrpItem.hsnCode || '';
-                const unit = mrpItem.unit || (typeof fgObj === 'object' ? fgObj?.unit : 'PCS') || 'PCS';
-                const plannedQty = Number(mrpItem.quantity) || Number(mrpItem.plannedQuantity) || 0;
-                const receivedQty = Number(mrpItem.receivedQuantity) || 0;
-                const qtyRemaining = mrpItem.pendingQuantity !== undefined 
-                    ? Number(mrpItem.pendingQuantity) 
-                    : Math.max(0, plannedQty - receivedQty);
-
-                const hasSec = Boolean((typeof fgObj === 'object' && fgObj?.hasSecondaryUnit) || mrpItem.hasSecondaryUnit);
-                const secUnit = (typeof fgObj === 'object' ? fgObj?.secondaryUnit : mrpItem.secondaryUnit) || '';
-                const convFactor = Number((typeof fgObj === 'object' ? fgObj?.conversionFactor : mrpItem.conversionFactor)) || 0;
-                const curStock = Number(typeof fgObj === 'object' ? (fgObj.quantity ?? fgObj.currentStock) : 0) || 0;
-                const secStock = hasSec && convFactor ? curStock * convFactor : 0;
-                const finalPriQty = qtyRemaining > 0 ? qtyRemaining : plannedQty;
-                const finalSecQty = hasSec && convFactor ? parseFloat((finalPriQty * convFactor).toFixed(4)) : 0;
-
-                return {
-                    material: fgId,
-                    materialName: fgName,
-                    description: desc,
-                    hsnCode: hsn || '',
-                    quantity: finalPriQty,
-                    unit: unit,
-                    category: 'Finished Goods',
-                    locationId: '',
-                    rate: Number(mrpItem.rate) || 0,
-                    hasSecondaryUnit: hasSec,
-                    secondaryUnit: secUnit,
-                    conversionFactor: convFactor,
-                    secondaryQuantity: finalSecQty,
-                    currentStock: curStock,
-                    secondaryCurrentStock: secStock,
-                    selectedUnit: unit,
-                };
-            });
-            setMaterialEntries(newEntries);
-            setPoLinkedNotice(`Auto-loaded ${newEntries.length} FG items from MRP Plan #${foundPlan.mrpNumber}`);
-        }
+        const fgCount = (foundPlan.fgItems || foundPlan.items || []).length;
+        setPoLinkedNotice(`Linked MRP Plan #${foundPlan.mrpNumber} (${fgCount} FG item${fgCount === 1 ? '' : 's'} shown in preview — click + Add for received items)`);
     };
 
     // Items table handlers
@@ -1454,6 +1473,7 @@ export default function GRNModal({
         formData.append('date', date);
         formData.append('type', grnType);
         formData.append('qcRequired', String(qcRequired));
+        formData.append('consumeWipMaterials', String(consumeWipMaterials));
         formData.append('items', JSON.stringify(items));
 
         const subtotalCalc = items.reduce((sum, it) => sum + (it.amount || 0), 0);
@@ -1956,54 +1976,85 @@ export default function GRNModal({
                                 </div>
                             )}
 
-                            {/* For FG / InHouse GRN: Simple MRP Compulsory Toggle & Simple QC Check Toggle */}
+                            {/* For FG / InHouse GRN: All Toggles Inline in GRN Number & Date Row + Collapsible MRP Linked FG Preview */}
                             {(grnType === 'inhouse' || grnType === 'fg') && (
                                 <>
-                                    {/* Simple MRP Compulsory Toggle */}
-                                    <div className="flex flex-col justify-center">
-                                        <span className="text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
-                                            MRP Compulsory
+                                    {/* Inline Toggles Strip (sits in the same row as GRN Number & Receipt Date) */}
+                                    <div className="col-span-1 sm:col-span-2 lg:col-span-2 flex flex-col justify-end">
+                                        <span className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
+                                            Options
                                         </span>
-                                        <div className="h-9 flex items-center">
-                                            <label className="relative inline-flex items-center cursor-pointer">
-                                                <input 
-                                                    type="checkbox" 
-                                                    checked={isMrpRequired} 
-                                                    onChange={(e) => {
-                                                        const checked = e.target.checked;
-                                                        setIsMrpRequired(checked);
-                                                        if (!checked) {
-                                                            setMrpPlan('');
-                                                            setMrpNumber('');
-                                                            clearError('mrpPlan');
-                                                        }
-                                                    }} 
-                                                    className="sr-only peer" 
-                                                />
-                                                <div className="w-10 h-5 bg-slate-300 peer-focus:outline-none rounded-full peer dark:bg-slate-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all dark:border-slate-600 peer-checked:bg-purple-600"></div>
-                                                <span className="ml-2 text-xs font-semibold text-slate-700 dark:text-slate-300">
-                                                    {isMrpRequired ? 'Required' : 'Direct Inward'}
+                                        <div className="min-h-9 flex flex-wrap items-center gap-x-4 gap-y-1.5 px-3 py-1.5 bg-white dark:bg-slate-900 rounded-xl border border-slate-300 dark:border-slate-700">
+                                            {/* MRP Compulsory Toggle */}
+                                            <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                                                <span className="text-[11px] font-bold text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                                                    MRP
+                                                </span>
+                                                <div className="relative inline-flex items-center">
+                                                    <input
+                                                        type="checkbox"
+                                                        checked={isMrpRequired}
+                                                        onChange={(e) => {
+                                                            const checked = e.target.checked;
+                                                            setIsMrpRequired(checked);
+                                                            if (!checked) {
+                                                                setMrpPlan('');
+                                                                setMrpNumber('');
+                                                                setShowMrpPreviewList(false);
+                                                                clearError('mrpPlan');
+                                                            }
+                                                        }}
+                                                        className="sr-only peer"
+                                                    />
+                                                    <div className="w-8 h-4.5 bg-slate-300 peer-focus:outline-none rounded-full peer dark:bg-slate-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-3.5 after:w-3.5 after:transition-all dark:border-slate-600 peer-checked:bg-purple-600"></div>
+                                                </div>
+                                                <span className={`text-[11px] font-semibold whitespace-nowrap ${isMrpRequired ? 'text-purple-700 dark:text-purple-300' : 'text-slate-500 dark:text-slate-400'}`}>
+                                                    {isMrpRequired ? 'Required' : 'Direct'}
                                                 </span>
                                             </label>
-                                        </div>
-                                    </div>
 
-                                    {/* Simple QC Check Toggle for FG */}
-                                    <div className="flex flex-col justify-center">
-                                        <span className="text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
-                                            QC Check Required
-                                        </span>
-                                        <div className="h-9 flex items-center">
-                                            <label className="relative inline-flex items-center cursor-pointer">
-                                                <input 
-                                                    type="checkbox" 
-                                                    checked={qcRequired} 
-                                                    onChange={(e) => setQcRequired(e.target.checked)} 
-                                                    className="sr-only peer" 
-                                                />
-                                                <div className="w-10 h-5 bg-slate-300 peer-focus:outline-none rounded-full peer dark:bg-slate-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all dark:border-slate-600 peer-checked:bg-indigo-600"></div>
-                                                <span className="ml-2 text-xs font-semibold text-slate-700 dark:text-slate-300">
-                                                    {qcRequired ? 'Pending QC' : 'Direct Inward'}
+                                            <div className="hidden sm:block h-4 w-px bg-slate-200 dark:bg-slate-700" />
+
+                                            {/* QC Check Required Toggle */}
+                                            <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                                                <span className="text-[11px] font-bold text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                                                    QC
+                                                </span>
+                                                <div className="relative inline-flex items-center">
+                                                    <input
+                                                        type="checkbox"
+                                                        checked={qcRequired}
+                                                        onChange={(e) => setQcRequired(e.target.checked)}
+                                                        className="sr-only peer"
+                                                    />
+                                                    <div className="w-8 h-4.5 bg-slate-300 peer-focus:outline-none rounded-full peer dark:bg-slate-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-3.5 after:w-3.5 after:transition-all dark:border-slate-600 peer-checked:bg-indigo-600"></div>
+                                                </div>
+                                                <span className={`text-[11px] font-semibold whitespace-nowrap ${qcRequired ? 'text-indigo-700 dark:text-indigo-300' : 'text-slate-500 dark:text-slate-400'}`}>
+                                                    {qcRequired ? 'Pending' : 'Direct'}
+                                                </span>
+                                            </label>
+
+                                            <div className="hidden sm:block h-4 w-px bg-slate-200 dark:bg-slate-700" />
+
+                                            {/* Opt-In Consume WIP Materials Toggle (Default: OFF) */}
+                                            <label
+                                                className="inline-flex items-center gap-1.5 cursor-pointer select-none"
+                                                title={consumeWipMaterials ? 'ON: Child BOM materials will be deducted from Shopfloor WIP' : 'OFF (Default): RM / BO / Sub-Assemblies will NOT be deducted from Shopfloor WIP'}
+                                            >
+                                                <span className="text-[11px] font-bold text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                                                    Consume WIP
+                                                </span>
+                                                <div className="relative inline-flex items-center">
+                                                    <input
+                                                        type="checkbox"
+                                                        checked={consumeWipMaterials}
+                                                        onChange={(e) => setConsumeWipMaterials(e.target.checked)}
+                                                        className="sr-only peer"
+                                                    />
+                                                    <div className="w-8 h-4.5 bg-slate-300 peer-focus:outline-none rounded-full peer dark:bg-slate-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-3.5 after:w-3.5 after:transition-all dark:border-slate-600 peer-checked:bg-amber-600"></div>
+                                                </div>
+                                                <span className={`text-[11px] font-semibold whitespace-nowrap ${consumeWipMaterials ? 'text-amber-700 dark:text-amber-400' : 'text-slate-500 dark:text-slate-400'}`}>
+                                                    {consumeWipMaterials ? 'ON' : 'OFF'}
                                                 </span>
                                             </label>
                                         </div>
@@ -2011,37 +2062,115 @@ export default function GRNModal({
 
                                     {/* Open Production MRP Plan Dropdown - Shown ONLY if MRP is Compulsory */}
                                     {isMrpRequired && (
-                                        <div className="col-span-1 sm:col-span-2 lg:col-span-4 p-3 bg-purple-50/70 dark:bg-purple-950/40 rounded-xl border border-purple-200 dark:border-purple-800/80" data-has-error={!!formErrors.mrpPlan}>
-                                            <label className="block text-[11px] font-bold text-purple-900 dark:text-purple-300 mb-1 flex items-center justify-between">
-                                                <span>Open Production MRP Plan <span className="text-red-500">*</span></span>
-                                                {formErrors.mrpPlan ? (
-                                                    <span className="text-[10px] text-rose-600 dark:text-rose-400 font-bold">{formErrors.mrpPlan}</span>
-                                                ) : (
-                                                    <span className="text-[10px] text-purple-600 dark:text-purple-400 font-semibold">({openMrpPlans.length} Open MRP{openMrpPlans.length !== 1 ? 's' : ''})</span>
-                                                )}
-                                            </label>
-                                            <select
-                                                value={mrpPlan}
-                                                onChange={(e) => {
-                                                    handleSelectMRPPlan(e.target.value);
-                                                    if (e.target.value) clearError('mrpPlan');
-                                                }}
-                                                className={`w-full h-9 px-2.5 border rounded-xl text-xs font-bold focus:ring-2 cursor-pointer truncate transition-all ${
-                                                    formErrors.mrpPlan
-                                                        ? 'border-rose-500 bg-rose-50/60 dark:bg-rose-950/40 text-rose-950 dark:text-rose-100 ring-1 ring-rose-400 focus:ring-rose-500'
-                                                        : 'bg-white dark:bg-slate-900 border-purple-300 dark:border-purple-800 text-purple-950 dark:text-purple-200 focus:ring-purple-500'
-                                                }`}
-                                            >
-                                                <option value="">-- Select Open Purchase MRP Plan * --</option>
-                                                {openMrpPlans.map(plan => {
-                                                    const itemCount = plan.fgItems?.length || plan.items?.length || 0;
-                                                    return (
-                                                        <option key={plan._id} value={plan._id}>
-                                                            MRP #{plan.mrpNumber} {plan.customerName ? `— ${plan.customerName}` : ''} ({itemCount} FG items) [{plan.status || 'Planned'}]
-                                                        </option>
-                                                    );
-                                                })}
-                                            </select>
+                                        <div className="col-span-1 sm:col-span-2 lg:col-span-4 p-3 bg-purple-50/70 dark:bg-purple-950/40 rounded-xl border border-purple-200 dark:border-purple-800/80 space-y-2.5" data-has-error={!!formErrors.mrpPlan}>
+                                            <div>
+                                                <label className="block text-[11px] font-bold text-purple-900 dark:text-purple-300 mb-1 flex items-center justify-between">
+                                                    <span>Open Production MRP Plan <span className="text-red-500">*</span></span>
+                                                    {formErrors.mrpPlan ? (
+                                                        <span className="text-[10px] text-rose-600 dark:text-rose-400 font-bold">{formErrors.mrpPlan}</span>
+                                                    ) : (
+                                                        <span className="text-[10px] text-purple-600 dark:text-purple-400 font-semibold">({openMrpPlans.length} Open MRP{openMrpPlans.length !== 1 ? 's' : ''})</span>
+                                                    )}
+                                                </label>
+                                                <select
+                                                    value={mrpPlan}
+                                                    onChange={(e) => {
+                                                        handleSelectMRPPlan(e.target.value);
+                                                        setShowMrpPreviewList(false);
+                                                        if (e.target.value) clearError('mrpPlan');
+                                                    }}
+                                                    className={`w-full h-9 px-2.5 border rounded-xl text-xs font-bold focus:ring-2 cursor-pointer truncate transition-all ${
+                                                        formErrors.mrpPlan
+                                                            ? 'border-rose-500 bg-rose-50/60 dark:bg-rose-950/40 text-rose-950 dark:text-rose-100 ring-1 ring-rose-400 focus:ring-rose-500'
+                                                            : 'bg-white dark:bg-slate-900 border-purple-300 dark:border-purple-800 text-purple-950 dark:text-purple-200 focus:ring-purple-500'
+                                                    }`}
+                                                >
+                                                    <option value="">-- Select Open Purchase MRP Plan * --</option>
+                                                    {openMrpPlans.map(plan => {
+                                                        const itemCount = plan.fgItems?.length || plan.items?.length || 0;
+                                                        return (
+                                                            <option key={plan._id} value={plan._id}>
+                                                                MRP #{plan.mrpNumber} {plan.customerName ? `— ${plan.customerName}` : ''} ({itemCount} FG items) [{plan.status || 'Planned'}]
+                                                            </option>
+                                                        );
+                                                    })}
+                                                </select>
+                                            </div>
+
+                                            {/* Linked MRP FG Items Preview (Hidden by default — expands only when user clicks Show) */}
+                                            {selectedMrpPlanObj && Array.isArray(selectedMrpPlanObj.fgItems || selectedMrpPlanObj.items) && (selectedMrpPlanObj.fgItems || selectedMrpPlanObj.items).length > 0 && (
+                                                <div className="bg-white dark:bg-slate-900 rounded-xl border border-purple-200/80 dark:border-purple-800/60 overflow-hidden">
+                                                    <div className={`px-3 py-2 bg-purple-100/60 dark:bg-purple-950/60 flex items-center justify-between gap-2 text-[11px] ${showMrpPreviewList ? 'border-b border-purple-200/70 dark:border-purple-800/60' : ''}`}>
+                                                        <span className="font-black text-purple-900 dark:text-purple-200 uppercase tracking-wider truncate">
+                                                            MRP #{selectedMrpPlanObj.mrpNumber} — Attached FG Items ({(selectedMrpPlanObj.fgItems || selectedMrpPlanObj.items).length})
+                                                        </span>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => setShowMrpPreviewList((prev) => !prev)}
+                                                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-purple-600 hover:bg-purple-700 text-white transition-colors cursor-pointer shrink-0"
+                                                        >
+                                                            <Eye size={12} />
+                                                            <span>{showMrpPreviewList ? 'Hide' : 'Show'}</span>
+                                                            <ChevronDown size={12} className={`transition-transform duration-150 ${showMrpPreviewList ? 'rotate-180' : ''}`} />
+                                                        </button>
+                                                    </div>
+                                                    {showMrpPreviewList && (
+                                                        <div className="max-h-44 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
+                                                            {(selectedMrpPlanObj.fgItems || selectedMrpPlanObj.items).map((mrpItem: any, mIdx: number) => {
+                                                                const fgObj = mrpItem.fgItem || mrpItem.product || mrpItem.finishedGood;
+                                                                const fgId = String(typeof fgObj === 'object' && fgObj !== null ? fgObj._id : (fgObj || mrpItem.material || mrpItem._id || ''));
+                                                                const fgName = typeof fgObj === 'object' && fgObj !== null ? (fgObj.name || fgObj.fgItemName) : (mrpItem.fgItemName || mrpItem.productName || mrpItem.name || 'FG Item');
+                                                                const fgDesc = mrpItem.description || (typeof fgObj === 'object' ? (fgObj.descriptions || fgObj.description) : '') || '';
+                                                                const unit = mrpItem.unit || (typeof fgObj === 'object' ? fgObj?.unit : 'PCS') || 'PCS';
+                                                                const plannedQty = Number(mrpItem.quantity) || Number(mrpItem.plannedQuantity) || 0;
+                                                                const receivedQty = Number(mrpItem.receivedQuantity) || 0;
+                                                                const pendingQty = mrpItem.pendingQuantity !== undefined ? Number(mrpItem.pendingQuantity) : Math.max(0, plannedQty - receivedQty);
+                                                                const alreadyAdded = materialEntries.some(
+                                                                    (e) =>
+                                                                        (fgId && String(e.material) === fgId) ||
+                                                                        (fgName && e.materialName && e.materialName.trim().toLowerCase() === fgName.trim().toLowerCase())
+                                                                );
+
+                                                                return (
+                                                                    <div key={`${fgId || mIdx}`} className="px-3 py-2 flex items-center justify-between gap-2 text-xs hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                                                                        <div className="min-w-0 flex-1">
+                                                                            <div className="font-bold text-slate-900 dark:text-white truncate">{fgName}</div>
+                                                                            {fgDesc && (
+                                                                                <div className="text-[11px] text-slate-500 italic line-clamp-1">{fgDesc}</div>
+                                                                            )}
+                                                                        </div>
+                                                                        <div className="flex items-center gap-2.5 shrink-0 font-mono text-[11px]">
+                                                                            <span className="text-slate-600 dark:text-slate-300" title="Planned Quantity">
+                                                                                Plan: <strong>{plannedQty}</strong> {unit}
+                                                                            </span>
+                                                                            <span className="text-emerald-600 dark:text-emerald-400" title="Already Received">
+                                                                                Rec: <strong>{receivedQty}</strong>
+                                                                            </span>
+                                                                            <span className="text-amber-600 dark:text-amber-400" title="Pending Quantity">
+                                                                                Pend: <strong>{pendingQty}</strong>
+                                                                            </span>
+                                                                            {alreadyAdded ? (
+                                                                                <span className="px-2 py-0.5 rounded-lg text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800">
+                                                                                    ✓ Added
+                                                                                </span>
+                                                                            ) : (
+                                                                                <button
+                                                                                    type="button"
+                                                                                    onClick={() => handleAddSingleMrpFgItem(mrpItem)}
+                                                                                    className="px-2 py-0.5 rounded-lg text-[10px] font-bold bg-purple-600 hover:bg-purple-700 text-white transition-colors cursor-pointer"
+                                                                                    title={`Add ${fgName} to GRN items`}
+                                                                                >
+                                                                                    + Add
+                                                                                </button>
+                                                                            )}
+                                                                        </div>
+                                                                    </div>
+                                                                );
+                                                            })}
+                                                        </div>
+                                                    )}
+                                                </div>
+                                            )}
                                         </div>
                                     )}
                                 </>

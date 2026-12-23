@@ -111,11 +111,16 @@ const router = express.Router();
 router.use(verifyJWT);
 
 // RBAC Guards for Store sub-modules
-router.use(["/inventory", "/grn", "/transactions", "/bom"], requirePermission("Store", "inventory"));
-router.use(["/material-issue", "/material-request", "/job-work"], requirePermission("Store", "wip"));
+router.use(["/inventory", "/grn", "/fg-grn", "/monthly-inventory", "/mrb", "/fg/allocate", "/transactions", "/bom"], requirePermission("Store", "inventory"));
+router.use(["/material-issue", "/material-request", "/job-work", "/jobwork", "/wip"], requirePermission("Store", "wip"));
 
 // Master routes: GET is open to authenticated store users for lookups/dropdowns; mutations require Store:masters permission
-const masterPaths = ["/vendor", "/job-work-supplier", "/customer", "/location", "/category", "/rm-bo-item", "/raw-material", "/bought-out", "/consumable-item", "/consumables", "/company-info", "/fg-item", "/masters/bulk-import", "/masters/check-duplicates"];
+const masterPaths = [
+    "/vendor", "/job-work-supplier", "/customer", "/location", "/category",
+    "/rm-bo-item", "/raw-material", "/bought-out", "/consumable-item", "/consumables",
+    "/company-info", "/fg-item", "/masters/bulk-import", "/masters/check-duplicates",
+    "/prefix", "/audit-master-uoms", "/sync-master-uoms", "/master/audit-uoms", "/master/sync-uoms"
+];
 router.use(masterPaths, restrictExecutive);
 router.use(masterPaths, (req, res, next) => {
     if (req.method === 'GET') return next();

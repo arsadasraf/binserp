@@ -4,6 +4,7 @@ import React, { useState, useRef, useEffect } from "react";
 import { FileSpreadsheet, ChevronDown, Download, FileDown, Upload } from "lucide-react";
 import { downloadMasterExcelTemplate } from "@/src/utils/excelMasterHelper";
 import MasterExcelImportModal from "./modals/MasterExcelImportModal";
+import { notifyDataMutated } from "@/src/lib/cacheBridge";
 import * as XLSX from "xlsx";
 
 interface StoreMasterExcelActionsProps {
@@ -108,10 +109,9 @@ export default function StoreMasterExcelActions({
                 onClose={() => setIsImportModalOpen(false)}
                 onSuccess={() => {
                     setIsImportModalOpen(false);
+                    notifyDataMutated("/api/store/masters/bulk-import", "POST");
                     if (onSuccess) {
                         onSuccess();
-                    } else {
-                        window.location.reload();
                     }
                 }}
             />

@@ -7,6 +7,7 @@ import { ApiResponse } from "../../utils/ApiResponse.js";
 import { backfillHistoricalGRNsToPurchaseBills } from "../../utils/purchaseBillSync.helper.js";
 import { buildMultiFieldSearchFilter, buildSpaceFreeRegex } from "../../utils/searchHelper.js";
 import { reconcileJobWorkBilling } from "../../services/jobWorkBillingReconciler.service.js";
+import { withAcidTransaction, sessionOpts } from "../../utils/acidTransaction.helper.js";
 import mongoose from "mongoose";
 
 const getCompanyId = (req) => {
@@ -624,54 +625,84 @@ export const recordBillPayment = asyncHandler(async (req, res) => {
     }
   }
 
-  // Update payment terms and credit days if supplied
-  if (paymentTerms) bill.paymentTerms = paymentTerms;
-  if (creditDays !== undefined) bill.creditDays = Number(creditDays);
-  if (dueDate) bill.dueDate = new Date(dueDate);
-
-  // If creditDays changed but dueDate not explicitly passed, auto-compute
-  if (creditDays !== undefined && !dueDate) {
-    const bDate = bill.date ? new Date(bill.date) : new Date();
-    bill.dueDate = new Date(bDate.getTime() + Number(creditDays) * 24 * 60 * 60 * 1000);
-  }
-
   const addedPayment = Number(amountPaid) || 0;
-  if (addedPayment > 0) {
-    const currentPaid = Number(bill.paidAmount) || 0;
-    const newPaid = currentPaid + addedPayment;
-    bill.paidAmount = newPaid;
-    bill.balanceAmount = Math.max(0, Number(((bill.grandTotal || 0) - newPaid).toFixed(2)));
 
-    const userName = req.user?.name || req.user?.username || req.user?.email || "User";
+  // ACID Transaction + Atomic Conditional Guard: prevents concurrent double-payments exceeding remaining balance
+  const updatedBill = await withAcidTransaction(req, async (session) => {
+    const sOpts = (extra = {}) => sessionOpts(session, extra);
+    const setFields = {};
+    if (paymentTerms) setFields.paymentTerms = paymentTerms;
+    if (creditDays !== undefined) setFields.creditDays = Number(creditDays);
 
-    bill.paymentHistory.push({
-      paymentDate: paymentDate ? new Date(paymentDate) : new Date(),
-      amountPaid: addedPayment,
-      paymentMode,
-      transactionRef,
-      notes,
-      recordedBy: req.user?._id || req.user?.id,
-      recordedByName: userName,
-      recordedAt: new Date(),
-    });
-  }
+    let nextDueDate = bill.dueDate;
+    if (dueDate) {
+      nextDueDate = new Date(dueDate);
+      setFields.dueDate = nextDueDate;
+    } else if (creditDays !== undefined) {
+      const bDate = bill.date ? new Date(bill.date) : new Date();
+      nextDueDate = new Date(bDate.getTime() + Number(creditDays) * 24 * 60 * 60 * 1000);
+      setFields.dueDate = nextDueDate;
+    }
 
-  // Re-evaluate payment status
-  const balance = Number(bill.balanceAmount) || 0;
-  const paid = Number(bill.paidAmount) || 0;
-  if (balance <= 0 && paid > 0) {
-    bill.paymentStatus = "Paid";
-  } else if (paid > 0) {
-    bill.paymentStatus = "Partially Paid";
-  } else if (bill.dueDate && new Date(bill.dueDate) < new Date()) {
-    bill.paymentStatus = "Overdue";
-  } else {
-    bill.paymentStatus = "Unpaid";
-  }
+    const updateOps = {};
+    if (Object.keys(setFields).length > 0) updateOps.$set = setFields;
 
-  await bill.save();
+    const queryFilter = { _id: id, company: companyId };
+    if (addedPayment > 0) {
+      // Guard against concurrent double-payment exceeding bill balance (with 0.01 rounding tolerance)
+      queryFilter.$expr = {
+        $gte: [
+          { $subtract: [{ $ifNull: ["$grandTotal", 0] }, { $ifNull: ["$paidAmount", 0] }] },
+          addedPayment - 0.01,
+        ],
+      };
+      const userName = req.user?.name || req.user?.username || req.user?.email || "User";
+      updateOps.$inc = { paidAmount: addedPayment };
+      updateOps.$push = {
+        paymentHistory: {
+          paymentDate: paymentDate ? new Date(paymentDate) : new Date(),
+          amountPaid: addedPayment,
+          paymentMode,
+          transactionRef,
+          notes,
+          recordedBy: req.user?._id || req.user?.id,
+          recordedByName: userName,
+          recordedAt: new Date(),
+        },
+      };
+    }
 
-  return res.status(200).json(new ApiResponse(200, bill, "Payment and credit terms updated successfully"));
+    const atomicDoc = await PurchaseBill.findOneAndUpdate(
+      queryFilter,
+      updateOps,
+      sOpts({ new: true })
+    );
+
+    if (!atomicDoc) {
+      throw new ApiError(
+        409,
+        `Payment of ₹${addedPayment.toFixed(2)} exceeds remaining balance on Bill ${bill.billNumber} (possible concurrent payment). Please refresh and verify.`
+      );
+    }
+
+    const paid = Number(atomicDoc.paidAmount) || 0;
+    const balance = Math.max(0, Number(((atomicDoc.grandTotal || 0) - paid).toFixed(2)));
+    let nextStatus = "Unpaid";
+    if (balance <= 0 && paid > 0) {
+      nextStatus = "Paid";
+    } else if (paid > 0) {
+      nextStatus = "Partially Paid";
+    } else if (nextDueDate && new Date(nextDueDate) < new Date()) {
+      nextStatus = "Overdue";
+    }
+
+    atomicDoc.balanceAmount = balance;
+    atomicDoc.paymentStatus = nextStatus;
+    await atomicDoc.save(sOpts());
+    return atomicDoc;
+  });
+
+  return res.status(200).json(new ApiResponse(200, updatedBill, "Payment and credit terms updated successfully"));
 });
 
 export const addBillComment = asyncHandler(async (req, res) => {

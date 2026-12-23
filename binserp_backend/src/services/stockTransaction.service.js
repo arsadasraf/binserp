@@ -1,5 +1,6 @@
 import mongoose from "mongoose";
 import { stockTransactionSchema } from "../models/store/index.js";
+import { sessionOpts } from "../utils/acidTransaction.helper.js";
 
 const getCompanyId = (req) => {
   return req.company?._id || (req.userType === "company" ? req.user.id : req.user.company?._id);
@@ -63,7 +64,8 @@ export const recordStockTransaction = async (req, params) => {
     const resolvedRefDocType = referenceDocType || "StockAdjustment";
     const resolvedTxCategory = transactionCategory || (resolvedMovementType === "INWARD" ? "STOCK_ADJUSTMENT_INWARD" : "STOCK_ADJUSTMENT");
 
-    const transaction = await StockTransaction.create({
+    const opts = sessionOpts(params.session);
+    const createdArr = await StockTransaction.create([{
       company: companyId,
       itemType: resolvedItemType,
       item: cleanItem,
@@ -88,9 +90,9 @@ export const recordStockTransaction = async (req, params) => {
       performedBy: userId,
       performedByName: userName,
       timestamp: new Date(),
-    });
+    }], opts);
 
-    return transaction;
+    return Array.isArray(createdArr) ? createdArr[0] : createdArr;
   } catch (error) {
     console.error("Error recording stock transaction:", error.message, error);
     throw error;

@@ -21,6 +21,10 @@ export const grnSchema = new mongoose.Schema(
       type: Boolean,
       default: false
     },
+    consumeWipMaterials: {
+      type: Boolean,
+      default: false
+    },
     qcStatus: {
       type: String,
       enum: ["Pending", "Partial", "Completed", "Skipped"],

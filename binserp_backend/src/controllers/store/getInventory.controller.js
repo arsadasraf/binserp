@@ -15,32 +15,7 @@ const getCompanyLoginId = (req) => {
   return req.company?.companyId || req.user?.companyId || req.user?.company?.companyId || "";
 };
 
-// Helper function to update COMPONENT stock (InHouse)
-const updateComponentStock = async (req, componentId, quantity) => {
-  try {
-    const companyId = getCompanyId(req); // Derive companyId from req
-    const Component = req.getModel("Component", componentSchema);
-    const component = await Component.findById(componentId);
-    if (!component) {
-      console.error(`Component not found: ${componentId}`);
-      return null;
-    }
-
-    // Update quantity
-    await Component.findByIdAndUpdate(componentId, {
-      $inc: { quantity: quantity }
-    });
-
-    return true;
-  } catch (error) {
-    console.error("Error updating component stock:", error);
-    throw error;
-  }
-};
-
-
-
-// ========== GRN (Goods Receipt Note) ==========
+// ========== Inventory ==========
 
 
 export const getInventory = async (req, res) => {
@@ -55,24 +30,19 @@ export const getInventory = async (req, res) => {
 
     let query = { company: companyId };
     if (lowStock === "true") {
-      // Find items below reorder level
-      const inventories = await Inventory.find({ company: companyId })
+      // Find items below reorder level directly in MongoDB (no full-collection JS scan)
+      const lowStockItems = await Inventory.find({
+        company: companyId,
+        $expr: { $lte: ["$currentStock", "$reorderLevel"] },
+      })
         .populate("locationId", "name code")
-        .populate("categoryId", "name code");
-      const lowStockItems = inventories.filter(
-        (inv) => inv.currentStock <= inv.reorderLevel
-      );
+        .populate("categoryId", "name code")
+        .lean();
       return res.status(200).json({
         inventory: lowStockItems,
         count: lowStockItems.length,
       });
     }
-
-    const inventory = await Inventory.find(query)
-      .populate("locationId", "name code")
-      .populate("categoryId", "name code")
-      .sort({ materialName: 1 })
-      .lean();
 
     // Fetch monthly tracking for the current month
     const currentDate = new Date();
@@ -83,34 +53,46 @@ export const getInventory = async (req, res) => {
     const RMInventoryMonthly = req.getModel('RMInventoryMonthly', rmInventoryMonthlySchema);
     const GRN = req.getModel('GRN', grnSchema);
     const MaterialIssue = req.getModel('MaterialIssue', materialIssueSchema);
-    
-    const monthlyRecords = await RMInventoryMonthly.find({ company: companyId, month: currentMonthStr }).lean();
+    const StockTransaction = req.getModel('StockTransaction', stockTransactionSchema);
+    const DeliveryChallan = req.getModel('DeliveryChallan', deliveryChallanSchema);
+    const Invoice = req.getModel('Invoice', invoiceSchema);
+
+    // Run all 5 independent current-month queries in parallel
+    const [inventory, monthlyRecords, currentMonthGrns, currentMonthIssues, rawMonthTx] = await Promise.all([
+      Inventory.find(query)
+        .populate("locationId", "name code")
+        .populate("categoryId", "name code")
+        .sort({ materialName: 1 })
+        .lean(),
+      RMInventoryMonthly.find({ company: companyId, month: currentMonthStr }).lean(),
+      GRN.find({
+        company: companyId,
+        status: { $in: ["Received", "Accepted"] },
+        $or: [
+          { date: { $gte: startOfMonth, $lte: endOfMonth } },
+          { createdAt: { $gte: startOfMonth, $lte: endOfMonth } }
+        ]
+      }).select("items.material items.consumable items.fgItem items.component items.materialName items.quantity items.receivedQuantity").lean(),
+      MaterialIssue.find({
+        company: companyId,
+        status: "Issued",
+        $or: [
+          { date: { $gte: startOfMonth, $lte: endOfMonth } },
+          { createdAt: { $gte: startOfMonth, $lte: endOfMonth } }
+        ]
+      }).select("items.material items.consumable items.fgItem items.component items.materialName items.quantity").lean(),
+      StockTransaction.find({
+        company: companyId,
+        timestamp: { $gte: startOfMonth, $lte: endOfMonth }
+      }).select("item itemName movementType quantity referenceDocType referenceDocId referenceDocNumber").lean(),
+    ]);
+
     const monthlyMap = new Map();
     for (const rec of monthlyRecords) {
         if (rec.material) {
             monthlyMap.set(rec.material.toString(), rec);
         }
     }
-
-    // Fetch current month's GRNs for real-time inward calculation (selective projection for speed)
-    const currentMonthGrns = await GRN.find({
-      company: companyId,
-      status: { $in: ["Received", "Accepted"] },
-      $or: [
-        { date: { $gte: startOfMonth, $lte: endOfMonth } },
-        { createdAt: { $gte: startOfMonth, $lte: endOfMonth } }
-      ]
-    }).select("items.material items.consumable items.fgItem items.component items.materialName items.quantity items.receivedQuantity").lean();
-
-    // Fetch current month's Material Issues for real-time outward calculation (selective projection for speed)
-    const currentMonthIssues = await MaterialIssue.find({
-      company: companyId,
-      status: "Issued",
-      $or: [
-        { date: { $gte: startOfMonth, $lte: endOfMonth } },
-        { createdAt: { $gte: startOfMonth, $lte: endOfMonth } }
-      ]
-    }).select("items.material items.consumable items.fgItem items.component items.materialName items.quantity").lean();
 
     const grnInwardMap = new Map();
     for (const grn of currentMonthGrns) {
@@ -156,18 +138,37 @@ export const getInventory = async (req, res) => {
       }
     }
 
-    // Fetch current month's Stock Transactions for all allowed Inward and Outward streams
-    const StockTransaction = req.getModel('StockTransaction', stockTransactionSchema);
-    const DeliveryChallan = req.getModel('DeliveryChallan', deliveryChallanSchema);
-    const Invoice = req.getModel('Invoice', invoiceSchema);
+    // Targeted lookup: query ONLY the specific DCs & Invoices referenced in current-month StockTransactions
+    const refDcIds = new Set();
+    const refDcNums = new Set();
+    const refInvIds = new Set();
+    const refInvNums = new Set();
 
-    const [rawMonthTx, activeDCs, activeInvoices] = await Promise.all([
-      StockTransaction.find({
-        company: companyId,
-        timestamp: { $gte: startOfMonth, $lte: endOfMonth }
-      }).select("item itemName movementType quantity referenceDocType referenceDocId referenceDocNumber").lean(),
-      DeliveryChallan.find({ company: companyId, status: { $ne: "Cancelled" } }).select("_id dcNumber").lean(),
-      Invoice.find({ company: companyId, status: { $ne: "Cancelled" } }).select("_id invoiceNumber").lean(),
+    for (const tx of rawMonthTx) {
+      if (tx.referenceDocType === "DeliveryChallan") {
+        if (tx.referenceDocId && mongoose.Types.ObjectId.isValid(tx.referenceDocId)) refDcIds.add(tx.referenceDocId);
+        if (tx.referenceDocNumber) refDcNums.add(String(tx.referenceDocNumber));
+      } else if (tx.referenceDocType === "Invoice") {
+        if (tx.referenceDocId && mongoose.Types.ObjectId.isValid(tx.referenceDocId)) refInvIds.add(tx.referenceDocId);
+        if (tx.referenceDocNumber) refInvNums.add(String(tx.referenceDocNumber));
+      }
+    }
+
+    const dcOr = [];
+    if (refDcIds.size > 0) dcOr.push({ _id: { $in: Array.from(refDcIds) } });
+    if (refDcNums.size > 0) dcOr.push({ dcNumber: { $in: Array.from(refDcNums) } });
+
+    const invOr = [];
+    if (refInvIds.size > 0) invOr.push({ _id: { $in: Array.from(refInvIds) } });
+    if (refInvNums.size > 0) invOr.push({ invoiceNumber: { $in: Array.from(refInvNums) } });
+
+    const [activeDCs, activeInvoices] = await Promise.all([
+      dcOr.length > 0
+        ? DeliveryChallan.find({ company: companyId, status: { $ne: "Cancelled" }, $or: dcOr }).select("_id dcNumber").lean()
+        : Promise.resolve([]),
+      invOr.length > 0
+        ? Invoice.find({ company: companyId, status: { $ne: "Cancelled" }, $or: invOr }).select("_id invoiceNumber").lean()
+        : Promise.resolve([]),
     ]);
 
     const activeDcIds = new Set(activeDCs.map(d => String(d._id)));

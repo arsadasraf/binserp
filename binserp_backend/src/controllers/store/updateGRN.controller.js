@@ -1,4 +1,5 @@
-import { updateInventoryStock } from './updateInventoryStock.controller.js';
+import { updateInventoryStock, extractDualUomOptions } from './updateInventoryStock.controller.js';
+import { withAcidTransaction, sessionOpts } from "../../utils/acidTransaction.helper.js";
 import mongoose from "mongoose";
 import { IncomingQCSchema } from "../../models/quality/index.js";
 import { grnSchema, materialIssueSchema, bomSchema, inventorySchema, materialRequestSchema, vendorSchema, customerSchema, locationSchema, categorySchema, rmBoItemSchema, companyInfoSchema, jobWorkSchema, jobWorkSupplierSchema } from "../../models/store/index.js";
@@ -23,11 +24,11 @@ const getCompanyLoginId = (req) => {
 };
 
 // Helper function to update COMPONENT stock (InHouse)
-const updateComponentStock = async (req, componentId, quantity) => {
+const updateComponentStock = async (req, componentId, quantity, session = null) => {
   try {
     const companyId = getCompanyId(req); // Derive companyId from req
     const Component = req.getModel("Component", componentSchema);
-    const component = await Component.findById(componentId);
+    const component = await Component.findById(componentId, null, sessionOpts(session));
     if (!component) {
       console.error(`Component not found: ${componentId}`);
       return null;
@@ -36,7 +37,7 @@ const updateComponentStock = async (req, componentId, quantity) => {
     // Update quantity
     await Component.findByIdAndUpdate(componentId, {
       $inc: { quantity: quantity }
-    });
+    }, sessionOpts(session));
 
     return true;
   } catch (error) {
@@ -126,118 +127,7 @@ export const updateGRN = async (req, res) => {
       req.body.photos = photoUrls;
     }
 
-    // Helper function to check if status affects inventory
-    const isInventoryStatus = (status) => ["Accepted", "Received"].includes(status);
-
-    // Handle inventory updates
-    if (isInventoryStatus(oldStatus) && isInventoryStatus(newStatus) && items) {
-      // GRN was already accepted/received and is being edited
-      // Reverse old inventory quantities
-      for (const oldItem of grn.items) {
-        const oldQuantity = oldItem.acceptedQuantity || oldItem.receivedQuantity || oldItem.quantity;
-        const materialId = oldItem.consumable?._id || oldItem.consumable || oldItem.material?._id || oldItem.material; // Safe access
-        if (materialId) {
-          if (grn.type === 'inhouse') {
-            await updateComponentStock(req, materialId, -oldQuantity);
-          } else {
-            await updateInventoryStock(
-              req,
-              materialId,
-              -oldQuantity, // Negative to reverse
-              oldItem.unit || "PCS",
-              oldItem.locationId,
-              { itemType: grn.type === 'consumable' ? 'Consumable' : (grn.type === 'bo' ? 'BoughtOut' : 'RawMaterial') }
-            );
-          }
-        } else if (oldItem.component && grn.type === 'inhouse') {
-          const compId = oldItem.component._id || oldItem.component;
-          await updateComponentStock(req, compId, -oldQuantity);
-        }
-      }
-
-      // Apply new inventory quantities
-      // Note: Items might come as strings from FormData, need safe parsing if strictly needed,
-      // but usually body parser handles JSON content if sent as such. 
-      // Since frontend sends items as JSON string in FormData, logic elsewhere handles parsing?
-      // Wait, updateGRN doesn't parse items if string!
-      let itemsToUpdate = items;
-      if (typeof items === 'string') {
-        try { itemsToUpdate = JSON.parse(items); } catch (e) { }
-      }
-
-      if (Array.isArray(itemsToUpdate)) {
-        for (const newItem of itemsToUpdate) {
-          const newQuantity = newItem.acceptedQuantity || newItem.receivedQuantity || newItem.quantity;
-          const materialId = newItem.consumable?._id || newItem.consumable || newItem.material?._id || newItem.material;
-          if (materialId || newItem.component) {
-            if (grn.type === 'inhouse') {
-              const compId = newItem.component || materialId; // generic fallback
-              await updateComponentStock(req, compId, newQuantity);
-            } else {
-              await updateInventoryStock(
-                req,
-                materialId,
-                newQuantity,
-                newItem.unit || "PCS",
-                newItem.locationId,
-                { itemType: grn.type === 'consumable' ? 'Consumable' : (grn.type === 'bo' ? 'BoughtOut' : 'RawMaterial') }
-              );
-            }
-          }
-        }
-      }
-    } else if (!isInventoryStatus(oldStatus) && isInventoryStatus(newStatus) && (items || grn.items)) {
-      // GRN is being accepted/received for the first time
-      let itemsToProcess = items || grn.items;
-      if (typeof itemsToProcess === 'string') {
-        try { itemsToProcess = JSON.parse(itemsToProcess); } catch (e) { }
-      }
-
-      if (Array.isArray(itemsToProcess)) {
-        for (const item of itemsToProcess) {
-          const quantity = item.acceptedQuantity || item.receivedQuantity || item.quantity;
-          const materialId = item.consumable?._id || item.consumable || item.material?._id || item.material;
-          if (materialId || item.component) {
-            if (grn.type === 'inhouse') {
-              const compId = item.component?._id || item.component || materialId;
-              await updateComponentStock(req, compId, quantity);
-            } else {
-              await updateInventoryStock(
-                req,
-                materialId,
-                quantity,
-                item.unit || "PCS",
-                item.locationId,
-                { itemType: grn.type === 'consumable' ? 'Consumable' : (grn.type === 'bo' ? 'BoughtOut' : 'RawMaterial') }
-              );
-            }
-          }
-        }
-      }
-    } else if (isInventoryStatus(oldStatus) && !isInventoryStatus(newStatus)) {
-      // GRN is being changed from Accepted/Received to another status - reverse inventory
-      for (const oldItem of grn.items) {
-        const oldQuantity = oldItem.acceptedQuantity || oldItem.receivedQuantity || oldItem.quantity;
-        const materialId = oldItem.consumable?._id || oldItem.consumable || oldItem.material?._id || oldItem.material;
-        if (materialId || oldItem.component) {
-          if (grn.type === 'inhouse') {
-            const compId = oldItem.component?._id || oldItem.component || materialId;
-            await updateComponentStock(req, compId, -oldQuantity);
-          } else {
-            await updateInventoryStock(
-              req,
-              materialId,
-              -oldQuantity, // Negative to reverse
-              oldItem.unit || "PCS",
-              oldItem.locationId,
-              { itemType: grn.type === 'consumable' ? 'Consumable' : (grn.type === 'bo' ? 'BoughtOut' : 'RawMaterial') }
-            );
-          }
-        }
-      }
-    }
-
-    // Ensure items is parsed in req.body for findOneAndUpdate if it came as string (FormData)
+    // Ensure items is parsed in req.body before running ACID inventory + GRN updates
     if (req.body.items && typeof req.body.items === 'string') {
       try {
         req.body.items = JSON.parse(req.body.items);
@@ -341,11 +231,108 @@ export const updateGRN = async (req, res) => {
       if (resolvedNums[0]) req.body.poNumber = resolvedNums[0];
     }
 
-    const updatedGRN = await GRN.findOneAndUpdate(
-      { _id: id, company: companyId },
-      req.body,
-      { new: true }
-    );
+    // Helper function to check if status affects inventory
+    const isInventoryStatus = (status) => ["Accepted", "Received"].includes(status);
+    const grnItemType = grn.type === 'consumable' ? 'Consumable' : (grn.type === 'bo' ? 'BoughtOut' : 'RawMaterial');
+    const parsedItems = Array.isArray(req.body.items) ? req.body.items : (Array.isArray(items) ? items : null);
+
+    // ACID Transaction: Old stock reversal + new stock application + GRN update commit or roll back atomically
+    const updatedGRN = await withAcidTransaction(req, async (session) => {
+      if (isInventoryStatus(oldStatus) && isInventoryStatus(newStatus) && parsedItems) {
+        // GRN was already accepted/received and is being edited — reverse old inventory quantities
+        for (const oldItem of grn.items) {
+          const oldQuantity = oldItem.acceptedQuantity || oldItem.receivedQuantity || oldItem.quantity;
+          const materialId = oldItem.consumable?._id || oldItem.consumable || oldItem.material?._id || oldItem.material;
+          if (materialId) {
+            if (grn.type === 'inhouse') {
+              await updateComponentStock(req, materialId, -oldQuantity, session);
+            } else {
+              await updateInventoryStock(
+                req,
+                materialId,
+                -oldQuantity,
+                oldItem.unit || "PCS",
+                oldItem.locationId,
+                extractDualUomOptions(oldItem, { session, itemType: grnItemType })
+              );
+            }
+          } else if (oldItem.component && grn.type === 'inhouse') {
+            const compId = oldItem.component._id || oldItem.component;
+            await updateComponentStock(req, compId, -oldQuantity, session);
+          }
+        }
+
+        // Apply new inventory quantities
+        for (const newItem of parsedItems) {
+          const newQuantity = newItem.acceptedQuantity || newItem.receivedQuantity || newItem.quantity;
+          const materialId = newItem.consumable?._id || newItem.consumable || newItem.material?._id || newItem.material;
+          if (materialId || newItem.component) {
+            if (grn.type === 'inhouse') {
+              const compId = newItem.component || materialId;
+              await updateComponentStock(req, compId, newQuantity, session);
+            } else {
+              await updateInventoryStock(
+                req,
+                materialId,
+                newQuantity,
+                newItem.unit || "PCS",
+                newItem.locationId,
+                extractDualUomOptions(newItem, { session, itemType: grnItemType })
+              );
+            }
+          }
+        }
+      } else if (!isInventoryStatus(oldStatus) && isInventoryStatus(newStatus) && (parsedItems || grn.items)) {
+        const itemsToProcess = parsedItems || grn.items;
+        if (Array.isArray(itemsToProcess)) {
+          for (const item of itemsToProcess) {
+            const quantity = item.acceptedQuantity || item.receivedQuantity || item.quantity;
+            const materialId = item.consumable?._id || item.consumable || item.material?._id || item.material;
+            if (materialId || item.component) {
+              if (grn.type === 'inhouse') {
+                const compId = item.component?._id || item.component || materialId;
+                await updateComponentStock(req, compId, quantity, session);
+              } else {
+                await updateInventoryStock(
+                  req,
+                  materialId,
+                  quantity,
+                  item.unit || "PCS",
+                  item.locationId,
+                  extractDualUomOptions(item, { session, itemType: grnItemType })
+                );
+              }
+            }
+          }
+        }
+      } else if (isInventoryStatus(oldStatus) && !isInventoryStatus(newStatus)) {
+        for (const oldItem of grn.items) {
+          const oldQuantity = oldItem.acceptedQuantity || oldItem.receivedQuantity || oldItem.quantity;
+          const materialId = oldItem.consumable?._id || oldItem.consumable || oldItem.material?._id || oldItem.material;
+          if (materialId || oldItem.component) {
+            if (grn.type === 'inhouse') {
+              const compId = oldItem.component?._id || oldItem.component || materialId;
+              await updateComponentStock(req, compId, -oldQuantity, session);
+            } else {
+              await updateInventoryStock(
+                req,
+                materialId,
+                -oldQuantity,
+                oldItem.unit || "PCS",
+                oldItem.locationId,
+                extractDualUomOptions(oldItem, { session, itemType: grnItemType })
+              );
+            }
+          }
+        }
+      }
+
+      return await GRN.findOneAndUpdate(
+        { _id: id, company: companyId },
+        req.body,
+        sessionOpts(session, { new: true })
+      );
+    });
 
     // Synchronize Quality Status and IncomingQC Records
     if (updatedGRN && updatedGRN.qcRequired) {

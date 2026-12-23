@@ -1,4 +1,5 @@
-import { updateInventoryStock } from './updateInventoryStock.controller.js';
+import { updateInventoryStock, extractDualUomOptions } from './updateInventoryStock.controller.js';
+import { withAcidTransaction, sessionOpts } from "../../utils/acidTransaction.helper.js";
 import { getItemAvailableStock } from './createMaterialIssue.controller.js';
 import { recordStockTransaction } from "../../services/stockTransaction.service.js";
 import { checkTimeLockGovernance } from "../../utils/timeLockGovernance.js";
@@ -23,24 +24,25 @@ const getCompanyId = (req) => {
 };
 
 // Helper function to update FGItem / Component stock (InHouse)
-const updateComponentStock = async (req, componentId, quantityDelta) => {
+const updateComponentStock = async (req, componentId, quantityDelta, session = null) => {
   try {
     const FGItem = req.getModel("FGItem", fgItemSchema);
     const Component = req.getModel("Component", componentSchema);
+    const sOpts = (extra = {}) => sessionOpts(session, extra);
 
-    let fgDoc = await FGItem.findById(componentId);
+    let fgDoc = await FGItem.findById(componentId, null, sOpts());
     if (fgDoc) {
       const previousStock = fgDoc.quantity || 0;
       const newStock = Math.max(0, previousStock + quantityDelta);
-      await FGItem.findByIdAndUpdate(componentId, { $set: { quantity: newStock } });
+      await FGItem.findByIdAndUpdate(componentId, { $set: { quantity: newStock } }, sOpts());
       return { doc: fgDoc, previousStock, newStock, model: 'FGItem' };
     }
 
-    const component = await Component.findById(componentId);
+    const component = await Component.findById(componentId, null, sOpts());
     if (component) {
       const previousStock = component.quantity || 0;
       const newStock = Math.max(0, previousStock + quantityDelta);
-      await Component.findByIdAndUpdate(componentId, { $set: { quantity: newStock } });
+      await Component.findByIdAndUpdate(componentId, { $set: { quantity: newStock } }, sOpts());
       return { doc: component, previousStock, newStock, model: 'Component' };
     }
 
@@ -148,58 +150,63 @@ export const updateMaterialIssue = async (req, res) => {
         });
       }
 
-      // Execute stock adjustments for updated/new items
-      for (const adj of itemAdjustments) {
-        const { item, delta, oldItem } = adj;
-        if (delta === 0) continue;
+      const { userId, userName } = getUserAudit(req);
 
-        const isInhouse = materialIssue.type === 'inhouse' || item.component || item.fgItem;
+      // ACID Transaction: Delta stock adjustments + removed-item restores + MaterialRequest sync + MaterialIssue update
+      const updatedIssue = await withAcidTransaction(req, async (session) => {
+        const sOpts = (extra = {}) => sessionOpts(session, extra);
 
-        if (isInhouse) {
-          const compId = item.component?._id || item.component || item.fgItem?._id || item.fgItem || item.material;
-          const stockResult = await updateComponentStock(req, compId, -delta);
+        // Execute stock adjustments for updated/new items
+        for (const adj of itemAdjustments) {
+          const { item, delta, oldItem } = adj;
+          if (delta === 0) continue;
 
-          try {
+          const isInhouse = materialIssue.type === 'inhouse' || item.component || item.fgItem;
+
+          if (isInhouse) {
+            const compId = item.component?._id || item.component || item.fgItem?._id || item.fgItem || item.material;
+            const stockResult = await updateComponentStock(req, compId, -delta, session);
+
             await FGInventoryMonthly.findOneAndUpdate(
               { company: companyId, fgItem: compId, month: currentMonthStr },
               { $inc: { totalOutwardQuantity: delta } },
-              { new: true, upsert: true }
+              sOpts({ new: true, upsert: true })
             );
-          } catch (monthlyErr) {
-            console.error("Error updating FG monthly outward quantity on edit:", monthlyErr);
-          }
 
-          if (stockResult) {
-            await recordStockTransaction(req, {
-              itemType: stockResult.model,
-              item: compId,
-              itemName: item.materialName,
-              unit: item.unit || "Nos",
-              movementType: delta > 0 ? "OUTWARD" : "INWARD",
-              transactionCategory: delta > 0 ? "MATERIAL_ISSUE_FG_OUTWARD" : "STOCK_ADJUSTMENT_INWARD",
-              quantity: Math.abs(delta),
-              previousStock: stockResult.previousStock,
-              newStock: stockResult.newStock,
-              referenceDocType: "MaterialIssue",
-              referenceDocId: materialIssue._id,
-              referenceDocNumber: materialIssue.issueNumber,
-              recipientOrSource: `Shop Floor (${department || materialIssue.department || 'Store'})`,
-              purpose: `Issue #${materialIssue.issueNumber} Modified (${delta > 0 ? '+' : ''}${delta} ${item.unit || 'Nos'})`,
-              performedBy: req.user?.id || req.user?._id,
-            });
-          }
-        } else {
-          const isConsumable = materialIssue.type === 'consumable' || item.consumable || item.itemType === 'Consumable';
-          const targetMatId = isConsumable ? (item.consumable?._id || item.consumable || item.material?._id || item.material) : (item.material?._id || item.material);
-          const issueItemType = isConsumable ? 'Consumable' : (materialIssue.type === 'bo' || item.itemType === 'Bought Out' ? 'BoughtOut' : 'RawMaterial');
+            if (stockResult) {
+              await recordStockTransaction(req, {
+                itemType: stockResult.model,
+                item: compId,
+                itemName: item.materialName,
+                unit: item.unit || "Nos",
+                movementType: delta > 0 ? "OUTWARD" : "INWARD",
+                transactionCategory: delta > 0 ? "MATERIAL_ISSUE_FG_OUTWARD" : "STOCK_ADJUSTMENT_INWARD",
+                quantity: Math.abs(delta),
+                previousStock: stockResult.previousStock,
+                newStock: stockResult.newStock,
+                referenceDocType: "MaterialIssue",
+                referenceDocId: materialIssue._id,
+                referenceDocNumber: materialIssue.issueNumber,
+                recipientOrSource: `Shop Floor (${department || materialIssue.department || 'Store'})`,
+                purpose: `Issue #${materialIssue.issueNumber} Modified (${delta > 0 ? '+' : ''}${delta} ${item.unit || 'Nos'})`,
+                performedBy: req.user?.id || req.user?._id,
+                session,
+              });
+            }
+          } else {
+            const isConsumable = materialIssue.type === 'consumable' || item.consumable || item.itemType === 'Consumable';
+            const targetMatId = isConsumable ? (item.consumable?._id || item.consumable || item.material?._id || item.material) : (item.material?._id || item.material);
+            const issueItemType = isConsumable ? 'Consumable' : (materialIssue.type === 'bo' || item.itemType === 'Bought Out' ? 'BoughtOut' : 'RawMaterial');
 
-          await updateInventoryStock(
-            req,
-            targetMatId,
-            -delta, // Negative to decrement if delta > 0, positive to restore if delta < 0
-            item.unit || "PCS",
-            undefined,
-            {
+            // Compute exact secondary quantity DELTA (never pass the full new secondaryQuantity!)
+            const oldSecQty = oldItem ? (Number(oldItem.secondaryQuantity) || 0) : 0;
+            const newSecQty = Number(item.secondaryQuantity) || 0;
+            const secDeltaAbs = (oldSecQty > 0 || newSecQty > 0)
+              ? Math.abs(Number((newSecQty - oldSecQty).toFixed(4)))
+              : undefined;
+
+            const dualOpts = extractDualUomOptions(item, {
+              session,
               itemType: issueItemType,
               transactionCategory: delta > 0
                 ? (isConsumable ? "MATERIAL_ISSUE_CONSUMABLE_OUTWARD" : "MATERIAL_ISSUE_SHOPFLOOR_OUTWARD")
@@ -209,84 +216,86 @@ export const updateMaterialIssue = async (req, res) => {
               referenceDocNumber: materialIssue.issueNumber,
               recipientOrSource: `Shop Floor (${department || materialIssue.department || 'Store'})`,
               purpose: `Issue #${materialIssue.issueNumber} Modified (${delta > 0 ? '+' : ''}${delta} ${item.unit || 'PCS'})`,
-              hasSecondaryUnit: item.hasSecondaryUnit || false,
-              secondaryUnit: item.secondaryUnit || "",
-              secondaryQuantity: item.secondaryQuantity || 0,
-              conversionFactor: item.conversionFactor || 1,
               performedBy: req.user?.id || req.user?._id,
+            });
+            // Replace full secondaryQuantity with the exact delta (or delete so updateInventoryStock derives from delta * effectiveConv)
+            if (secDeltaAbs && secDeltaAbs > 0) {
+              dualOpts.secondaryQuantity = secDeltaAbs;
+            } else {
+              delete dualOpts.secondaryQuantity;
             }
-          );
 
-          try {
+            await updateInventoryStock(
+              req,
+              targetMatId,
+              -delta, // Negative to decrement if delta > 0, positive to restore if delta < 0
+              item.unit || "PCS",
+              undefined,
+              dualOpts
+            );
+
             await RMInventoryMonthly.findOneAndUpdate(
               { company: companyId, material: targetMatId, month: currentMonthStr },
               { $inc: { totalOutwardQuantity: delta } },
-              { new: true, upsert: true }
+              sOpts({ new: true, upsert: true })
             );
-          } catch (monthlyErr) {
-            console.error("Error updating RM monthly outward quantity on edit:", monthlyErr);
           }
         }
-      }
 
-      // Restore stock for completely removed items
-      for (const rem of removedItems) {
-        const remQty = Number(rem.quantity) || 0;
-        if (remQty <= 0) continue;
+        // Restore stock for completely removed items
+        for (const rem of removedItems) {
+          const remQty = Number(rem.quantity) || 0;
+          if (remQty <= 0) continue;
 
-        const isInhouse = materialIssue.type === 'inhouse' || rem.component || rem.fgItem;
-        if (isInhouse) {
-          const compId = rem.component?._id || rem.component || rem.fgItem?._id || rem.fgItem || rem.material;
-          await updateComponentStock(req, compId, remQty);
-          try {
+          const isInhouse = materialIssue.type === 'inhouse' || rem.component || rem.fgItem;
+          if (isInhouse) {
+            const compId = rem.component?._id || rem.component || rem.fgItem?._id || rem.fgItem || rem.material;
+            await updateComponentStock(req, compId, remQty, session);
             await FGInventoryMonthly.findOneAndUpdate(
               { company: companyId, fgItem: compId, month: currentMonthStr },
               { $inc: { totalOutwardQuantity: -remQty } },
-              { new: true, upsert: true }
+              sOpts({ new: true, upsert: true })
             );
-          } catch (e) {}
-        } else {
-          const isConsumable = materialIssue.type === 'consumable' || rem.consumable || rem.itemType === 'Consumable';
-          const targetMatId = isConsumable ? (rem.consumable?._id || rem.consumable || rem.material?._id || rem.material) : (rem.material?._id || rem.material);
-          const issueItemType = isConsumable ? 'Consumable' : (materialIssue.type === 'bo' || rem.itemType === 'Bought Out' ? 'BoughtOut' : 'RawMaterial');
+          } else {
+            const isConsumable = materialIssue.type === 'consumable' || rem.consumable || rem.itemType === 'Consumable';
+            const targetMatId = isConsumable ? (rem.consumable?._id || rem.consumable || rem.material?._id || rem.material) : (rem.material?._id || rem.material);
+            const issueItemType = isConsumable ? 'Consumable' : (materialIssue.type === 'bo' || rem.itemType === 'Bought Out' ? 'BoughtOut' : 'RawMaterial');
 
-          await updateInventoryStock(
-            req,
-            targetMatId,
-            remQty,
-            rem.unit || "PCS",
-            undefined,
-            {
-              itemType: issueItemType,
-              transactionCategory: "STOCK_ADJUSTMENT_INWARD",
-              referenceDocType: "MaterialIssue",
-              referenceDocId: materialIssue._id,
-              referenceDocNumber: materialIssue.issueNumber,
-              recipientOrSource: `Store (Item Removed from Issue #${materialIssue.issueNumber})`,
-              purpose: `Item Removed from Issue #${materialIssue.issueNumber}`,
-              performedBy: req.user?.id || req.user?._id,
-            }
-          );
+            await updateInventoryStock(
+              req,
+              targetMatId,
+              remQty,
+              rem.unit || "PCS",
+              undefined,
+              extractDualUomOptions(rem, {
+                session,
+                itemType: issueItemType,
+                transactionCategory: "STOCK_ADJUSTMENT_INWARD",
+                referenceDocType: "MaterialIssue",
+                referenceDocId: materialIssue._id,
+                referenceDocNumber: materialIssue.issueNumber,
+                recipientOrSource: `Store (Item Removed from Issue #${materialIssue.issueNumber})`,
+                purpose: `Item Removed from Issue #${materialIssue.issueNumber}`,
+                performedBy: req.user?.id || req.user?._id,
+              })
+            );
 
-          try {
             await RMInventoryMonthly.findOneAndUpdate(
               { company: companyId, material: targetMatId, month: currentMonthStr },
               { $inc: { totalOutwardQuantity: -remQty } },
-              { new: true, upsert: true }
+              sOpts({ new: true, upsert: true })
             );
-          } catch (e) {}
+          }
         }
-      }
 
-      // Sync linked MaterialRequest if linked
-      if (materialIssue.materialRequest || materialIssue.requestNumber) {
-        try {
+        // Sync linked MaterialRequest if linked
+        if (materialIssue.materialRequest || materialIssue.requestNumber) {
           const MaterialRequest = req.getModel('MaterialRequest', materialRequestSchema);
           const reqQuery = materialIssue.materialRequest && mongoose.Types.ObjectId.isValid(materialIssue.materialRequest.toString())
             ? { _id: materialIssue.materialRequest, company: companyId }
             : { requestNumber: materialIssue.requestNumber, company: companyId };
 
-          const reqDoc = await MaterialRequest.findOne(reqQuery);
+          const reqDoc = await MaterialRequest.findOne(reqQuery, null, sOpts());
           if (reqDoc) {
             let anyItemIssued = false;
             let allItemsFullyIssued = true;
@@ -333,12 +342,22 @@ export const updateMaterialIssue = async (req, res) => {
               reqDoc.status = reqDoc.approvedBy ? "Approved" : "Pending";
             }
 
-            await reqDoc.save();
+            await reqDoc.save(sOpts());
           }
-        } catch (reqSyncErr) {
-          console.error("Error updating linked MaterialRequest on issue edit:", reqSyncErr);
         }
-      }
+
+        return await MaterialIssue.findOneAndUpdate(
+          { _id: id, company: companyId },
+          { ...req.body, updatedBy: userId, updatedByName: userName },
+          sOpts({ new: true })
+        );
+      });
+
+      return res.status(200).json({
+        success: true,
+        message: "Material issue updated successfully and inventory stock synchronized",
+        materialIssue: updatedIssue
+      });
     } else if (oldStatus !== "Issued" && newStatus === "Issued") {
       // Case 2: Status transition from Draft/Other to Issued
       const itemsToProcess = items || materialIssue.items;
@@ -372,84 +391,118 @@ export const updateMaterialIssue = async (req, res) => {
         });
       }
 
-      for (const item of itemsToProcess) {
-        const qty = Number(item.quantity) || 0;
-        if (materialIssue.type === 'inhouse') {
-          const compId = item.component?._id || item.component || item.material;
-          await updateComponentStock(req, compId, -qty);
-          try {
+      const { userId, userName } = getUserAudit(req);
+      const updatedIssue = await withAcidTransaction(req, async (session) => {
+        const sOpts = (extra = {}) => sessionOpts(session, extra);
+
+        for (const item of itemsToProcess) {
+          const qty = Number(item.quantity) || 0;
+          if (materialIssue.type === 'inhouse') {
+            const compId = item.component?._id || item.component || item.material;
+            await updateComponentStock(req, compId, -qty, session);
             await FGInventoryMonthly.findOneAndUpdate(
               { company: companyId, fgItem: compId, month: currentMonthStr },
               { $inc: { totalOutwardQuantity: qty } },
-              { new: true, upsert: true }
+              sOpts({ new: true, upsert: true })
             );
-          } catch (e) {}
-        } else {
-          const materialId = item.material?._id || item.material;
-          await updateInventoryStock(
-            req,
-            materialId,
-            -qty,
-            item.unit || "PCS",
-            undefined,
-            {
-              itemType: materialIssue.type === 'consumable' ? 'Consumable' : (materialIssue.type === 'bo' ? 'BoughtOut' : 'RawMaterial'),
-              transactionCategory: materialIssue.type === 'consumable' ? 'MATERIAL_ISSUE_CONSUMABLE_OUTWARD' : 'MATERIAL_ISSUE_SHOPFLOOR_OUTWARD',
-              referenceDocType: "MaterialIssue",
-              referenceDocId: materialIssue._id,
-              referenceDocNumber: materialIssue.issueNumber,
-              recipientOrSource: `Shop Floor (${department || materialIssue.department || 'Store'})`,
-            }
-          );
-          try {
+          } else {
+            const isConsumable = materialIssue.type === 'consumable' || item.consumable || item.itemType === 'Consumable';
+            const materialId = isConsumable
+              ? (item.consumable?._id || item.consumable || item.material?._id || item.material)
+              : (item.material?._id || item.material);
+            await updateInventoryStock(
+              req,
+              materialId,
+              -qty,
+              item.unit || "PCS",
+              undefined,
+              extractDualUomOptions(item, {
+                session,
+                itemType: isConsumable ? 'Consumable' : (materialIssue.type === 'bo' ? 'BoughtOut' : 'RawMaterial'),
+                transactionCategory: isConsumable ? 'MATERIAL_ISSUE_CONSUMABLE_OUTWARD' : 'MATERIAL_ISSUE_SHOPFLOOR_OUTWARD',
+                referenceDocType: "MaterialIssue",
+                referenceDocId: materialIssue._id,
+                referenceDocNumber: materialIssue.issueNumber,
+                recipientOrSource: `Shop Floor (${department || materialIssue.department || 'Store'})`,
+              })
+            );
             await RMInventoryMonthly.findOneAndUpdate(
               { company: companyId, material: materialId, month: currentMonthStr },
               { $inc: { totalOutwardQuantity: qty } },
-              { new: true, upsert: true }
+              sOpts({ new: true, upsert: true })
             );
-          } catch (e) {}
+          }
         }
-      }
+
+        return await MaterialIssue.findOneAndUpdate(
+          { _id: id, company: companyId },
+          { ...req.body, updatedBy: userId, updatedByName: userName },
+          sOpts({ new: true })
+        );
+      });
+
+      return res.status(200).json({
+        success: true,
+        message: "Material issue updated successfully and inventory stock synchronized",
+        materialIssue: updatedIssue
+      });
     } else if (oldStatus === "Issued" && newStatus !== "Issued") {
-      // Case 3: Status transition from Issued to Cancelled/Draft -> Revert stock
-      for (const item of materialIssue.items) {
-        const qty = Number(item.quantity) || 0;
-        if (materialIssue.type === 'inhouse') {
-          const compId = item.component?._id || item.component || item.material;
-          await updateComponentStock(req, compId, qty);
-          try {
+      // Case 3: Status transition from Issued to Cancelled/Draft -> Revert stock atomically
+      const { userId, userName } = getUserAudit(req);
+      const updatedIssue = await withAcidTransaction(req, async (session) => {
+        const sOpts = (extra = {}) => sessionOpts(session, extra);
+
+        for (const item of materialIssue.items) {
+          const qty = Number(item.quantity) || 0;
+          if (materialIssue.type === 'inhouse') {
+            const compId = item.component?._id || item.component || item.material;
+            await updateComponentStock(req, compId, qty, session);
             await FGInventoryMonthly.findOneAndUpdate(
               { company: companyId, fgItem: compId, month: currentMonthStr },
               { $inc: { totalOutwardQuantity: -qty } },
-              { new: true, upsert: true }
+              sOpts({ new: true, upsert: true })
             );
-          } catch (e) {}
-        } else {
-          const materialId = item.material?._id || item.material;
-          await updateInventoryStock(
-            req,
-            materialId,
-            qty,
-            item.unit || "PCS",
-            undefined,
-            {
-              itemType: materialIssue.type === 'consumable' ? 'Consumable' : (materialIssue.type === 'bo' ? 'BoughtOut' : 'RawMaterial'),
-              transactionCategory: "STOCK_ADJUSTMENT_INWARD",
-              referenceDocType: "MaterialIssue",
-              referenceDocId: materialIssue._id,
-              referenceDocNumber: materialIssue.issueNumber,
-              recipientOrSource: `Store (Reversal from ${department || materialIssue.department || 'Shop Floor'})`,
-            }
-          );
-          try {
+          } else {
+            const isConsumable = materialIssue.type === 'consumable' || item.consumable || item.itemType === 'Consumable';
+            const materialId = isConsumable
+              ? (item.consumable?._id || item.consumable || item.material?._id || item.material)
+              : (item.material?._id || item.material);
+            await updateInventoryStock(
+              req,
+              materialId,
+              qty,
+              item.unit || "PCS",
+              undefined,
+              extractDualUomOptions(item, {
+                session,
+                itemType: isConsumable ? 'Consumable' : (materialIssue.type === 'bo' ? 'BoughtOut' : 'RawMaterial'),
+                transactionCategory: "STOCK_ADJUSTMENT_INWARD",
+                referenceDocType: "MaterialIssue",
+                referenceDocId: materialIssue._id,
+                referenceDocNumber: materialIssue.issueNumber,
+                recipientOrSource: `Store (Reversal from ${department || materialIssue.department || 'Shop Floor'})`,
+              })
+            );
             await RMInventoryMonthly.findOneAndUpdate(
               { company: companyId, material: materialId, month: currentMonthStr },
               { $inc: { totalOutwardQuantity: -qty } },
-              { new: true, upsert: true }
+              sOpts({ new: true, upsert: true })
             );
-          } catch (e) {}
+          }
         }
-      }
+
+        return await MaterialIssue.findOneAndUpdate(
+          { _id: id, company: companyId },
+          { ...req.body, updatedBy: userId, updatedByName: userName },
+          sOpts({ new: true })
+        );
+      });
+
+      return res.status(200).json({
+        success: true,
+        message: "Material issue updated successfully and inventory stock synchronized",
+        materialIssue: updatedIssue
+      });
     }
 
     const { userId, userName } = getUserAudit(req);

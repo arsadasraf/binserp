@@ -2,7 +2,8 @@ import mongoose from "mongoose";
 import { asyncHandler } from "../../utils/asyncHandler.js";
 import { ApiError } from "../../utils/ApiError.js";
 import { ApiResponse } from "../../utils/ApiResponse.js";
-import { updateInventoryStock } from "./updateInventoryStock.controller.js";
+import { updateInventoryStock, extractDualUomOptions } from "./updateInventoryStock.controller.js";
+import { withAcidTransaction, sessionOpts } from "../../utils/acidTransaction.helper.js";
 import { recordStockTransaction } from "../../services/stockTransaction.service.js";
 import { getUserAudit } from "../../utils/userAudit.helper.js";
 import { componentSchema } from "../../models/ppc/index.js";
@@ -53,67 +54,65 @@ export const returnWipToStore = asyncHandler(async (req, res) => {
   const docNumber = `WIP-RET-${Date.now()}`;
   const normalizedType = itemType.toLowerCase();
 
-  // If returning FG/Component, increment Component stock
-  if (normalizedType === "fg" || normalizedType === "component" || normalizedType === "inhouse") {
-    if (materialId && isValidObjectId(materialId.toString())) {
-      const Component = req.getModel("Component", componentSchema);
-      await Component.findByIdAndUpdate(materialId, { $inc: { quantity: returnQty } });
-    }
-  } else {
-    // If returning RM or BO, increment Main Store Inventory
-    const masterType = normalizedType === "bo" ? "BoughtOut" : "RawMaterial";
-    const hasSec = Boolean(req.body.hasSecondaryUnit);
-    const secUnit = req.body.secondaryUnit || "";
-    const convFactor = Number(req.body.conversionFactor) || 1;
-    const secQty = Number(req.body.secondaryQuantity) || (hasSec && convFactor > 0 ? parseFloat((returnQty * convFactor).toFixed(4)) : 0);
-
-    await updateInventoryStock(
-      req,
-      materialId,
-      returnQty,
-      unit,
-      locationId,
-      {
-        itemType: masterType,
-        transactionCategory: "WIP_RETURN_TO_STORE",
-        referenceDocType: "WIPReturn",
-        referenceDocNumber: docNumber,
-        recipientOrSource: "Main Store",
-        purpose: remarks || `Unused material returned from Shopfloor WIP${mrpNumber ? ` (MRP #${mrpNumber})` : ""}`,
-        performedBy: userId,
-        performedByName: userName,
-        hasSecondaryUnit: hasSec,
-        secondaryUnit: secUnit,
-        secondaryQuantity: secQty,
-        conversionFactor: convFactor
-      }
-    );
-  }
-
-  // Also log StockTransaction for audit trail
   const hasSec = Boolean(req.body.hasSecondaryUnit);
   const secUnit = req.body.secondaryUnit || "";
   const convFactor = Number(req.body.conversionFactor) || 1;
   const secQty = Number(req.body.secondaryQuantity) || (hasSec && convFactor > 0 ? parseFloat((returnQty * convFactor).toFixed(4)) : 0);
 
-  await recordStockTransaction(req, {
-    itemType: normalizedType === "bo" ? "BoughtOut" : (normalizedType === "fg" ? "Component" : "RawMaterial"),
-    item: materialId && isValidObjectId(materialId.toString()) ? materialId : undefined,
-    itemName: materialName || "Returned Material",
-    unit: unit,
-    movementType: "INWARD",
-    transactionCategory: "WIP_RETURN_TO_STORE",
-    quantity: returnQty,
-    hasSecondaryUnit: hasSec,
-    secondaryUnit: secUnit,
-    secondaryQuantity: secQty,
-    conversionFactor: convFactor,
-    referenceDocType: "WIPReturn",
-    referenceDocNumber: docNumber,
-    recipientOrSource: "Main Store Stock",
-    purpose: remarks || `Unused material returned from Shopfloor WIP${mrpNumber ? ` (MRP #${mrpNumber})` : ""}`,
-    performedBy: userId,
-    performedByName: userName
+  // ACID Transaction: Stock increment + WIP return StockTransaction commit or roll back together
+  await withAcidTransaction(req, async (session) => {
+    const sOpts = (extra = {}) => sessionOpts(session, extra);
+
+    if (normalizedType === "fg" || normalizedType === "component" || normalizedType === "inhouse") {
+      if (materialId && isValidObjectId(materialId.toString())) {
+        const Component = req.getModel("Component", componentSchema);
+        await Component.findByIdAndUpdate(materialId, { $inc: { quantity: returnQty } }, sOpts());
+      }
+    } else {
+      const masterType = normalizedType === "bo" ? "BoughtOut" : "RawMaterial";
+      await updateInventoryStock(
+        req,
+        materialId,
+        returnQty,
+        unit,
+        locationId,
+        extractDualUomOptions(
+          hasSec ? { hasSecondaryUnit: true, secondaryUnit: secUnit, conversionFactor: convFactor, secondaryQuantity: secQty } : null,
+          {
+            session,
+            itemType: masterType,
+            transactionCategory: "WIP_RETURN_TO_STORE",
+            referenceDocType: "WIPReturn",
+            referenceDocNumber: docNumber,
+            recipientOrSource: "Main Store",
+            purpose: remarks || `Unused material returned from Shopfloor WIP${mrpNumber ? ` (MRP #${mrpNumber})` : ""}`,
+            performedBy: userId,
+            performedByName: userName,
+          }
+        )
+      );
+    }
+
+    await recordStockTransaction(req, {
+      itemType: normalizedType === "bo" ? "BoughtOut" : (normalizedType === "fg" ? "Component" : "RawMaterial"),
+      item: materialId && isValidObjectId(materialId.toString()) ? materialId : undefined,
+      itemName: materialName || "Returned Material",
+      unit: unit,
+      movementType: "INWARD",
+      transactionCategory: "WIP_RETURN_TO_STORE",
+      quantity: returnQty,
+      hasSecondaryUnit: hasSec,
+      secondaryUnit: secUnit,
+      secondaryQuantity: secQty,
+      conversionFactor: convFactor,
+      referenceDocType: "WIPReturn",
+      referenceDocNumber: docNumber,
+      recipientOrSource: "Main Store Stock",
+      purpose: remarks || `Unused material returned from Shopfloor WIP${mrpNumber ? ` (MRP #${mrpNumber})` : ""}`,
+      performedBy: userId,
+      performedByName: userName,
+      session,
+    });
   });
 
   return res.status(200).json(new ApiResponse(200, { docNumber, returnQty }, "Material successfully returned from WIP to Main Store"));
@@ -400,46 +399,51 @@ export const convertWipMaterialToComponent = asyncHandler(async (req, res) => {
   const targetSecFactor = Number(targetConversionFactor) || 1;
   const resolvedTargetSecQty = Number(targetSecondaryQuantity) || (isTargetDual && targetSecFactor > 0 ? parseFloat((producedQty * targetSecFactor).toFixed(4)) : 0);
 
-  // 1. Log Outward RM/BO/FG deduction from Shopfloor WIP
-  await recordStockTransaction(req, {
-    itemType: sourceCategory,
-    item: cleanMaterialId && isValidObjectId(cleanMaterialId.toString()) ? cleanMaterialId : undefined,
-    itemName: materialName || "Shopfloor WIP Item",
-    unit: unit,
-    movementType: "OUTWARD",
-    transactionCategory: "WIP_RM_CONVERT_OUTWARD",
-    quantity: sourceQty,
-    hasSecondaryUnit: isSourceDual,
-    secondaryUnit: secondaryUnit || "",
-    secondaryQuantity: resolvedSourceSecQty,
-    conversionFactor: sourceSecFactor,
-    referenceDocType: "WIPConversion",
-    referenceDocNumber: docNumber,
-    recipientOrSource: `Shopfloor Component WIP (${cleanTargetName})`,
-    purpose: remarks || `Converted ${sourceQty} ${unit} into ${producedQty} ${targetUnit} ${cleanTargetName}${mrpNumber ? ` (MRP #${mrpNumber})` : ""}`,
-    performedBy: userId,
-    performedByName: userName
-  });
+  // ACID Transaction: Outward RM/BO WIP deduction + Inward Component WIP addition commit or roll back atomically
+  await withAcidTransaction(req, async (session) => {
+    // 1. Log Outward RM/BO/FG deduction from Shopfloor WIP
+    await recordStockTransaction(req, {
+      itemType: sourceCategory,
+      item: cleanMaterialId && isValidObjectId(cleanMaterialId.toString()) ? cleanMaterialId : undefined,
+      itemName: materialName || "Shopfloor WIP Item",
+      unit: unit,
+      movementType: "OUTWARD",
+      transactionCategory: "WIP_RM_CONVERT_OUTWARD",
+      quantity: sourceQty,
+      hasSecondaryUnit: isSourceDual,
+      secondaryUnit: secondaryUnit || "",
+      secondaryQuantity: resolvedSourceSecQty,
+      conversionFactor: sourceSecFactor,
+      referenceDocType: "WIPConversion",
+      referenceDocNumber: docNumber,
+      recipientOrSource: `Shopfloor Component WIP (${cleanTargetName})`,
+      purpose: remarks || `Converted ${sourceQty} ${unit} into ${producedQty} ${targetUnit} ${cleanTargetName}${mrpNumber ? ` (MRP #${mrpNumber})` : ""}`,
+      performedBy: userId,
+      performedByName: userName,
+      session,
+    });
 
-  // 2. Log Inward Component addition into Shopfloor WIP (Increases WIP Stock Only)
-  await recordStockTransaction(req, {
-    itemType: resolvedItemType,
-    item: resolvedComponentId,
-    itemName: cleanTargetName,
-    unit: targetUnit || "PCS",
-    movementType: "INWARD",
-    transactionCategory: "WIP_COMPONENT_CONVERT_INWARD",
-    quantity: producedQty,
-    hasSecondaryUnit: isTargetDual,
-    secondaryUnit: targetSecondaryUnit || "",
-    secondaryQuantity: resolvedTargetSecQty,
-    conversionFactor: targetSecFactor,
-    referenceDocType: "WIPConversion",
-    referenceDocNumber: docNumber,
-    recipientOrSource: `Shopfloor Conversion (${materialName || "Material"})`,
-    purpose: remarks || `In-house WIP Component produced from ${sourceQty} ${unit} of ${materialName || "Material"}${mrpNumber ? ` (MRP #${mrpNumber})` : ""}`,
-    performedBy: userId,
-    performedByName: userName
+    // 2. Log Inward Component addition into Shopfloor WIP (Increases WIP Stock Only)
+    await recordStockTransaction(req, {
+      itemType: resolvedItemType,
+      item: resolvedComponentId,
+      itemName: cleanTargetName,
+      unit: targetUnit || "PCS",
+      movementType: "INWARD",
+      transactionCategory: "WIP_COMPONENT_CONVERT_INWARD",
+      quantity: producedQty,
+      hasSecondaryUnit: isTargetDual,
+      secondaryUnit: targetSecondaryUnit || "",
+      secondaryQuantity: resolvedTargetSecQty,
+      conversionFactor: targetSecFactor,
+      referenceDocType: "WIPConversion",
+      referenceDocNumber: docNumber,
+      recipientOrSource: `Shopfloor Conversion (${materialName || "Material"})`,
+      purpose: remarks || `In-house WIP Component produced from ${sourceQty} ${unit} of ${materialName || "Material"}${mrpNumber ? ` (MRP #${mrpNumber})` : ""}`,
+      performedBy: userId,
+      performedByName: userName,
+      session,
+    });
   });
 
   return res.status(200).json(
@@ -572,82 +576,87 @@ export const convertMultipleWipToFg = asyncHandler(async (req, res) => {
   const docNumber = `WIP-CONV-${Date.now()}`;
   const recordedOutwardTransactions = [];
 
-  // 1. Log Outward RM & BO deductions from Shopfloor WIP
-  for (const item of consumedItems) {
-    const consumedQty = Number(item.quantity);
-    let cleanMatId = item.materialId;
-    if (typeof cleanMatId === 'string' && cleanMatId.includes('_')) {
-      cleanMatId = cleanMatId.split('_').slice(1).join('_');
-    }
-
-    if (!cleanMatId || !isValidObjectId(cleanMatId.toString())) {
-      const foundDoc = await RawMaterial.findOne({ company: companyId, name: item.materialName })
-        || await BoughtOut.findOne({ company: companyId, name: item.materialName })
-        || await RmBoItem.findOne({ company: companyId, name: item.materialName })
-        || await Component.findOne({ company: companyId, componentName: item.materialName })
-        || await FGItem.findOne({ company: companyId, name: item.materialName });
-      if (foundDoc) {
-        cleanMatId = foundDoc._id;
-      }
-    }
-
-    const normType = (item.itemType || "rm").toLowerCase();
-    let sourceCategory = "RawMaterial";
-    if (normType === "bo" || normType === "boughtout" || normType === "bought out") {
-      sourceCategory = "BoughtOut";
-    } else if (normType === "fg" || normType === "component" || normType === "subassembly") {
-      sourceCategory = "Component";
-    }
-
-    const isItemDual = Boolean(item.hasSecondaryUnit);
-    const itemSecFactor = Number(item.conversionFactor) || 1;
-    const resolvedItemSecQty = Number(item.secondaryQuantity) || (isItemDual && itemSecFactor > 0 ? parseFloat((consumedQty * itemSecFactor).toFixed(4)) : 0);
-
-    const tx = await recordStockTransaction(req, {
-      itemType: sourceCategory,
-      item: cleanMatId && isValidObjectId(cleanMatId.toString()) ? cleanMatId : undefined,
-      itemName: item.materialName || "Shopfloor Consumed Item",
-      unit: item.unit || "PCS",
-      movementType: "OUTWARD",
-      transactionCategory: "WIP_RM_CONVERT_OUTWARD",
-      quantity: consumedQty,
-      hasSecondaryUnit: isItemDual,
-      secondaryUnit: item.secondaryUnit || "",
-      secondaryQuantity: resolvedItemSecQty,
-      conversionFactor: itemSecFactor,
-      referenceDocType: "WIPConversion",
-      referenceDocNumber: docNumber,
-      recipientOrSource: `Shopfloor Assembly (${cleanTargetName})`,
-      purpose: remarks || `Consumed ${consumedQty} ${item.unit || "PCS"} to produce ${producedQty} ${targetUnit} of ${cleanTargetName}${mrpNumber ? ` (MRP #${mrpNumber})` : ""}`,
-      performedBy: userId,
-      performedByName: userName
-    });
-    recordedOutwardTransactions.push(tx);
-  }
-
   const isTargetDual = Boolean(targetHasSecondaryUnit);
   const targetSecFactor = Number(targetConversionFactor) || 1;
   const resolvedTargetSecQty = Number(targetSecondaryQuantity) || (isTargetDual && targetSecFactor > 0 ? parseFloat((producedQty * targetSecFactor).toFixed(4)) : 0);
 
-  // 2. Log Inward WIP FG addition into Shopfloor WIP (Increases WIP Stock Only)
-  await recordStockTransaction(req, {
-    itemType: resolvedItemType,
-    item: resolvedComponentId,
-    itemName: cleanTargetName,
-    unit: targetUnit || "PCS",
-    movementType: "INWARD",
-    transactionCategory: "WIP_COMPONENT_CONVERT_INWARD",
-    quantity: producedQty,
-    hasSecondaryUnit: isTargetDual,
-    secondaryUnit: targetSecondaryUnit || "",
-    secondaryQuantity: resolvedTargetSecQty,
-    conversionFactor: targetSecFactor,
-    referenceDocType: "WIPConversion",
-    referenceDocNumber: docNumber,
-    recipientOrSource: `Shopfloor Assembly Line (${consumedItems.length} items)`,
-    purpose: remarks || `In-house WIP FG produced from ${consumedItems.length} RM/BO components${mrpNumber ? ` (MRP #${mrpNumber})` : ""}`,
-    performedBy: userId,
-    performedByName: userName
+  // ACID Transaction: All consumed WIP outward deductions + produced WIP FG inward commit or roll back atomically
+  await withAcidTransaction(req, async (session) => {
+    // 1. Log Outward RM & BO deductions from Shopfloor WIP
+    for (const item of consumedItems) {
+      const consumedQty = Number(item.quantity);
+      let cleanMatId = item.materialId;
+      if (typeof cleanMatId === 'string' && cleanMatId.includes('_')) {
+        cleanMatId = cleanMatId.split('_').slice(1).join('_');
+      }
+
+      if (!cleanMatId || !isValidObjectId(cleanMatId.toString())) {
+        const foundDoc = await RawMaterial.findOne({ company: companyId, name: item.materialName })
+          || await BoughtOut.findOne({ company: companyId, name: item.materialName })
+          || await RmBoItem.findOne({ company: companyId, name: item.materialName })
+          || await Component.findOne({ company: companyId, componentName: item.materialName })
+          || await FGItem.findOne({ company: companyId, name: item.materialName });
+        if (foundDoc) {
+          cleanMatId = foundDoc._id;
+        }
+      }
+
+      const normType = (item.itemType || "rm").toLowerCase();
+      let sourceCategory = "RawMaterial";
+      if (normType === "bo" || normType === "boughtout" || normType === "bought out") {
+        sourceCategory = "BoughtOut";
+      } else if (normType === "fg" || normType === "component" || normType === "subassembly") {
+        sourceCategory = "Component";
+      }
+
+      const isItemDual = Boolean(item.hasSecondaryUnit);
+      const itemSecFactor = Number(item.conversionFactor) || 1;
+      const resolvedItemSecQty = Number(item.secondaryQuantity) || (isItemDual && itemSecFactor > 0 ? parseFloat((consumedQty * itemSecFactor).toFixed(4)) : 0);
+
+      const tx = await recordStockTransaction(req, {
+        itemType: sourceCategory,
+        item: cleanMatId && isValidObjectId(cleanMatId.toString()) ? cleanMatId : undefined,
+        itemName: item.materialName || "Shopfloor Consumed Item",
+        unit: item.unit || "PCS",
+        movementType: "OUTWARD",
+        transactionCategory: "WIP_RM_CONVERT_OUTWARD",
+        quantity: consumedQty,
+        hasSecondaryUnit: isItemDual,
+        secondaryUnit: item.secondaryUnit || "",
+        secondaryQuantity: resolvedItemSecQty,
+        conversionFactor: itemSecFactor,
+        referenceDocType: "WIPConversion",
+        referenceDocNumber: docNumber,
+        recipientOrSource: `Shopfloor Assembly (${cleanTargetName})`,
+        purpose: remarks || `Consumed ${consumedQty} ${item.unit || "PCS"} to produce ${producedQty} ${targetUnit} of ${cleanTargetName}${mrpNumber ? ` (MRP #${mrpNumber})` : ""}`,
+        performedBy: userId,
+        performedByName: userName,
+        session,
+      });
+      recordedOutwardTransactions.push(tx);
+    }
+
+    // 2. Log Inward WIP FG addition into Shopfloor WIP (Increases WIP Stock Only)
+    await recordStockTransaction(req, {
+      itemType: resolvedItemType,
+      item: resolvedComponentId,
+      itemName: cleanTargetName,
+      unit: targetUnit || "PCS",
+      movementType: "INWARD",
+      transactionCategory: "WIP_COMPONENT_CONVERT_INWARD",
+      quantity: producedQty,
+      hasSecondaryUnit: isTargetDual,
+      secondaryUnit: targetSecondaryUnit || "",
+      secondaryQuantity: resolvedTargetSecQty,
+      conversionFactor: targetSecFactor,
+      referenceDocType: "WIPConversion",
+      referenceDocNumber: docNumber,
+      recipientOrSource: `Shopfloor Assembly Line (${consumedItems.length} items)`,
+      purpose: remarks || `In-house WIP FG produced from ${consumedItems.length} RM/BO components${mrpNumber ? ` (MRP #${mrpNumber})` : ""}`,
+      performedBy: userId,
+      performedByName: userName,
+      session,
+    });
   });
 
   return res.status(200).json(
@@ -792,21 +801,12 @@ export const moveWipToFgInventory = asyncHandler(async (req, res) => {
     }
   }
 
-  // 3. Increment stock in Master Catalog (FGItem or Component)
+  // ACID Transaction: FGItem/Component + Inventory + Monthly FG + MRPPlan + FGGRN + StockTransaction
   let previousStock = 0;
   let newStock = transferQty;
+  const docNumber = `WIP-FG-TRF-${Date.now()}`;
 
-  if (fgDoc) {
-    previousStock = Number(fgDoc.quantity || 0);
-    newStock = previousStock + transferQty;
-    if (itemModelType === "FGItem") {
-      await FGItem.findByIdAndUpdate(fgDoc._id, { $inc: { quantity: transferQty } });
-    } else {
-      await Component.findByIdAndUpdate(fgDoc._id, { $inc: { quantity: transferQty } });
-    }
-  }
-
-  // 4. Resolve Destination Location if provided
+  // 4. Resolve Destination Location if provided (read-only)
   let resolvedLocationName = location || "";
   let resolvedLocationId = locationId && isValidObjectId(locationId.toString()) ? locationId : undefined;
   if (resolvedLocationId && !resolvedLocationName) {
@@ -814,102 +814,111 @@ export const moveWipToFgInventory = asyncHandler(async (req, res) => {
     if (locDoc) resolvedLocationName = locDoc.name;
   }
 
-  // 5. Update or Upsert in Inventory Collection
-  let invQuery = {
-    company: companyId,
-    $or: []
-  };
-  if (fgDoc?._id) invQuery.$or.push({ materialId: fgDoc._id });
-  if (targetCode) invQuery.$or.push({ materialCode: targetCode.trim() });
-  if (targetName) invQuery.$or.push({ materialName: targetName.trim() });
+  await withAcidTransaction(req, async (session) => {
+    const sOpts = (extra = {}) => sessionOpts(session, extra);
 
-  let inventory = null;
-  if (invQuery.$or.length > 0) {
-    inventory = await Inventory.findOne(invQuery);
-  }
-
-  if (inventory) {
-    const updateFields = {
-      $inc: { 
-        currentStock: transferQty,
-        ...(isDual ? { secondaryCurrentStock: resolvedSecQty } : {})
+    // 3. Increment stock in Master Catalog (FGItem or Component)
+    if (fgDoc) {
+      previousStock = Number(fgDoc.quantity || 0);
+      newStock = previousStock + transferQty;
+      if (itemModelType === "FGItem") {
+        await FGItem.findByIdAndUpdate(fgDoc._id, { $inc: { quantity: transferQty } }, sOpts());
+      } else {
+        await Component.findByIdAndUpdate(fgDoc._id, { $inc: { quantity: transferQty } }, sOpts());
       }
-    };
-    if (resolvedLocationName) updateFields.$set = { ...(updateFields.$set || {}), location: resolvedLocationName };
-    if (resolvedLocationId) updateFields.$set = { ...(updateFields.$set || {}), locationId: resolvedLocationId };
-    
-    await Inventory.findByIdAndUpdate(inventory._id, updateFields);
-  } else if (fgDoc) {
-    await Inventory.create({
-      company: companyId,
-      materialId: fgDoc._id,
-      materialCode: targetCode || `FG-${Date.now().toString().slice(-6)}`,
-      materialName: targetName,
-      unit: targetUnit,
-      hasSecondaryUnit: isDual,
-      secondaryUnit: resolvedSecUnit,
-      conversionFactor: resolvedConvFactor,
-      currentStock: transferQty,
-      secondaryCurrentStock: resolvedSecQty,
-      itemType: "Finished Goods",
-      location: resolvedLocationName || "Main Store",
-      locationId: resolvedLocationId
-    });
-  }
+    }
 
-  // 6. Update Monthly FG Inventory Tracking
-  if (fgDoc && itemModelType === "FGItem") {
-    try {
+    // 5. Update or Upsert in Inventory Collection
+    let invQuery = {
+      company: companyId,
+      $or: []
+    };
+    if (fgDoc?._id) invQuery.$or.push({ materialId: fgDoc._id });
+    if (targetCode) invQuery.$or.push({ materialCode: targetCode.trim() });
+    if (targetName) invQuery.$or.push({ materialName: targetName.trim() });
+
+    let inventory = null;
+    if (invQuery.$or.length > 0) {
+      inventory = await Inventory.findOne(invQuery, null, sOpts());
+    }
+
+    if (inventory) {
+      const updateFields = {
+        $inc: { 
+          currentStock: transferQty,
+          ...(isDual ? { secondaryCurrentStock: resolvedSecQty } : {})
+        }
+      };
+      if (resolvedLocationName) updateFields.$set = { ...(updateFields.$set || {}), location: resolvedLocationName };
+      if (resolvedLocationId) updateFields.$set = { ...(updateFields.$set || {}), locationId: resolvedLocationId };
+      
+      await Inventory.findByIdAndUpdate(inventory._id, updateFields, sOpts());
+    } else if (fgDoc) {
+      await Inventory.create([{
+        company: companyId,
+        materialId: fgDoc._id,
+        materialCode: targetCode || `FG-${Date.now().toString().slice(-6)}`,
+        materialName: targetName,
+        unit: targetUnit,
+        hasSecondaryUnit: isDual,
+        secondaryUnit: resolvedSecUnit,
+        conversionFactor: resolvedConvFactor,
+        currentStock: transferQty,
+        secondaryCurrentStock: resolvedSecQty,
+        itemType: "Finished Goods",
+        location: resolvedLocationName || "Main Store",
+        locationId: resolvedLocationId
+      }], sOpts());
+    }
+
+    // 6. Update Monthly FG Inventory Tracking
+    if (fgDoc && itemModelType === "FGItem") {
       const currentDate = new Date();
       const currentMonthStr = `${currentDate.getFullYear()}-${String(currentDate.getMonth() + 1).padStart(2, "0")}`;
       await FGInventoryMonthly.findOneAndUpdate(
         { company: companyId, fgItem: fgDoc._id, month: currentMonthStr },
         { $inc: { totalInwardQuantity: transferQty } },
-        { upsert: true, new: true }
+        sOpts({ upsert: true, new: true })
       );
-    } catch (mErr) {
-      console.warn("Could not update FGInventoryMonthly:", mErr.message);
-    }
-  }
-
-  // 7. If MRP Plan is linked, synchronize FG receipt and update status
-  if (linkedPlan && matchingFgItemInPlan) {
-    const currentReceived = Number(matchingFgItemInPlan.receivedQuantity) || 0;
-    matchingFgItemInPlan.receivedQuantity = currentReceived + transferQty;
-
-    const totalPlannedQty = (linkedPlan.fgItems || []).reduce((acc, f) => acc + (Number(f.quantity) || 0), 0);
-    const totalReceivedQty = (linkedPlan.fgItems || []).reduce((acc, f) => acc + (Number(f.receivedQuantity) || 0), 0);
-
-    const previousStatus = linkedPlan.status;
-    let newStatus = previousStatus;
-
-    if (totalPlannedQty > 0 && totalReceivedQty >= totalPlannedQty) {
-      newStatus = "Completed";
-      if (!linkedPlan.completedAt) linkedPlan.completedAt = new Date();
-    } else if (totalReceivedQty > 0) {
-      newStatus = "Partially Received";
-      linkedPlan.completedAt = null;
-    } else if (previousStatus === "Planned") {
-      newStatus = "In Production";
     }
 
-    linkedPlan.status = newStatus;
+    // 7. If MRP Plan is linked, synchronize FG receipt and update status
+    if (linkedPlan && matchingFgItemInPlan) {
+      const currentReceived = Number(matchingFgItemInPlan.receivedQuantity) || 0;
+      matchingFgItemInPlan.receivedQuantity = currentReceived + transferQty;
 
-    if (!linkedPlan.editHistory) linkedPlan.editHistory = [];
-    linkedPlan.editHistory.push({
-      updatedBy: userId,
-      updatedByName: userName,
-      updatedAt: new Date(),
-      action: "WIP to FG Store Transfer",
-      remarks: `Transferred ${transferQty} ${targetUnit} of "${targetName}" from Shopfloor WIP to Main Store FG. Progress: ${matchingFgItemInPlan.receivedQuantity}/${matchingFgItemInPlan.quantity}. Status: '${previousStatus}' → '${newStatus}'.`
-    });
+      const totalPlannedQty = (linkedPlan.fgItems || []).reduce((acc, f) => acc + (Number(f.quantity) || 0), 0);
+      const totalReceivedQty = (linkedPlan.fgItems || []).reduce((acc, f) => acc + (Number(f.receivedQuantity) || 0), 0);
 
-    await linkedPlan.save();
+      const previousStatus = linkedPlan.status;
+      let newStatus = previousStatus;
 
-    // Create formal FGGRN document for audit trail
-    try {
+      if (totalPlannedQty > 0 && totalReceivedQty >= totalPlannedQty) {
+        newStatus = "Completed";
+        if (!linkedPlan.completedAt) linkedPlan.completedAt = new Date();
+      } else if (totalReceivedQty > 0) {
+        newStatus = "Partially Received";
+        linkedPlan.completedAt = null;
+      } else if (previousStatus === "Planned") {
+        newStatus = "In Production";
+      }
+
+      linkedPlan.status = newStatus;
+
+      if (!linkedPlan.editHistory) linkedPlan.editHistory = [];
+      linkedPlan.editHistory.push({
+        updatedBy: userId,
+        updatedByName: userName,
+        updatedAt: new Date(),
+        action: "WIP to FG Store Transfer",
+        remarks: `Transferred ${transferQty} ${targetUnit} of "${targetName}" from Shopfloor WIP to Main Store FG. Progress: ${matchingFgItemInPlan.receivedQuantity}/${matchingFgItemInPlan.quantity}. Status: '${previousStatus}' → '${newStatus}'.`
+      });
+
+      await linkedPlan.save(sOpts());
+
+      // Create formal FGGRN document for audit trail
       const grnNumber = `FG-GRN-${Date.now().toString().slice(-6)}`;
-      await FGGRN.create({
+      await FGGRN.create([{
         company: companyId,
         grnNumber,
         date: new Date(),
@@ -932,36 +941,34 @@ export const moveWipToFgInventory = asyncHandler(async (req, res) => {
             secondaryQuantity: resolvedSecQty,
           }
         ]
-      });
-    } catch (gErr) {
-      console.warn("Could not create FGGRN record on WIP to FG transfer:", gErr.message);
+      }], sOpts());
     }
-  }
 
-  // 8. Record StockTransaction for Audit Trail & Movement Tracking
-  const docNumber = `WIP-FG-TRF-${Date.now()}`;
-  await recordStockTransaction(req, {
-    itemType: itemModelType,
-    item: fgDoc?._id || (cleanId && isValidObjectId(cleanId.toString()) ? cleanId : undefined),
-    itemName: targetName,
-    unit: targetUnit,
-    hasSecondaryUnit: isDual,
-    secondaryUnit: resolvedSecUnit,
-    secondaryQuantity: resolvedSecQty,
-    conversionFactor: resolvedConvFactor,
-    movementType: "INWARD",
-    transactionCategory: "WIP_TO_FG_STORE_TRANSFER",
-    quantity: transferQty,
-    previousStock,
-    newStock,
-    referenceDocType: "WIPTransfer",
-    referenceDocNumber: docNumber,
-    mrpPlan: linkedPlan?._id || undefined,
-    mrpNumber: linkedPlan?.mrpNumber || (mrpNumber ? String(mrpNumber).trim() : ""),
-    recipientOrSource: "Main Store FG Inventory",
-    purpose: remarks || `FG transferred from Shopfloor WIP to Main Store Inventory${linkedPlan ? ` (MRP #${linkedPlan.mrpNumber})` : ""}`,
-    performedBy: userId,
-    performedByName: userName
+    // 8. Record StockTransaction for Audit Trail & Movement Tracking
+    await recordStockTransaction(req, {
+      itemType: itemModelType,
+      item: fgDoc?._id || (cleanId && isValidObjectId(cleanId.toString()) ? cleanId : undefined),
+      itemName: targetName,
+      unit: targetUnit,
+      hasSecondaryUnit: isDual,
+      secondaryUnit: resolvedSecUnit,
+      secondaryQuantity: resolvedSecQty,
+      conversionFactor: resolvedConvFactor,
+      movementType: "INWARD",
+      transactionCategory: "WIP_TO_FG_STORE_TRANSFER",
+      quantity: transferQty,
+      previousStock,
+      newStock,
+      referenceDocType: "WIPTransfer",
+      referenceDocNumber: docNumber,
+      mrpPlan: linkedPlan?._id || undefined,
+      mrpNumber: linkedPlan?.mrpNumber || (mrpNumber ? String(mrpNumber).trim() : ""),
+      recipientOrSource: "Main Store FG Inventory",
+      purpose: remarks || `FG transferred from Shopfloor WIP to Main Store Inventory${linkedPlan ? ` (MRP #${linkedPlan.mrpNumber})` : ""}`,
+      performedBy: userId,
+      performedByName: userName,
+      session,
+    });
   });
 
   return res.status(200).json(

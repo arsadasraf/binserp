@@ -1,5 +1,6 @@
 import mongoose from "mongoose";
 import { DB_NAME } from "../constants.js";
+import { initTransactionCapability } from "../utils/acidTransaction.helper.js";
 
 const connectDB = async () => {
     try {
@@ -21,6 +22,7 @@ const connectDB = async () => {
             dbName: DB_NAME
         });
         console.log(`\n MongoDB connected !! DB HOST: ${connectionInstance.connection.host}`);
+        await initTransactionCapability();
     } catch (error) {
         console.log("MONGODB connection FAILED ", error);
         process.exit(1);

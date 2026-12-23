@@ -41,6 +41,71 @@ const storeEndpoints = [
 
 export type StoreTab = (typeof storeEndpoints)[number]["key"];
 
+/**
+ * Shared cross-module tag invalidation resolver for RTK Query Store mutations.
+ * Ensures linked modules (Inventory, GRN, PO, Purchase Bill, MRP, Material Request, Sales)
+ * stay synchronized immediately without requiring manual browser refreshes.
+ */
+const getInvalidationTagsForTab = (tab: StoreTab): any[] => {
+  const endpoint = storeEndpoints.find((entry) => entry.key === tab);
+  const tags = new Set<string>(endpoint ? [endpoint.tag] : []);
+
+  if (tab === "grn" || tab === "fg-grn") {
+    tags.add("StoreInventory");
+    tags.add("StoreGrn");
+    tags.add("StorePo");
+    tags.add("PurchaseBill");
+    tags.add("PurchaseMRP");
+  }
+  if (tab === "material-issue" || tab === "material-request") {
+    tags.add("StoreInventory");
+    tags.add("StoreMaterialIssue");
+    tags.add("StoreMaterialRequest");
+    tags.add("PurchaseMRP");
+  }
+  if (tab === "po" || tab === "incoming-po") {
+    tags.add("StorePo");
+    tags.add("PurchaseMRP");
+    tags.add("PurchaseBill");
+    tags.add("StoreOrder");
+  }
+  if (tab === "purchase-bill") {
+    tags.add("PurchaseBill");
+    tags.add("PurchaseMRP");
+    tags.add("StorePo");
+    tags.add("StoreGrn");
+  }
+  if (tab === "mrp") {
+    tags.add("PurchaseMRP");
+    tags.add("StorePo");
+    tags.add("PurchaseBill");
+  }
+  if (tab === "dc" || tab === "invoice" || tab === "billing" || tab === "order" || tab === "order-entry") {
+    tags.add("StoreInventory");
+    tags.add("StoreDc");
+    tags.add("StoreInvoice");
+    tags.add("StoreOrder");
+    tags.add("StorePo");
+    tags.add("PurchaseMRP");
+  }
+  if (
+    tab === "raw-material" ||
+    tab === "raw-materials" ||
+    tab === "bought-out" ||
+    tab === "rm-bo-item" ||
+    tab === "consumable-item" ||
+    tab === "consumables" ||
+    tab === "fg-item" ||
+    tab === "bom"
+  ) {
+    tags.add("StoreInventory");
+    tags.add("StoreMasters");
+    tags.add("StoreBom");
+  }
+
+  return Array.from(tags);
+};
+
 export const storeService = binsApi.injectEndpoints({
   endpoints: (builder) => ({
     getStoreData: builder.query<any, StoreTab>({
@@ -72,19 +137,7 @@ export const storeService = binsApi.injectEndpoints({
       },
       invalidatesTags: (_result, _error, { tab }) => {
         if (_error) return [];
-        const endpoint = storeEndpoints.find((entry) => entry.key === tab);
-        const tags = endpoint ? [endpoint.tag as any] : [];
-        if (tab === "material-issue" || tab === "grn" || tab === "fg-grn" || tab === "dc" || tab === "invoice" || tab === "billing") {
-          if (!tags.includes("StoreInventory")) tags.push("StoreInventory");
-          if (!tags.includes("StoreGrn")) tags.push("StoreGrn");
-          if (!tags.includes("StoreDc")) tags.push("StoreDc");
-          if (!tags.includes("StorePo")) tags.push("StorePo");
-        }
-        if (tab === "raw-material" || tab === "raw-materials" || tab === "bought-out" || tab === "rm-bo-item" || tab === "consumable-item" || tab === "fg-item") {
-          if (!tags.includes("StoreInventory")) tags.push("StoreInventory");
-          if (!tags.includes("StoreMasters")) tags.push("StoreMasters");
-        }
-        return tags;
+        return getInvalidationTagsForTab(tab);
       },
     }),
     updateStoreRecord: builder.mutation<any, { tab: StoreTab; id: string; body: any; isFormData?: boolean }>({
@@ -101,24 +154,7 @@ export const storeService = binsApi.injectEndpoints({
       },
       invalidatesTags: (_result, _error, { tab }) => {
         if (_error) return [];
-        const endpoint = storeEndpoints.find((entry) => entry.key === tab);
-        const tags = endpoint ? [endpoint.tag as any] : [];
-        if (tab === "material-issue" || tab === "grn" || tab === "fg-grn" || tab === "dc" || tab === "invoice" || tab === "billing") {
-          if (!tags.includes("StoreInventory")) tags.push("StoreInventory");
-          if (!tags.includes("StoreGrn")) tags.push("StoreGrn");
-          if (!tags.includes("StoreDc")) tags.push("StoreDc");
-          if (!tags.includes("StorePo")) tags.push("StorePo");
-        }
-        if (tab === "material-issue" || tab === "material-request") {
-          if (!tags.includes("StoreMaterialRequest")) tags.push("StoreMaterialRequest");
-          if (!tags.includes("StoreMaterialIssue")) tags.push("StoreMaterialIssue");
-          if (!tags.includes("StoreInventory")) tags.push("StoreInventory");
-        }
-        if (tab === "raw-material" || tab === "raw-materials" || tab === "bought-out" || tab === "rm-bo-item" || tab === "consumable-item" || tab === "fg-item") {
-          if (!tags.includes("StoreInventory")) tags.push("StoreInventory");
-          if (!tags.includes("StoreMasters")) tags.push("StoreMasters");
-        }
-        return tags;
+        return getInvalidationTagsForTab(tab);
       },
     }),
     deleteStoreRecord: builder.mutation<any, { tab: StoreTab; id: string }>({
@@ -131,23 +167,7 @@ export const storeService = binsApi.injectEndpoints({
       },
       invalidatesTags: (_result, _error, { tab }) => {
         if (_error) return [];
-        const endpoint = storeEndpoints.find((entry) => entry.key === tab);
-        const tags = endpoint ? [endpoint.tag as any] : [];
-        if (tab === "material-issue" || tab === "grn" || tab === "fg-grn" || tab === "dc" || tab === "invoice" || tab === "billing") {
-          if (!tags.includes("StoreInventory")) tags.push("StoreInventory");
-          if (!tags.includes("StoreGrn")) tags.push("StoreGrn");
-          if (!tags.includes("StorePo")) tags.push("StorePo");
-        }
-        if (tab === "material-issue" || tab === "material-request") {
-          if (!tags.includes("StoreMaterialRequest")) tags.push("StoreMaterialRequest");
-          if (!tags.includes("StoreMaterialIssue")) tags.push("StoreMaterialIssue");
-          if (!tags.includes("StoreInventory")) tags.push("StoreInventory");
-        }
-        if (tab === "raw-material" || tab === "raw-materials" || tab === "bought-out" || tab === "rm-bo-item" || tab === "consumable-item" || tab === "fg-item") {
-          if (!tags.includes("StoreInventory")) tags.push("StoreInventory");
-          if (!tags.includes("StoreMasters")) tags.push("StoreMasters");
-        }
-        return tags;
+        return getInvalidationTagsForTab(tab);
       },
     }),
     createStoreDispatch: builder.mutation<any, { orderId: string; body: any }>({

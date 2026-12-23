@@ -4,7 +4,8 @@ import {
   rmInventoryMonthlySchema, fgItemSchema, inventorySchema,
   stockTransactionSchema, consumableItemSchema
 } from "../../models/store/index.js";
-import { updateInventoryStock } from './updateInventoryStock.controller.js';
+import { updateInventoryStock, extractDualUomOptions } from './updateInventoryStock.controller.js';
+import { withAcidTransaction, sessionOpts } from "../../utils/acidTransaction.helper.js";
 import { recordStockTransaction } from "../../services/stockTransaction.service.js";
 import { validateJobWorkDispatchStock } from "../../utils/jobWorkStockHelper.js";
 import { componentSchema, jobSchema } from "../../models/ppc/index.js";
@@ -124,39 +125,7 @@ export const updateJobWorkChallan = async (req, res) => {
     if (Array.isArray(newItems) && newItems.length > 0) {
       const jobWorkType = req.body.jobWorkType || existingChallan.jobWorkType;
 
-      // STEP A: Restore stock for all old items first (temporary reset)
-      for (const oldItem of (existingChallan.items || [])) {
-        const isOldStoreMaterial = oldItem.itemType === "bo" || oldItem.itemType === "rm" || oldItem.itemType === "consumable" || oldItem.itemType === "Consumable" || oldItem.itemType === "fg" || oldItem.itemType === "inhouse" || oldItem.itemType === "Component" || oldItem.itemType === "component";
-        if (jobWorkType !== "route-card" && jobWorkType !== "wip-to-wip" && isOldStoreMaterial && oldItem.item) {
-          try {
-            const stockType = (oldItem.itemType === "consumable" || oldItem.itemType === "Consumable") 
-              ? "Consumable" 
-              : (oldItem.itemType === "bo" ? "BoughtOut" : ((oldItem.itemType === "fg" || oldItem.itemType === "inhouse" || oldItem.itemType === "Component" || oldItem.itemType === "component") ? "FinishedGoods" : "RawMaterial"));
-
-            await updateInventoryStock(
-              req,
-              oldItem.item,
-              Number(oldItem.quantitySent), // Restore
-              oldItem.unit || "PCS",
-              undefined,
-              {
-                itemType: stockType,
-                transactionCategory: "RETURNABLE_DC_EDIT_ADJUSTMENT",
-                referenceDocType: "JobWorkChallan",
-                referenceDocId: existingChallan._id,
-                referenceDocNumber: existingChallan.challanNumber,
-                recipientOrSource: vendorName,
-                purpose: `Edit Adjustment Reversal (${existingChallan.challanNumber})`,
-                performedBy: req.user?.id || req.user?._id,
-              }
-            );
-          } catch (e) {
-            console.error("Error restoring old stock during DC edit:", e);
-          }
-        }
-      }
-
-      // STEP B: Validate availability for new items
+      // Pre-resolve item names & build processedItems before stock mutations
       const processedItems = [];
       for (const item of newItems) {
         let itemName = item.itemName || "";
@@ -177,30 +146,6 @@ export const updateJobWorkChallan = async (req, res) => {
             fgDoc = await Component.findById(validItemId);
           }
           if (fgDoc) itemName = fgDoc.name || fgDoc.componentName;
-        }
-
-        if (jobWorkType !== "route-card" && item.itemType !== "custom") {
-          const stockCheck = await validateJobWorkDispatchStock(req, companyId, {
-            jobWorkType,
-            itemId: validItemId,
-            itemName,
-            itemType: item.itemType,
-            quantitySent: item.quantitySent,
-            unit: item.unit,
-            excludeChallanId: existingChallan._id
-          });
-          if (!stockCheck.allowed) {
-            // Rollback: Re-apply old items stock deduction for Main Store workflows
-            if (jobWorkType !== "wip-to-wip") {
-              for (const oldItem of (existingChallan.items || [])) {
-                const isOldStoreMaterial = oldItem.itemType === "bo" || oldItem.itemType === "rm" || oldItem.itemType === "consumable" || oldItem.itemType === "Consumable" || oldItem.itemType === "fg" || oldItem.itemType === "inhouse" || oldItem.itemType === "Component" || oldItem.itemType === "component";
-                if (isOldStoreMaterial && oldItem.item) {
-                  await updateInventoryStock(req, oldItem.item, -Number(oldItem.quantitySent), oldItem.unit || "PCS");
-                }
-              }
-            }
-            return res.status(400).json({ message: stockCheck.message });
-          }
         }
 
         // Process returning items
@@ -283,53 +228,144 @@ export const updateJobWorkChallan = async (req, res) => {
         processedItems.push(processedItem);
       }
 
-      // STEP C: Deduct stock for new items
-      const currentDate = new Date();
-      const currentMonthStr = `${currentDate.getFullYear()}-${String(currentDate.getMonth() + 1).padStart(2, '0')}`;
-
-      for (const item of processedItems) {
-        const isNewStoreMaterial = item.itemType === "bo" || item.itemType === "rm" || item.itemType === "consumable" || item.itemType === "Consumable" || item.itemType === "fg" || item.itemType === "inhouse" || item.itemType === "Component" || item.itemType === "component";
-        if (jobWorkType !== "route-card" && jobWorkType !== "wip-to-wip" && isNewStoreMaterial && item.item) {
-          const stockType = (item.itemType === "consumable" || item.itemType === "Consumable") 
-            ? "Consumable" 
-            : (item.itemType === "bo" ? "BoughtOut" : ((item.itemType === "fg" || item.itemType === "inhouse" || item.itemType === "Component" || item.itemType === "component") ? "FinishedGoods" : "RawMaterial"));
-
-          await updateInventoryStock(
-            req,
-            item.item,
-            -Number(item.quantitySent), // Decrement
-            item.unit || "PCS",
-            undefined,
-            {
-              itemType: stockType,
-              transactionCategory: "RETURNABLE_DC_JOB_WORK_OUTWARD",
-              referenceDocType: "JobWorkChallan",
-              referenceDocId: existingChallan._id,
-              referenceDocNumber: existingChallan.challanNumber,
-              recipientOrSource: vendorName,
-              purpose: item.processType || `Subcontractor Outward Dispatch (Updated)`,
-              performedBy: req.user?.id || req.user?._id,
-              hasSecondaryUnit: item.hasSecondaryUnit || false,
-              secondaryUnit: item.secondaryUnit || "",
-              secondaryQuantity: item.hasSecondaryUnit ? -Number(item.secondaryQuantitySent || (item.quantitySent * (item.conversionFactor || 1))) : 0,
-              conversionFactor: item.conversionFactor || 1,
-            }
-          );
-        } else if (jobWorkType === "wip-to-wip") {
-          // Handled in bulk below
-        }
+      req.body.items = processedItems;
+      if (req.body.operationMode === "assembly" && Array.isArray(req.body.assemblyGroups) && req.body.assemblyGroups.length > 0) {
+        req.body.totalJobWorkCharges = req.body.assemblyGroups.reduce((acc, g) => acc + (Number(g.assemblyOutputItem?.processAmount) || 0), 0);
+      } else {
+        req.body.totalJobWorkCharges = processedItems.reduce((acc, it) => acc + (Number(it.processAmount) || 0), 0);
       }
 
-      // If WIP-to-WIP: Re-synchronize WIP outward stock transactions
-      if (jobWorkType === "wip-to-wip") {
-        try {
+      const updatePayload = {
+        ...req.body,
+        updatedBy: req.user?.id || req.user?._id
+      };
+      if (!existingChallan.createdBy) {
+        updatePayload.createdBy = req.user?.id || req.user?._id;
+      } else {
+        delete updatePayload.createdBy;
+      }
+
+      // ACID Transaction: Restore old Dual-UOM stock -> Validate -> Deduct new Dual-UOM stock -> Save Challan
+      let validationFailureMsg = null;
+      const challan = await withAcidTransaction(req, async (session) => {
+        const sOpts = (extra = {}) => sessionOpts(session, extra);
+
+        // STEP A: Restore stock for all old items (with Dual-UOM options preserved)
+        for (const oldItem of (existingChallan.items || [])) {
+          const isOldStoreMaterial = oldItem.itemType === "bo" || oldItem.itemType === "rm" || oldItem.itemType === "consumable" || oldItem.itemType === "Consumable" || oldItem.itemType === "fg" || oldItem.itemType === "inhouse" || oldItem.itemType === "Component" || oldItem.itemType === "component";
+          if (jobWorkType !== "route-card" && jobWorkType !== "wip-to-wip" && isOldStoreMaterial && oldItem.item) {
+            const stockType = (oldItem.itemType === "consumable" || oldItem.itemType === "Consumable") 
+              ? "Consumable" 
+              : (oldItem.itemType === "bo" ? "BoughtOut" : ((oldItem.itemType === "fg" || oldItem.itemType === "inhouse" || oldItem.itemType === "Component" || oldItem.itemType === "component") ? "FinishedGoods" : "RawMaterial"));
+
+            const oldSecQty = Number(oldItem.secondaryQuantitySent) || 0;
+            await updateInventoryStock(
+              req,
+              oldItem.item,
+              Number(oldItem.quantitySent), // Restore
+              oldItem.unit || "PCS",
+              undefined,
+              extractDualUomOptions(
+                { ...oldItem.toObject?.() || oldItem, secondaryQuantity: oldSecQty },
+                {
+                  session,
+                  itemType: stockType,
+                  transactionCategory: "RETURNABLE_DC_EDIT_ADJUSTMENT",
+                  referenceDocType: "JobWorkChallan",
+                  referenceDocId: existingChallan._id,
+                  referenceDocNumber: existingChallan.challanNumber,
+                  recipientOrSource: vendorName,
+                  purpose: `Edit Adjustment Reversal (${existingChallan.challanNumber})`,
+                  performedBy: req.user?.id || req.user?._id,
+                }
+              )
+            );
+          }
+        }
+
+        // STEP B: Validate stock availability for new items
+        for (const item of processedItems) {
+          if (jobWorkType !== "route-card" && item.itemType !== "custom") {
+            const stockCheck = await validateJobWorkDispatchStock(req, companyId, {
+              jobWorkType,
+              itemId: item.item || null,
+              itemName: item.itemName,
+              itemType: item.itemType,
+              quantitySent: item.quantitySent,
+              unit: item.unit,
+              excludeChallanId: existingChallan._id
+            });
+            if (!stockCheck.allowed) {
+              validationFailureMsg = stockCheck.message;
+              // If running without replica-set session, explicitly re-deduct old items before aborting
+              if (!session && jobWorkType !== "wip-to-wip") {
+                for (const oldItem of (existingChallan.items || [])) {
+                  const isOldStoreMaterial = oldItem.itemType === "bo" || oldItem.itemType === "rm" || oldItem.itemType === "consumable" || oldItem.itemType === "Consumable" || oldItem.itemType === "fg" || oldItem.itemType === "inhouse" || oldItem.itemType === "Component" || oldItem.itemType === "component";
+                  if (isOldStoreMaterial && oldItem.item) {
+                    const oldSecQty = Number(oldItem.secondaryQuantitySent) || 0;
+                    await updateInventoryStock(
+                      req,
+                      oldItem.item,
+                      -Number(oldItem.quantitySent),
+                      oldItem.unit || "PCS",
+                      undefined,
+                      extractDualUomOptions({ ...oldItem.toObject?.() || oldItem, secondaryQuantity: oldSecQty })
+                    );
+                  }
+                }
+              }
+              const err = new Error(stockCheck.message);
+              err.isStockValidationError = true;
+              throw err;
+            }
+          }
+        }
+
+        // STEP C: Deduct stock for new items
+        for (const item of processedItems) {
+          const isNewStoreMaterial = item.itemType === "bo" || item.itemType === "rm" || item.itemType === "consumable" || item.itemType === "Consumable" || item.itemType === "fg" || item.itemType === "inhouse" || item.itemType === "Component" || item.itemType === "component";
+          if (jobWorkType !== "route-card" && jobWorkType !== "wip-to-wip" && isNewStoreMaterial && item.item) {
+            const stockType = (item.itemType === "consumable" || item.itemType === "Consumable") 
+              ? "Consumable" 
+              : (item.itemType === "bo" ? "BoughtOut" : ((item.itemType === "fg" || item.itemType === "inhouse" || item.itemType === "Component" || item.itemType === "component") ? "FinishedGoods" : "RawMaterial"));
+
+            const newSecQty = item.hasSecondaryUnit
+              ? Number(item.secondaryQuantitySent || (item.quantitySent * (item.conversionFactor || 1)))
+              : 0;
+
+            await updateInventoryStock(
+              req,
+              item.item,
+              -Number(item.quantitySent), // Decrement
+              item.unit || "PCS",
+              undefined,
+              extractDualUomOptions(
+                { ...item, secondaryQuantity: newSecQty },
+                {
+                  session,
+                  itemType: stockType,
+                  transactionCategory: "RETURNABLE_DC_JOB_WORK_OUTWARD",
+                  referenceDocType: "JobWorkChallan",
+                  referenceDocId: existingChallan._id,
+                  referenceDocNumber: existingChallan.challanNumber,
+                  recipientOrSource: vendorName,
+                  purpose: item.processType || `Subcontractor Outward Dispatch (Updated)`,
+                  performedBy: req.user?.id || req.user?._id,
+                }
+              )
+            );
+          }
+        }
+
+        // If WIP-to-WIP: Re-synchronize WIP outward stock transactions atomically
+        if (jobWorkType === "wip-to-wip") {
           const StockTransaction = req.getModel("StockTransaction", stockTransactionSchema);
           await StockTransaction.deleteMany({
             company: companyId,
             referenceDocType: "JobWorkChallan",
             referenceDocId: existingChallan._id,
             transactionCategory: "WIP_JOB_WORK_OUTWARD"
-          });
+          }, sOpts());
 
           for (const item of processedItems) {
             const sentQtyNum = Number(item.quantitySent) || 0;
@@ -353,19 +389,33 @@ export const updateJobWorkChallan = async (req, res) => {
               secondaryUnit: item.secondaryUnit || "",
               secondaryQuantity: item.hasSecondaryUnit ? -Number(item.secondaryQuantitySent || (sentQtyNum * (item.conversionFactor || 1))) : 0,
               conversionFactor: item.conversionFactor || 1,
+              session,
             });
           }
-        } catch (wipErr) {
-          console.error("Error updating WIP_JOB_WORK_OUTWARD StockTransaction on edit:", wipErr);
         }
+
+        return await JobWorkChallan.findOneAndUpdate(
+          { _id: id, company: companyId },
+          updatePayload,
+          sOpts({ new: true })
+        );
+      }).catch((txErr) => {
+        if (txErr?.isStockValidationError || validationFailureMsg) {
+          return { __validationError: validationFailureMsg || txErr.message };
+        }
+        throw txErr;
+      });
+
+      if (challan && challan.__validationError) {
+        return res.status(400).json({ message: challan.__validationError });
       }
 
-      req.body.items = processedItems;
-      if (req.body.operationMode === "assembly" && Array.isArray(req.body.assemblyGroups) && req.body.assemblyGroups.length > 0) {
-        req.body.totalJobWorkCharges = req.body.assemblyGroups.reduce((acc, g) => acc + (Number(g.assemblyOutputItem?.processAmount) || 0), 0);
-      } else {
-        req.body.totalJobWorkCharges = processedItems.reduce((acc, it) => acc + (Number(it.processAmount) || 0), 0);
-      }
+      const populatedChallan = await JobWorkChallan.findById(challan?._id || id)
+        .populate("vendor")
+        .populate("createdBy", "name userId email username")
+        .populate("updatedBy", "name userId email username");
+
+      return res.status(200).json({ message: "Job Work Challan updated and stock synchronized successfully", challan: populatedChallan });
     }
 
     const updatePayload = {

@@ -42,11 +42,17 @@ export default function CustomerPoTab({ token, onError, onSuccess }: CustomerPoT
     const [companyInfo, setCompanyInfo] = useState<any>(null);
 
     const [searchTerm, setSearchTerm] = useState('');
-    const [filterStatus, setFilterStatus] = useState<string>('All');
-    const [filterCustomers, setFilterCustomers] = useState<string[]>([]);
-    const [excludeMrpDone, setExcludeMrpDone] = useState(false);
-    const [filterDateType, setFilterDateType] = useState<'entry' | 'committed' | 'either'>('entry');
-    const [filterMonth, setFilterMonth] = useState<string>(''); // format: 'YYYY-MM'
+    const [filterStatus, setFilterStatus] = useState<string>('Active');
+    // Independent PO Date Filter (Month-wise OR From-To Range)
+    const [poDateMode, setPoDateMode] = useState<'month' | 'range'>('month');
+    const [poDateMonth, setPoDateMonth] = useState<string>('');
+    const [poDateFrom, setPoDateFrom] = useState<string>('');
+    const [poDateTo, setPoDateTo] = useState<string>('');
+    // Independent Committed Date Filter (Month-wise OR From-To Range)
+    const [committedDateMode, setCommittedDateMode] = useState<'month' | 'range'>('month');
+    const [committedDateMonth, setCommittedDateMonth] = useState<string>('');
+    const [committedDateFrom, setCommittedDateFrom] = useState<string>('');
+    const [committedDateTo, setCommittedDateTo] = useState<string>('');
     const [viewMode, setViewMode] = useState<'po' | 'items'>('po');
     const [showDashboard, setShowDashboard] = useState<boolean>(false);
     const [showFilters, setShowFilters] = useState<boolean>(false);
@@ -759,6 +765,67 @@ export default function CustomerPoTab({ token, onError, onSuccess }: CustomerPoT
         }
     };
 
+    const toLocalYmd = (val: any): string => {
+        if (!val) return '';
+        const d = new Date(val);
+        if (isNaN(d.getTime())) return '';
+        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    };
+
+    const matchesPoDateFilter = (p: any): boolean => {
+        const ymd = toLocalYmd(p?.date || p?.poDate || p?.createdAt);
+        if (poDateMode === 'month') {
+            if (!poDateMonth) return true;
+            return ymd ? ymd.slice(0, 7) === poDateMonth : false;
+        }
+        if (!poDateFrom && !poDateTo) return true;
+        if (!ymd) return false;
+        if (poDateFrom && ymd < poDateFrom) return false;
+        if (poDateTo && ymd > poDateTo) return false;
+        return true;
+    };
+
+    const matchesCommittedDateFilter = (p: any): boolean => {
+        const hasMonthFilter = committedDateMode === 'month' && Boolean(committedDateMonth);
+        const hasRangeFilter = committedDateMode === 'range' && Boolean(committedDateFrom || committedDateTo);
+        if (!hasMonthFilter && !hasRangeFilter) return true;
+
+        // Collect PO-level committed date and any per-line-item OA committed dates
+        const candidateYmds: string[] = [];
+        const poCommit = toLocalYmd(p?.committedDispatchDate || p?.committedDeliveryDate || p?.deliveryDate);
+        if (poCommit) candidateYmds.push(poCommit);
+        if (Array.isArray(p?.items)) {
+            p.items.forEach((it: any) => {
+                const lineYmd = toLocalYmd(it?.committedDeliveryDate);
+                if (lineYmd) candidateYmds.push(lineYmd);
+            });
+        }
+        if (candidateYmds.length === 0) return false;
+
+        if (hasMonthFilter) {
+            return candidateYmds.some((ymd) => ymd.slice(0, 7) === committedDateMonth);
+        }
+        return candidateYmds.some((ymd) => {
+            if (committedDateFrom && ymd < committedDateFrom) return false;
+            if (committedDateTo && ymd > committedDateTo) return false;
+            return true;
+        });
+    };
+
+    const resetAllFilters = () => {
+        setSearchTerm('');
+        setFilterStatus('Active');
+        setPoDateMode('month');
+        setPoDateMonth('');
+        setPoDateFrom('');
+        setPoDateTo('');
+        setCommittedDateMode('month');
+        setCommittedDateMonth('');
+        setCommittedDateFrom('');
+        setCommittedDateTo('');
+        setColFilters({});
+    };
+
     const filteredPoList = useMemo(() => {
         return (Array.isArray(poList) ? poList : []).filter((p: any) => {
             const matchSearch =
@@ -771,38 +838,14 @@ export default function CustomerPoTab({ token, onError, onSuccess }: CustomerPoT
                 (getPoOaNumber(p).toLowerCase().includes(searchTerm.toLowerCase())) ||
                 (p.items && p.items.some((i: any) => (i.productName || i.description || i.fgItem?.name || '').toLowerCase().includes(searchTerm.toLowerCase())));
 
-            const matchStatus = filterStatus === 'All' || p.status === filterStatus;
+            const matchStatus =
+                filterStatus === 'All'
+                    ? true
+                    : filterStatus === 'Active'
+                        ? (p.status !== 'Completed' && p.status !== 'Cancelled')
+                        : p.status === filterStatus;
 
-            let matchCustomer = true;
-            if (filterCustomers.length > 0 && !filterCustomers.includes('All') && !filterCustomers.includes('all')) {
-                const custId = (p.customer?._id || p.customer)?.toString();
-                matchCustomer = filterCustomers.includes(custId);
-            }
-
-            const matchMrpDone = !excludeMrpDone || (p.status !== 'MRP Done' && p.status !== 'Partially Dispatched' && p.status !== 'Completed');
-
-            let matchDate = true;
-            if (filterMonth) {
-                const getYearMonth = (val: any) => {
-                    if (!val) return '';
-                    const d = new Date(val);
-                    if (isNaN(d.getTime())) return '';
-                    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
-                };
-
-                const entryYm = getYearMonth(p.date || p.createdAt || p.poDate);
-                const commitYm = getYearMonth(p.committedDispatchDate || p.committedDeliveryDate || p.deliveryDate);
-
-                if (filterDateType === 'entry') {
-                    matchDate = entryYm === filterMonth;
-                } else if (filterDateType === 'committed') {
-                    matchDate = commitYm === filterMonth;
-                } else {
-                    matchDate = entryYm === filterMonth || commitYm === filterMonth;
-                }
-            }
-
-            if (!matchSearch || !matchStatus || !matchCustomer || !matchMrpDone || !matchDate) return false;
+            if (!matchSearch || !matchStatus || !matchesPoDateFilter(p) || !matchesCommittedDateFilter(p)) return false;
 
             for (const [col, selected] of Object.entries(colFilters)) {
                 if (selected && selected.length > 0) {
@@ -812,7 +855,7 @@ export default function CustomerPoTab({ token, onError, onSuccess }: CustomerPoT
             }
             return true;
         });
-    }, [poList, searchTerm, filterStatus, filterCustomers, excludeMrpDone, filterMonth, filterDateType, colFilters]);
+    }, [poList, searchTerm, filterStatus, poDateMode, poDateMonth, poDateFrom, poDateTo, committedDateMode, committedDateMonth, committedDateFrom, committedDateTo, colFilters]);
 
     const sortedFilteredPoList = useMemo(() => {
         if (!sortConfig) return filteredPoList;
@@ -839,7 +882,7 @@ export default function CustomerPoTab({ token, onError, onSuccess }: CustomerPoT
 
     useEffect(() => {
         setCurrentPage(1);
-    }, [searchTerm, filterStatus, filterCustomers, excludeMrpDone, filterMonth, filterDateType, colFilters, sortConfig, pageSize]);
+    }, [searchTerm, filterStatus, poDateMode, poDateMonth, poDateFrom, poDateTo, committedDateMode, committedDateMonth, committedDateFrom, committedDateTo, colFilters, sortConfig, pageSize]);
 
     const paginatedPoList = useMemo(() => {
         if (pageSize <= 0) return sortedFilteredPoList;
@@ -849,17 +892,17 @@ export default function CustomerPoTab({ token, onError, onSuccess }: CustomerPoT
 
     const activeFilterCount = useMemo(() => {
         let count = 0;
-        if (filterStatus !== 'All') count++;
-        if (filterCustomers.length > 0 && !filterCustomers.includes('All') && !filterCustomers.includes('all')) count++;
-        if (excludeMrpDone) count++;
-        if (filterMonth) count++;
+        if (filterStatus !== 'Active') count++;
+        if ((poDateMode === 'month' && poDateMonth) || (poDateMode === 'range' && (poDateFrom || poDateTo))) count++;
+        if ((committedDateMode === 'month' && committedDateMonth) || (committedDateMode === 'range' && (committedDateFrom || committedDateTo))) count++;
         if (searchTerm.trim()) count++;
+        if (Object.keys(colFilters).length > 0) count += Object.keys(colFilters).length;
         return count;
-    }, [filterStatus, filterCustomers, excludeMrpDone, filterMonth, searchTerm]);
+    }, [filterStatus, poDateMode, poDateMonth, poDateFrom, poDateTo, committedDateMode, committedDateMonth, committedDateFrom, committedDateTo, searchTerm, colFilters]);
 
     const hasActiveFilters = activeFilterCount > 0;
 
-    // Scoped POs based on active search, customer, excludeMrpDone, and date/month filters (used for live status dropdown counts)
+    // Scoped POs based on active search and PO/Committed date filters (used for live status dropdown counts)
     const scopedPoList = useMemo(() => {
         return (Array.isArray(poList) ? poList : []).filter((po: any) => {
             const matchSearch =
@@ -871,45 +914,16 @@ export default function CustomerPoTab({ token, onError, onSuccess }: CustomerPoT
                 (getPoOaNumber(po).toLowerCase().includes(searchTerm.toLowerCase())) ||
                 (po.items && po.items.some((i: any) => (i.productName || i.description || i.fgItem?.name || '').toLowerCase().includes(searchTerm.toLowerCase())));
 
-            let matchCustomer = true;
-            if (filterCustomers.length > 0 && !filterCustomers.includes('All') && !filterCustomers.includes('all')) {
-                const custId = (po.customer?._id || po.customer)?.toString();
-                matchCustomer = filterCustomers.includes(custId);
-            }
-
-            let matchMrpDone = true;
-            if (excludeMrpDone) {
-                matchMrpDone = po.status !== 'MRP Done' && po.status !== 'Partially Dispatched' && po.status !== 'Completed';
-            }
-
-            let matchDate = true;
-            if (filterMonth) {
-                const getYearMonth = (val: any) => {
-                    if (!val) return '';
-                    const d = new Date(val);
-                    if (isNaN(d.getTime())) return '';
-                    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
-                };
-
-                const entryYm = getYearMonth(po.date || po.poDate || po.createdAt);
-                const commitYm = getYearMonth(po.committedDeliveryDate || po.deliveryDate);
-
-                if (filterDateType === 'entry') {
-                    matchDate = entryYm === filterMonth;
-                } else if (filterDateType === 'committed') {
-                    matchDate = commitYm === filterMonth;
-                } else {
-                    matchDate = entryYm === filterMonth || commitYm === filterMonth;
-                }
-            }
-
-            return matchSearch && matchCustomer && matchMrpDone && matchDate;
+            return matchSearch && matchesPoDateFilter(po) && matchesCommittedDateFilter(po);
         });
-    }, [poList, searchTerm, filterCustomers, excludeMrpDone, filterMonth, filterDateType]);
+    }, [poList, searchTerm, poDateMode, poDateMonth, poDateFrom, poDateTo, committedDateMode, committedDateMonth, committedDateFrom, committedDateTo]);
 
     // Live PO count per status for the dropdown (dynamically scoped)
     const statusCounts = useMemo(() => {
-        const counts: Record<string, number> = { All: scopedPoList.length };
+        const counts: Record<string, number> = {
+            Active: scopedPoList.filter(p => p.status !== 'Completed' && p.status !== 'Cancelled').length,
+            All: scopedPoList.length,
+        };
         ['Received', 'Accepted', 'MRP Done', 'Partially Dispatched', 'Completed', 'Cancelled'].forEach(st => {
             counts[st] = scopedPoList.filter(p => p.status === st).length;
         });
@@ -1038,9 +1052,12 @@ export default function CustomerPoTab({ token, onError, onSuccess }: CustomerPoT
         }
         try {
             setIsExportingExcel(true);
-            const selectedCustomerNames = filterCustomers
-                .filter(id => id !== 'all' && id !== 'All')
-                .map(id => customerOptions.find(c => c.value === id)?.label || id);
+            const poDateLabel = poDateMode === 'month'
+                ? (poDateMonth || '')
+                : (poDateFrom || poDateTo ? `${poDateFrom || '...'} to ${poDateTo || '...'}` : '');
+            const commitDateLabel = committedDateMode === 'month'
+                ? (committedDateMonth || '')
+                : (committedDateFrom || committedDateTo ? `${committedDateFrom || '...'} to ${committedDateTo || '...'}` : '');
 
             await exportCustomerPOsToExcel({
                 pos: filteredPoList,
@@ -1048,11 +1065,11 @@ export default function CustomerPoTab({ token, onError, onSuccess }: CustomerPoT
                 convertToINR,
                 filters: {
                     searchTerm,
-                    status: filterStatus,
-                    customerNames: selectedCustomerNames,
-                    month: filterMonth,
-                    dateType: filterDateType,
-                    excludeMrpDone,
+                    status: filterStatus === 'Active' ? 'Active (Excl. Completed & Cancelled)' : filterStatus,
+                    customerNames: colFilters['customer'] || [],
+                    month: [poDateLabel ? `PO: ${poDateLabel}` : '', commitDateLabel ? `Committed: ${commitDateLabel}` : ''].filter(Boolean).join(' | '),
+                    dateType: 'either',
+                    excludeMrpDone: false,
                 },
             });
             showSuccessToast(`Exported ${filteredPoList.length} Customer PO(s) to Excel`);
@@ -1302,93 +1319,132 @@ export default function CustomerPoTab({ token, onError, onSuccess }: CustomerPoT
 
                         {/* Inline Filters on Desktop (`lg:flex`) */}
                         <div className="hidden lg:flex items-center gap-1.5 xl:gap-2 flex-wrap min-w-0">
-                            {/* Customer Select */}
-                            <SearchableMultiSelect
-                                options={customerOptions}
-                                selectedValues={filterCustomers}
-                                onChange={setFilterCustomers}
-                                placeholder="All Customers"
-                                searchPlaceholder="Search customer..."
-                                className="w-36 xl:w-48"
-                            />
-
-                            {/* Status Select */}
+                            {/* Status Select (Default: Active — Excludes Completed & Cancelled) */}
                             <select
                                 value={filterStatus}
                                 onChange={(e) => setFilterStatus(e.target.value)}
-                                className="px-2 xl:px-2.5 py-1.5 bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 text-xs font-bold rounded-xl border border-slate-200 dark:border-slate-700 outline-none cursor-pointer focus:ring-2 focus:ring-blue-500/20 max-w-[125px] xl:max-w-[145px]"
-                                title="Filter by Status"
+                                className="px-2 xl:px-2.5 py-1.5 bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 text-xs font-bold rounded-xl border border-slate-200 dark:border-slate-700 outline-none cursor-pointer focus:ring-2 focus:ring-blue-500/20 max-w-[165px]"
+                                title="Filter by Status (Active excludes Completed & Cancelled)"
                             >
-                                <option value="All">All Statuses ({statusCounts.All || 0})</option>
+                                <option value="Active">Active ({statusCounts.Active || 0})</option>
                                 <option value="Received">Received ({statusCounts.Received || 0})</option>
                                 <option value="Accepted">Accepted ({statusCounts.Accepted || 0})</option>
                                 <option value="MRP Done">MRP Done ({statusCounts['MRP Done'] || 0})</option>
                                 <option value="Partially Dispatched">Part. Dispatched ({statusCounts['Partially Dispatched'] || 0})</option>
                                 <option value="Completed">Completed ({statusCounts.Completed || 0})</option>
                                 <option value="Cancelled">Cancelled ({statusCounts.Cancelled || 0})</option>
+                                <option value="All">All incl. Closed ({statusCounts.All || 0})</option>
                             </select>
 
-                            {/* Month Filter */}
-                            <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-800 px-1.5 py-1 rounded-xl border border-slate-200 dark:border-slate-700 text-xs">
-                                <Calendar size={13} className="text-blue-500 shrink-0" />
+                            {/* Separate PO Date Filter (Month-Wise or From-To Range) */}
+                            <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-800 px-2 py-1 rounded-xl border border-slate-200 dark:border-slate-700 text-xs">
+                                <Calendar size={12} className="text-blue-500 shrink-0" />
+                                <span className="text-[10.5px] font-black text-slate-600 dark:text-slate-300 whitespace-nowrap">PO Date:</span>
                                 <select
-                                    value={filterDateType}
-                                    onChange={(e) => setFilterDateType(e.target.value as any)}
-                                    className="bg-transparent text-xs font-bold text-slate-700 dark:text-slate-300 outline-none cursor-pointer pr-1"
-                                    title="Date basis"
+                                    value={poDateMode}
+                                    onChange={(e) => setPoDateMode(e.target.value as 'month' | 'range')}
+                                    className="bg-transparent text-[11px] font-bold text-blue-600 dark:text-blue-400 outline-none cursor-pointer"
+                                    title="PO Date filter mode"
                                 >
-                                    <option value="entry">PO</option>
-                                    <option value="committed">Due</option>
-                                    <option value="either">Any</option>
+                                    <option value="month">Month</option>
+                                    <option value="range">Range</option>
                                 </select>
-                                <input
-                                    type="month"
-                                    value={filterMonth}
-                                    onChange={(e) => setFilterMonth(e.target.value)}
-                                    className="px-1.5 py-0.5 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-800 dark:text-slate-200 rounded border border-slate-200 dark:border-slate-700 outline-none cursor-pointer text-center"
-                                    title="Choose month (YYYY-MM)"
-                                />
-                                {filterMonth && (
+                                {poDateMode === 'month' ? (
+                                    <input
+                                        type="month"
+                                        value={poDateMonth}
+                                        onChange={(e) => setPoDateMonth(e.target.value)}
+                                        className="px-1.5 py-0.5 bg-white dark:bg-slate-900 text-[11px] font-semibold text-slate-800 dark:text-slate-200 rounded border border-slate-200 dark:border-slate-700 outline-none cursor-pointer"
+                                        title="Filter by PO Month"
+                                    />
+                                ) : (
+                                    <div className="flex items-center gap-1">
+                                        <input
+                                            type="date"
+                                            value={poDateFrom}
+                                            onChange={(e) => setPoDateFrom(e.target.value)}
+                                            className="px-1 py-0.5 bg-white dark:bg-slate-900 text-[11px] font-semibold text-slate-800 dark:text-slate-200 rounded border border-slate-200 dark:border-slate-700 outline-none cursor-pointer w-[112px]"
+                                            title="PO Date From"
+                                        />
+                                        <span className="text-[10px] text-slate-400">–</span>
+                                        <input
+                                            type="date"
+                                            value={poDateTo}
+                                            onChange={(e) => setPoDateTo(e.target.value)}
+                                            className="px-1 py-0.5 bg-white dark:bg-slate-900 text-[11px] font-semibold text-slate-800 dark:text-slate-200 rounded border border-slate-200 dark:border-slate-700 outline-none cursor-pointer w-[112px]"
+                                            title="PO Date To"
+                                        />
+                                    </div>
+                                )}
+                                {((poDateMode === 'month' && poDateMonth) || (poDateMode === 'range' && (poDateFrom || poDateTo))) && (
                                     <button
                                         type="button"
-                                        onClick={() => setFilterMonth('')}
+                                        onClick={() => { setPoDateMonth(''); setPoDateFrom(''); setPoDateTo(''); }}
                                         className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-0.5 cursor-pointer"
-                                        title="Clear month"
+                                        title="Clear PO Date filter"
                                     >
                                         <X size={12} />
                                     </button>
                                 )}
                             </div>
 
-                            {/* Exclude MRP Done */}
-                            <button
-                                type="button"
-                                onClick={() => {
-                                    setExcludeMrpDone(prev => !prev);
-                                    if (filterStatus === 'MRP Done') setFilterStatus('All');
-                                }}
-                                className={`px-2 xl:px-2.5 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer whitespace-nowrap border shrink-0 flex items-center gap-1 ${
-                                    excludeMrpDone
-                                        ? 'bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300 border-amber-300 dark:border-amber-700 shadow-2xs'
-                                        : 'bg-slate-100 hover:bg-slate-200 text-slate-600 dark:bg-slate-800 dark:text-slate-400 border-slate-200 dark:border-slate-700'
-                                }`}
-                                title={excludeMrpDone ? "Currently hiding MRP Done POs" : "Click to hide MRP Done POs"}
-                            >
-                                <span>{excludeMrpDone ? '✓ Excl. MRP' : 'Hide MRP'}</span>
-                            </button>
+                            {/* Separate Committed Date Filter (Month-Wise or From-To Range) */}
+                            <div className="flex items-center gap-1 bg-indigo-50/70 dark:bg-indigo-950/30 px-2 py-1 rounded-xl border border-indigo-200/80 dark:border-indigo-800/60 text-xs">
+                                <Clock size={12} className="text-indigo-500 shrink-0" />
+                                <span className="text-[10.5px] font-black text-indigo-700 dark:text-indigo-300 whitespace-nowrap">Committed:</span>
+                                <select
+                                    value={committedDateMode}
+                                    onChange={(e) => setCommittedDateMode(e.target.value as 'month' | 'range')}
+                                    className="bg-transparent text-[11px] font-bold text-indigo-600 dark:text-indigo-400 outline-none cursor-pointer"
+                                    title="Committed Date filter mode"
+                                >
+                                    <option value="month">Month</option>
+                                    <option value="range">Range</option>
+                                </select>
+                                {committedDateMode === 'month' ? (
+                                    <input
+                                        type="month"
+                                        value={committedDateMonth}
+                                        onChange={(e) => setCommittedDateMonth(e.target.value)}
+                                        className="px-1.5 py-0.5 bg-white dark:bg-slate-900 text-[11px] font-semibold text-slate-800 dark:text-slate-200 rounded border border-indigo-200 dark:border-indigo-800 outline-none cursor-pointer"
+                                        title="Filter by Committed Month"
+                                    />
+                                ) : (
+                                    <div className="flex items-center gap-1">
+                                        <input
+                                            type="date"
+                                            value={committedDateFrom}
+                                            onChange={(e) => setCommittedDateFrom(e.target.value)}
+                                            className="px-1 py-0.5 bg-white dark:bg-slate-900 text-[11px] font-semibold text-slate-800 dark:text-slate-200 rounded border border-indigo-200 dark:border-indigo-800 outline-none cursor-pointer w-[112px]"
+                                            title="Committed Date From"
+                                        />
+                                        <span className="text-[10px] text-slate-400">–</span>
+                                        <input
+                                            type="date"
+                                            value={committedDateTo}
+                                            onChange={(e) => setCommittedDateTo(e.target.value)}
+                                            className="px-1 py-0.5 bg-white dark:bg-slate-900 text-[11px] font-semibold text-slate-800 dark:text-slate-200 rounded border border-indigo-200 dark:border-indigo-800 outline-none cursor-pointer w-[112px]"
+                                            title="Committed Date To"
+                                        />
+                                    </div>
+                                )}
+                                {((committedDateMode === 'month' && committedDateMonth) || (committedDateMode === 'range' && (committedDateFrom || committedDateTo))) && (
+                                    <button
+                                        type="button"
+                                        onClick={() => { setCommittedDateMonth(''); setCommittedDateFrom(''); setCommittedDateTo(''); }}
+                                        className="text-indigo-400 hover:text-indigo-700 dark:hover:text-indigo-200 p-0.5 cursor-pointer"
+                                        title="Clear Committed Date filter"
+                                    >
+                                        <X size={12} />
+                                    </button>
+                                )}
+                            </div>
 
                             {/* Reset Button (only when filters active) */}
                             {hasActiveFilters && (
                                 <button
                                     type="button"
-                                    onClick={() => {
-                                        setSearchTerm('');
-                                        setFilterStatus('All');
-                                        setFilterCustomers([]);
-                                        setExcludeMrpDone(false);
-                                        setFilterMonth('');
-                                        setFilterDateType('entry');
-                                    }}
+                                    onClick={resetAllFilters}
                                     className="p-1.5 rounded-xl text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 border border-rose-200 dark:border-rose-800 transition-all flex items-center gap-1 cursor-pointer shrink-0 text-xs font-bold"
                                     title="Reset all filters"
                                 >
@@ -1509,105 +1565,89 @@ export default function CustomerPoTab({ token, onError, onSuccess }: CustomerPoT
                         </div>
 
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                            {/* Mobile Customer Select */}
-                            <div className="flex flex-col gap-1">
-                                <label className="text-[11px] font-bold text-slate-500">Customer</label>
-                                <SearchableMultiSelect
-                                    options={customerOptions}
-                                    selectedValues={filterCustomers}
-                                    onChange={setFilterCustomers}
-                                    placeholder="All Customers"
-                                    searchPlaceholder="Search customer..."
-                                    className="w-full"
-                                />
-                            </div>
-
                             {/* Mobile Status Select */}
-                            <div className="flex flex-col gap-1">
+                            <div className="flex flex-col gap-1 sm:col-span-2">
                                 <label className="text-[11px] font-bold text-slate-500">Status</label>
                                 <select
                                     value={filterStatus}
                                     onChange={(e) => setFilterStatus(e.target.value)}
                                     className="w-full px-2.5 py-1.5 bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 text-xs font-bold rounded-xl border border-slate-200 dark:border-slate-700 outline-none"
                                 >
-                                    <option value="All">All Statuses ({statusCounts.All || 0})</option>
+                                    <option value="Active">Active — Excl. Completed &amp; Cancelled ({statusCounts.Active || 0})</option>
                                     <option value="Received">Received ({statusCounts.Received || 0})</option>
                                     <option value="Accepted">Accepted ({statusCounts.Accepted || 0})</option>
                                     <option value="MRP Done">MRP Done ({statusCounts['MRP Done'] || 0})</option>
                                     <option value="Partially Dispatched">Partially Dispatched ({statusCounts['Partially Dispatched'] || 0})</option>
                                     <option value="Completed">Completed ({statusCounts.Completed || 0})</option>
                                     <option value="Cancelled">Cancelled ({statusCounts.Cancelled || 0})</option>
+                                    <option value="All">All Statuses incl. Closed ({statusCounts.All || 0})</option>
                                 </select>
                             </div>
 
-                            {/* Mobile Month Filter */}
+                            {/* Mobile PO Date Filter (Month / Range) */}
                             <div className="flex flex-col gap-1 sm:col-span-2">
-                                <label className="text-[11px] font-bold text-slate-500">Month Filter</label>
-                                <div className="flex items-center gap-1.5 bg-slate-100 dark:bg-slate-800 px-2 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700">
-                                    <Calendar size={13} className="text-blue-500 shrink-0" />
-                                    <select
-                                        value={filterDateType}
-                                        onChange={(e) => setFilterDateType(e.target.value as any)}
-                                        className="bg-transparent text-xs font-bold text-slate-700 dark:text-slate-300 outline-none"
-                                    >
-                                        <option value="entry">PO / Entry Month</option>
-                                        <option value="committed">Committed Month</option>
-                                        <option value="either">Either Month</option>
-                                    </select>
-                                    <input
-                                        type="month"
-                                        value={filterMonth}
-                                        onChange={(e) => setFilterMonth(e.target.value)}
-                                        className="flex-1 px-2 py-0.5 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-800 dark:text-slate-200 rounded border border-slate-200 dark:border-slate-700 outline-none text-center"
-                                    />
-                                    {filterMonth && (
-                                        <button
-                                            type="button"
-                                            onClick={() => setFilterMonth('')}
-                                            className="text-slate-400 p-0.5"
-                                        >
-                                            <X size={12} />
-                                        </button>
-                                    )}
+                                <div className="flex items-center justify-between">
+                                    <label className="text-[11px] font-bold text-slate-500">PO Date</label>
+                                    <div className="inline-flex bg-slate-100 dark:bg-slate-800 p-0.5 rounded-lg text-[10px] font-bold">
+                                        <button type="button" onClick={() => setPoDateMode('month')} className={`px-2 py-0.5 rounded ${poDateMode === 'month' ? 'bg-white dark:bg-slate-900 text-blue-600 shadow-2xs' : 'text-slate-500'}`}>Month</button>
+                                        <button type="button" onClick={() => setPoDateMode('range')} className={`px-2 py-0.5 rounded ${poDateMode === 'range' ? 'bg-white dark:bg-slate-900 text-blue-600 shadow-2xs' : 'text-slate-500'}`}>Range</button>
+                                    </div>
                                 </div>
+                                {poDateMode === 'month' ? (
+                                    <div className="flex items-center gap-1.5 bg-slate-100 dark:bg-slate-800 px-2 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700">
+                                        <Calendar size={13} className="text-blue-500 shrink-0" />
+                                        <input type="month" value={poDateMonth} onChange={(e) => setPoDateMonth(e.target.value)} className="flex-1 px-2 py-0.5 bg-white dark:bg-slate-900 text-xs font-semibold rounded border border-slate-200 dark:border-slate-700 outline-none" />
+                                        {poDateMonth && <button type="button" onClick={() => setPoDateMonth('')} className="text-slate-400 p-0.5"><X size={12} /></button>}
+                                    </div>
+                                ) : (
+                                    <div className="flex items-center gap-1.5 bg-slate-100 dark:bg-slate-800 px-2 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700">
+                                        <input type="date" value={poDateFrom} onChange={(e) => setPoDateFrom(e.target.value)} className="flex-1 px-1.5 py-0.5 bg-white dark:bg-slate-900 text-xs font-semibold rounded border border-slate-200 dark:border-slate-700 outline-none" />
+                                        <span className="text-xs text-slate-400">to</span>
+                                        <input type="date" value={poDateTo} onChange={(e) => setPoDateTo(e.target.value)} className="flex-1 px-1.5 py-0.5 bg-white dark:bg-slate-900 text-xs font-semibold rounded border border-slate-200 dark:border-slate-700 outline-none" />
+                                        {(poDateFrom || poDateTo) && <button type="button" onClick={() => { setPoDateFrom(''); setPoDateTo(''); }} className="text-slate-400 p-0.5"><X size={12} /></button>}
+                                    </div>
+                                )}
+                            </div>
+
+                            {/* Mobile Committed Date Filter (Month / Range) */}
+                            <div className="flex flex-col gap-1 sm:col-span-2">
+                                <div className="flex items-center justify-between">
+                                    <label className="text-[11px] font-bold text-indigo-600 dark:text-indigo-400">Committed Date</label>
+                                    <div className="inline-flex bg-indigo-50 dark:bg-indigo-950/40 p-0.5 rounded-lg text-[10px] font-bold">
+                                        <button type="button" onClick={() => setCommittedDateMode('month')} className={`px-2 py-0.5 rounded ${committedDateMode === 'month' ? 'bg-white dark:bg-slate-900 text-indigo-600 shadow-2xs' : 'text-slate-500'}`}>Month</button>
+                                        <button type="button" onClick={() => setCommittedDateMode('range')} className={`px-2 py-0.5 rounded ${committedDateMode === 'range' ? 'bg-white dark:bg-slate-900 text-indigo-600 shadow-2xs' : 'text-slate-500'}`}>Range</button>
+                                    </div>
+                                </div>
+                                {committedDateMode === 'month' ? (
+                                    <div className="flex items-center gap-1.5 bg-indigo-50/70 dark:bg-indigo-950/30 px-2 py-1.5 rounded-xl border border-indigo-200 dark:border-indigo-800">
+                                        <Clock size={13} className="text-indigo-500 shrink-0" />
+                                        <input type="month" value={committedDateMonth} onChange={(e) => setCommittedDateMonth(e.target.value)} className="flex-1 px-2 py-0.5 bg-white dark:bg-slate-900 text-xs font-semibold rounded border border-indigo-200 dark:border-indigo-800 outline-none" />
+                                        {committedDateMonth && <button type="button" onClick={() => setCommittedDateMonth('')} className="text-indigo-400 p-0.5"><X size={12} /></button>}
+                                    </div>
+                                ) : (
+                                    <div className="flex items-center gap-1.5 bg-indigo-50/70 dark:bg-indigo-950/30 px-2 py-1.5 rounded-xl border border-indigo-200 dark:border-indigo-800">
+                                        <input type="date" value={committedDateFrom} onChange={(e) => setCommittedDateFrom(e.target.value)} className="flex-1 px-1.5 py-0.5 bg-white dark:bg-slate-900 text-xs font-semibold rounded border border-indigo-200 dark:border-indigo-800 outline-none" />
+                                        <span className="text-xs text-slate-400">to</span>
+                                        <input type="date" value={committedDateTo} onChange={(e) => setCommittedDateTo(e.target.value)} className="flex-1 px-1.5 py-0.5 bg-white dark:bg-slate-900 text-xs font-semibold rounded border border-indigo-200 dark:border-indigo-800 outline-none" />
+                                        {(committedDateFrom || committedDateTo) && <button type="button" onClick={() => { setCommittedDateFrom(''); setCommittedDateTo(''); }} className="text-indigo-400 p-0.5"><X size={12} /></button>}
+                                    </div>
+                                )}
                             </div>
                         </div>
 
-                        {/* Mobile Bottom Actions (Exclude MRP + Reset) */}
-                        <div className="flex items-center justify-between pt-1">
-                            <button
-                                type="button"
-                                onClick={() => {
-                                    setExcludeMrpDone(prev => !prev);
-                                    if (filterStatus === 'MRP Done') setFilterStatus('All');
-                                }}
-                                className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all border ${
-                                    excludeMrpDone
-                                        ? 'bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300 border-amber-300 dark:border-amber-700'
-                                        : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400 border-slate-200 dark:border-slate-700'
-                                }`}
-                            >
-                                <span>{excludeMrpDone ? '✓ Exclude MRP Done' : 'Hide MRP Done'}</span>
-                            </button>
-
-                            {hasActiveFilters && (
+                        {/* Mobile Reset Action */}
+                        {hasActiveFilters && (
+                            <div className="flex items-center justify-end pt-1">
                                 <button
                                     type="button"
-                                    onClick={() => {
-                                        setSearchTerm('');
-                                        setFilterStatus('All');
-                                        setFilterCustomers([]);
-                                        setExcludeMrpDone(false);
-                                        setFilterMonth('');
-                                        setFilterDateType('entry');
-                                    }}
+                                    onClick={resetAllFilters}
                                     className="px-3 py-1.5 rounded-xl text-xs font-bold text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 flex items-center gap-1"
                                 >
                                     <RotateCcw size={12} />
                                     <span>Reset Filters</span>
                                 </button>
-                            )}
-                        </div>
+                            </div>
+                        )}
                     </div>
                 )}
 
@@ -1628,12 +1668,12 @@ export default function CustomerPoTab({ token, onError, onSuccess }: CustomerPoT
 
             {viewMode === 'items' ? (
                 <CustomerPOItemWiseView
-                    poList={poList}
+                    poList={filteredPoList}
                     fgItems={fgItems}
                     customers={customers}
                     onViewPo={(po) => setSelectedPo(po)}
                     searchTerm={searchTerm}
-                    filterCustomers={filterCustomers}
+                    filterCustomers={[]}
                 />
             ) : (
                 <>
@@ -1656,14 +1696,7 @@ export default function CustomerPoTab({ token, onError, onSuccess }: CustomerPoT
                             {hasActiveFilters && (
                                 <button
                                     type="button"
-                                    onClick={() => {
-                                        setSearchTerm('');
-                                        setFilterStatus('All');
-                                        setFilterCustomers([]);
-                                        setExcludeMrpDone(false);
-                                        setFilterMonth('');
-                                        setFilterDateType('entry');
-                                    }}
+                                    onClick={resetAllFilters}
                                     className="mt-4 px-3 py-1.5 rounded-xl text-xs font-bold text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/40 hover:bg-blue-100 border border-blue-200 dark:border-blue-800 transition-all inline-flex items-center gap-1.5 cursor-pointer"
                                 >
                                     <RotateCcw size={13} />

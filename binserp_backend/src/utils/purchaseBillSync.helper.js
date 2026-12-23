@@ -1,6 +1,7 @@
 import mongoose from "mongoose";
 import { purchaseBillSchema, purchaseOrderSchema } from "../models/purchase/index.js";
 import { grnSchema } from "../models/store/grn.model.js";
+import { getActiveSession, sessionOpts } from "./acidTransaction.helper.js";
 
 const COMMERCIAL_TYPES = ["rm", "raw-material", "bo", "bought-out", "consumable", "consumables", "commercial"];
 
@@ -20,7 +21,9 @@ export const syncGRNToPurchaseBill = async (req, grn, action = "update", options
   try {
     if (!grn) return null;
 
-    const { updateOnlyIfExists = false } = options || {};
+    const { updateOnlyIfExists = false, session: explicitSession = null } = options || {};
+    const activeSession = getActiveSession(explicitSession);
+    const sOpts = (extra = {}) => sessionOpts(activeSession, extra);
 
     const grnType = String(grn.type || "").trim().toLowerCase();
     if (!isCommercialGRN(grnType)) {
@@ -42,7 +45,7 @@ export const syncGRNToPurchaseBill = async (req, grn, action = "update", options
       const deleteResult = await PurchaseBill.deleteMany({
         company: companyId,
         $or: [{ grn: grn._id }, { grnNumber: grn.grnNumber }],
-      });
+      }, sOpts());
       console.log(`[purchaseBillSync] Deleted ${deleteResult.deletedCount} linked Purchase Bill(s) for GRN: ${grn.grnNumber}`);
       return deleteResult;
     }
@@ -115,7 +118,7 @@ export const syncGRNToPurchaseBill = async (req, grn, action = "update", options
     let bill = await PurchaseBill.findOne({
       company: companyId,
       $or: [{ grn: grn._id }, { grnNumber: grn.grnNumber }],
-    });
+    }, null, sOpts());
 
     if (!bill && updateOnlyIfExists) {
       return null;
@@ -193,7 +196,7 @@ export const syncGRNToPurchaseBill = async (req, grn, action = "update", options
         bill.paymentStatus = "Unpaid";
       }
 
-      await bill.save();
+      await bill.save(sOpts());
       try {
         const GRNModel = req?.getModel ? req.getModel("GRN", grnSchema) : mongoose.models.GRN;
         if (GRNModel && grn._id) {
@@ -206,7 +209,7 @@ export const syncGRNToPurchaseBill = async (req, grn, action = "update", options
               purchaseBill: bill._id,
               purchaseBillNumber: bill.billNumber,
             },
-          });
+          }, sOpts());
         }
       } catch (grnFlagErr) {
         console.warn("[purchaseBillSync] Could not update GRN billing flags on update:", grnFlagErr);
@@ -225,7 +228,7 @@ export const syncGRNToPurchaseBill = async (req, grn, action = "update", options
 
       const isOverdue = dueDate && new Date(dueDate) < new Date();
 
-      const newBill = await PurchaseBill.create({
+      const createdBillArr = await PurchaseBill.create([{
         company: companyId,
         billNumber,
         supplierInvoiceNumber: grn.invoiceNumber || "",
@@ -265,7 +268,8 @@ export const syncGRNToPurchaseBill = async (req, grn, action = "update", options
         status: "Active",
         createdBy: req?.user?.id || req?.user?._id || grn.createdBy,
         createdByName: req?.user?.name || grn.createdByName || "System",
-      });
+      }], sOpts());
+      const newBill = Array.isArray(createdBillArr) ? createdBillArr[0] : createdBillArr;
 
       try {
         const GRNModel = req?.getModel ? req.getModel("GRN", grnSchema) : mongoose.models.GRN;
@@ -279,7 +283,7 @@ export const syncGRNToPurchaseBill = async (req, grn, action = "update", options
               purchaseBill: newBill._id,
               purchaseBillNumber: newBill.billNumber,
             },
-          });
+          }, sOpts());
         }
       } catch (grnFlagErr) {
         console.warn("[purchaseBillSync] Could not update GRN billing flags on create:", grnFlagErr);

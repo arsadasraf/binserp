@@ -2,7 +2,8 @@ import mongoose from "mongoose";
 import { 
   jobWorkSchema, vendorSchema, fgItemSchema 
 } from "../../models/store/index.js";
-import { updateInventoryStock } from "./updateInventoryStock.controller.js";
+import { updateInventoryStock, extractDualUomOptions } from "./updateInventoryStock.controller.js";
+import { withAcidTransaction, sessionOpts } from "../../utils/acidTransaction.helper.js";
 import { recordStockTransaction } from "../../services/stockTransaction.service.js";
 import { checkTimeLockGovernance } from "../../utils/timeLockGovernance.js";
 
@@ -153,6 +154,10 @@ export const deleteJobWorkReturnReceipt = async (req, res) => {
     const vendorName = jobWork.vendor?.name || "Subcontractor Vendor";
 
     // 1. Rollback received quantities on Job Work items or assembly groups
+    let matchedDualMeta = null;
+    let matchedItemType = "fg";
+    let matchedPrimaryUnit = receipt.unit || "PCS";
+
     if (jobWork.operationMode === "assembly") {
       let matchedGrp = null;
       if (Array.isArray(jobWork.assemblyGroups) && jobWork.assemblyGroups.length > 0) {
@@ -165,6 +170,16 @@ export const deleteJobWorkReturnReceipt = async (req, res) => {
 
       if (matchedGrp && matchedGrp.assemblyOutputItem) {
         const out = matchedGrp.assemblyOutputItem;
+        matchedItemType = (out.itemType || "fg").toLowerCase();
+        matchedPrimaryUnit = out.receivingUnit || out.unit || matchedPrimaryUnit;
+        if (out.hasSecondaryUnit) {
+          matchedDualMeta = {
+            hasSecondaryUnit: true,
+            secondaryUnit: out.secondaryUnit || "",
+            conversionFactor: Number(out.conversionFactor) || 1,
+            isSecSelected: Boolean(out.secondaryUnit && out.selectedUnit === out.secondaryUnit),
+          };
+        }
         out.quantityReceived = Math.max(0, (Number(out.quantityReceived) || 0) - qtyToRevert);
         if (out.hasSecondaryUnit && out.secondaryUnit) {
           const factor = Number(out.conversionFactor) || 1;
@@ -185,6 +200,8 @@ export const deleteJobWorkReturnReceipt = async (req, res) => {
         }
       } else if (jobWork.assemblyOutputItem) {
         const out = jobWork.assemblyOutputItem;
+        matchedItemType = (out.itemType || "fg").toLowerCase();
+        matchedPrimaryUnit = out.receivingUnit || out.unit || matchedPrimaryUnit;
         out.quantityReceived = Math.max(0, (Number(out.quantityReceived) || 0) - qtyToRevert);
         out.status = out.quantityReceived <= 0 ? "Sent" : (out.quantityReceived < (Number(out.quantityToBeReceived) || 0) ? "Partial" : "Completed");
         (jobWork.items || []).forEach(it => {
@@ -204,7 +221,23 @@ export const deleteJobWorkReturnReceipt = async (req, res) => {
         }
 
         if (matchedRet) {
-          matchedRet.quantityReceived = Math.max(0, (Number(matchedRet.quantityReceived) || 0) - qtyToRevert);
+          matchedItemType = (matchedRet.receivedItemType || "fg").toLowerCase();
+          matchedPrimaryUnit = matchedRet.receivingUnit || item.unit || matchedPrimaryUnit;
+          if (matchedRet.hasSecondaryUnit) {
+            matchedDualMeta = {
+              hasSecondaryUnit: true,
+              secondaryUnit: matchedRet.secondaryUnit || "",
+              conversionFactor: Number(matchedRet.conversionFactor) || 1,
+              isSecSelected: Boolean(matchedRet.secondaryUnit && matchedRet.selectedUnit === matchedRet.secondaryUnit),
+            };
+          }
+          const conv = matchedDualMeta?.conversionFactor || 1;
+          const primaryDec = matchedDualMeta?.isSecSelected ? (qtyToRevert / conv) : qtyToRevert;
+          matchedRet.quantityReceived = Math.max(0, (Number(matchedRet.quantityReceived) || 0) - primaryDec);
+          if (matchedDualMeta?.hasSecondaryUnit) {
+            const secDec = matchedDualMeta.isSecSelected ? qtyToRevert : (qtyToRevert * conv);
+            matchedRet.secondaryQuantityReceived = Math.max(0, (Number(matchedRet.secondaryQuantityReceived) || 0) - secDec);
+          }
           const target = Number(matchedRet.quantityToBeReceived || matchedRet.quantitySent || 0);
           matchedRet.status = matchedRet.quantityReceived <= 0 ? "Sent" : (matchedRet.quantityReceived < target ? "Partial" : "Completed");
           break;
@@ -212,6 +245,16 @@ export const deleteJobWorkReturnReceipt = async (req, res) => {
           String(item._id) === String(receipt.itemId) || 
           String(item.item) === String(receipt.itemId)
         ) {
+          matchedItemType = (item.receivedItemType || item.itemType || "fg").toLowerCase();
+          matchedPrimaryUnit = item.receivingUnit || item.unit || matchedPrimaryUnit;
+          if (item.hasSecondaryUnit) {
+            matchedDualMeta = {
+              hasSecondaryUnit: true,
+              secondaryUnit: item.secondaryUnit || "",
+              conversionFactor: Number(item.conversionFactor) || 1,
+              isSecSelected: Boolean(item.secondaryUnit && item.selectedUnit === item.secondaryUnit),
+            };
+          }
           item.quantityReceived = Math.max(0, (Number(item.quantityReceived) || 0) - qtyToRevert);
           const target = Number(item.quantityToBeReceived || item.quantitySent || 0);
           item.status = item.quantityReceived <= 0 ? "Sent" : (item.quantityReceived < target ? "Partial" : "Completed");
@@ -220,53 +263,116 @@ export const deleteJobWorkReturnReceipt = async (req, res) => {
       }
     }
 
-    // 2. Rollback Stock if QC was not required (stock was directly incremented)
+    // 2. ACID Transaction: Rollback Stock (with valid signature & Dual-UOM) + remove receipt + save challan
     const targetItemDoc = receipt.masterItemId || receipt.itemId;
-    if (!receipt.qcRequired && targetItemDoc && mongoose.Types.ObjectId.isValid(targetItemDoc)) {
-      try {
-        await updateInventoryStock({
-          inventoryType: "raw", // updateInventoryStock handles routing
-          itemId: targetItemDoc,
-          companyId,
-          quantityChange: -qtyToRevert, // Negative to decrement
-          operation: "decrement"
-        });
+    const FGItem = req.getModel("FGItem", fgItemSchema);
 
-        await recordStockTransaction(req, {
-          itemType: "FGItem",
-          item: targetItemDoc,
-          itemName: receipt.itemName || "Returned Item",
-          unit: "PCS",
-          movementType: "OUTWARD",
-          transactionCategory: "JOB_WORK_RETURN_REVERSAL",
-          quantity: qtyToRevert,
-          previousStock: 0,
-          newStock: 0,
-          referenceDocType: "JobWorkChallan",
-          referenceDocId: jobWork._id,
-          referenceDocNumber: receipt.grnNumber || jobWork.challanNumber,
-          recipientOrSource: vendorName,
-          purpose: `Rollback of Job Work Return Receipt (${receipt.grnNumber || jobWork.challanNumber})`,
-          performedBy: req.user?.id || req.user?._id,
-        });
-      } catch (stockErr) {
-        console.error("Error rolling back physical inventory for deleted return receipt:", stockErr);
+    await withAcidTransaction(req, async (session) => {
+      const sOpts = (extra = {}) => sessionOpts(session, extra);
+
+      if (!receipt.qcRequired && targetItemDoc && mongoose.Types.ObjectId.isValid(targetItemDoc)) {
+        const conv = matchedDualMeta?.conversionFactor || 1;
+        const primaryQtyToRevert = matchedDualMeta?.isSecSelected
+          ? parseFloat((qtyToRevert / conv).toFixed(4))
+          : qtyToRevert;
+        const secQtyToRevert = matchedDualMeta?.hasSecondaryUnit
+          ? (matchedDualMeta.isSecSelected ? qtyToRevert : parseFloat((qtyToRevert * conv).toFixed(4)))
+          : 0;
+
+        const isRmBoOrConsumable = ["rm", "bo", "consumable"].includes(matchedItemType);
+        if (isRmBoOrConsumable) {
+          const stockType = matchedItemType === "bo" ? "BoughtOut" : (matchedItemType === "consumable" ? "Consumable" : "RawMaterial");
+          await updateInventoryStock(
+            req,
+            targetItemDoc,
+            -primaryQtyToRevert,
+            matchedPrimaryUnit,
+            undefined,
+            extractDualUomOptions(
+              matchedDualMeta ? { ...matchedDualMeta, secondaryQuantity: secQtyToRevert } : null,
+              {
+                session,
+                itemType: stockType,
+                transactionCategory: "JOB_WORK_RETURN_REVERSAL",
+                referenceDocType: "JobWorkChallan",
+                referenceDocId: jobWork._id,
+                referenceDocNumber: receipt.grnNumber || jobWork.challanNumber,
+                recipientOrSource: vendorName,
+                purpose: `Rollback of Job Work Return Receipt (${receipt.grnNumber || jobWork.challanNumber})`,
+                performedBy: req.user?.id || req.user?._id,
+              }
+            )
+          );
+        } else {
+          // FG / Component rollback with atomic $inc + clamp
+          const fgDoc = await FGItem.findById(targetItemDoc, null, sOpts());
+          if (fgDoc) {
+            const previousStock = fgDoc.quantity || 0;
+            const newStock = Math.max(0, previousStock - primaryQtyToRevert);
+            await FGItem.findByIdAndUpdate(targetItemDoc, { $set: { quantity: newStock } }, sOpts());
+
+            await recordStockTransaction(req, {
+              itemType: "FGItem",
+              item: targetItemDoc,
+              itemName: receipt.itemName || fgDoc.name || "Returned Item",
+              unit: matchedPrimaryUnit,
+              movementType: "OUTWARD",
+              transactionCategory: "JOB_WORK_RETURN_REVERSAL",
+              quantity: primaryQtyToRevert,
+              previousStock,
+              newStock,
+              hasSecondaryUnit: matchedDualMeta?.hasSecondaryUnit || false,
+              secondaryUnit: matchedDualMeta?.secondaryUnit || "",
+              secondaryQuantity: secQtyToRevert,
+              conversionFactor: conv,
+              referenceDocType: "JobWorkChallan",
+              referenceDocId: jobWork._id,
+              referenceDocNumber: receipt.grnNumber || jobWork.challanNumber,
+              recipientOrSource: vendorName,
+              purpose: `Rollback of Job Work Return Receipt (${receipt.grnNumber || jobWork.challanNumber})`,
+              performedBy: req.user?.id || req.user?._id,
+              session,
+            });
+          } else {
+            // Fallback to Inventory if not in FGItem collection
+            await updateInventoryStock(
+              req,
+              targetItemDoc,
+              -primaryQtyToRevert,
+              matchedPrimaryUnit,
+              undefined,
+              extractDualUomOptions(
+                matchedDualMeta ? { ...matchedDualMeta, secondaryQuantity: secQtyToRevert } : null,
+                {
+                  session,
+                  transactionCategory: "JOB_WORK_RETURN_REVERSAL",
+                  referenceDocType: "JobWorkChallan",
+                  referenceDocId: jobWork._id,
+                  referenceDocNumber: receipt.grnNumber || jobWork.challanNumber,
+                  recipientOrSource: vendorName,
+                  purpose: `Rollback of Job Work Return Receipt (${receipt.grnNumber || jobWork.challanNumber})`,
+                  performedBy: req.user?.id || req.user?._id,
+                }
+              )
+            );
+          }
+        }
       }
-    }
 
-    // 3. Remove receipt from receiveHistory
-    jobWork.receiveHistory = jobWork.receiveHistory.filter(r => String(r._id) !== String(receipt._id));
+      // 3. Remove receipt from receiveHistory
+      jobWork.receiveHistory = jobWork.receiveHistory.filter(r => String(r._id) !== String(receipt._id));
 
-    // 4. Recompute Challan Status
-    const hasAnyReceived = jobWork.operationMode === "assembly"
-      ? (jobWork.assemblyGroups && jobWork.assemblyGroups.length > 0
-          ? jobWork.assemblyGroups.some(g => (Number(g.assemblyOutputItem?.quantityReceived) || 0) > 0)
-          : (Number(jobWork.assemblyOutputItem?.quantityReceived) || 0) > 0)
-      : (jobWork.items || []).some(i => (Number(i.quantityReceived) || 0) > 0);
+      // 4. Recompute Challan Status
+      const hasAnyReceived = jobWork.operationMode === "assembly"
+        ? (jobWork.assemblyGroups && jobWork.assemblyGroups.length > 0
+            ? jobWork.assemblyGroups.some(g => (Number(g.assemblyOutputItem?.quantityReceived) || 0) > 0)
+            : (Number(jobWork.assemblyOutputItem?.quantityReceived) || 0) > 0)
+        : (jobWork.items || []).some(i => (Number(i.quantityReceived) || 0) > 0);
 
-    jobWork.status = hasAnyReceived ? "Partial" : "Open";
+      jobWork.status = hasAnyReceived ? "Partial" : "Open";
 
-    await jobWork.save();
+      await jobWork.save(sOpts());
+    });
 
     res.status(200).json({
       message: "Return receipt deleted and stock counters rolled back successfully",

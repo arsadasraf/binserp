@@ -7,6 +7,7 @@ const dynamicBaseQuery: BaseQueryFn<string | FetchArgs, unknown, FetchBaseQueryE
   const rawBaseQuery = fetchBaseQuery({
     baseUrl: getApiBaseUrl(),
     credentials: "include",
+    cache: "no-store",
     prepareHeaders: (headers) => {
       if (typeof window !== "undefined") {
         const token = localStorage.getItem("token");
@@ -152,5 +153,7 @@ export const binsApi = createApi({
   reducerPath: "binsApi",
   baseQuery: customBaseQuery,
   tagTypes: TAG_TYPES,
+  refetchOnReconnect: true,
+  refetchOnFocus: false,
   endpoints: () => ({}),
 });

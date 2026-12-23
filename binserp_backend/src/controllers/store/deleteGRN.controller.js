@@ -1,4 +1,4 @@
-import { updateInventoryStock } from './updateInventoryStock.controller.js';
+import { updateInventoryStock, extractDualUomOptions } from './updateInventoryStock.controller.js';
 import mongoose from "mongoose";
 import { grnSchema, materialIssueSchema, bomSchema, inventorySchema, materialRequestSchema, vendorSchema, customerSchema, locationSchema, categorySchema, rmBoItemSchema, companyInfoSchema, jobWorkSchema, jobWorkSupplierSchema } from "../../models/store/index.js";
 import { deliveryChallanSchema, invoiceSchema, quotationSchema } from "../../models/sales/index.js";
@@ -10,6 +10,7 @@ import fs from 'fs';
 import path from 'path';
 import { syncGRNToPurchaseBill } from "../../utils/purchaseBillSync.helper.js";
 import { getUserAudit } from "../../utils/userAudit.helper.js";
+import { withAcidTransaction, sessionOpts } from "../../utils/acidTransaction.helper.js";
 import { collectOutwardPoTokensFromGrn, reconcileOutwardPOs } from "../../services/outwardPoReconciler.service.js";
 
 const getCompanyId = (req) => {
@@ -66,29 +67,49 @@ export const deleteGRN = async (req, res) => {
       return res.status(403).json({ message: lockCheck.message });
     }
 
-    // Reverse inventory update if GRN was accepted/received
-    if ((grn.status === "Accepted" || grn.status === "Received") && grn.items && grn.items.length > 0) {
-      for (const item of grn.items) {
-        const quantity = item.acceptedQuantity || item.receivedQuantity || item.quantity;
-        if (grn.type === 'inhouse') {
-          const compId = item.component?._id || item.component || item.material;
-          await updateComponentStock(req, compId, -quantity);
-        } else {
-          await updateInventoryStock(
-            req,
-            item.material, // Use material ID directly from item
-            -quantity, // Negative quantity to reverse
-            item.unit || "PCS",
-            item.locationId
-          );
-        }
-      }
-    }
-
     const poTokensToReconcile = collectOutwardPoTokensFromGrn(grn);
     const { userId, userName } = getUserAudit(req);
 
-    await GRN.findByIdAndDelete(id);
+    // ACID Transaction: Stock reversal + GRN deletion + linked Purchase Bill cleanup commit or roll back together
+    await withAcidTransaction(req, async (session) => {
+      // Reverse inventory update if GRN was accepted/received
+      if ((grn.status === "Accepted" || grn.status === "Received") && grn.items && grn.items.length > 0) {
+        for (const item of grn.items) {
+          const quantity = item.acceptedQuantity || item.receivedQuantity || item.quantity;
+          if (grn.type === 'inhouse') {
+            const compId = item.component?._id || item.component || item.material;
+            await updateComponentStock(req, compId, -quantity);
+          } else {
+            const matId = item.consumable?._id || item.consumable || item.material?._id || item.material;
+            const grnItemType = grn.type === 'consumable' ? 'Consumable' : (grn.type === 'bo' ? 'BoughtOut' : 'RawMaterial');
+            await updateInventoryStock(
+              req,
+              matId,
+              -quantity, // Negative quantity to reverse
+              item.unit || "PCS",
+              item.locationId,
+              extractDualUomOptions(item, {
+                session,
+                itemType: grnItemType,
+                transactionCategory: "GRN_DELETE_REVERSAL",
+                referenceDocType: "GRN",
+                referenceDocId: grn._id,
+                referenceDocNumber: grn.grnNumber,
+                recipientOrSource: grn.supplierName || "Supplier",
+                purpose: `GRN Deleted (${grn.grnNumber})`,
+                performedBy: userId,
+                performedByName: userName,
+              })
+            );
+          }
+        }
+      }
+
+      await GRN.findByIdAndDelete(id, sessionOpts(session));
+
+      // Dynamically delete linked Purchase Bill if RM, BO, or Consumables GRN
+      await syncGRNToPurchaseBill(req, grn, 'delete', { session });
+    });
 
     // Deterministically reconcile linked Outward Purchase Order after GRN deletion
     if (poTokensToReconcile.length > 0) {
@@ -97,13 +118,6 @@ export const deleteGRN = async (req, res) => {
       } catch (poErr) {
         console.error("[deleteGRN] Failed to reconcile linked Purchase Order:", poErr);
       }
-    }
-
-    // Dynamically delete linked Purchase Bill if RM, BO, or Consumables GRN
-    try {
-      await syncGRNToPurchaseBill(req, grn, 'delete');
-    } catch (syncErr) {
-      console.error("[deleteGRN] Failed to delete linked Purchase Bill:", syncErr);
     }
 
     res.status(200).json({ message: "GRN deleted successfully" });

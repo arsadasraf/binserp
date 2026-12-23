@@ -1,4 +1,5 @@
-import { updateInventoryStock } from './updateInventoryStock.controller.js';
+import { updateInventoryStock, extractDualUomOptions } from './updateInventoryStock.controller.js';
+import { withAcidTransaction, sessionOpts } from "../../utils/acidTransaction.helper.js";
 import mongoose from "mongoose";
 import { 
   grnSchema, 
@@ -461,7 +462,11 @@ export const createGRN = async (req, res) => {
     const normalizedPoId = resolvedPoIds[0] || (purchaseOrder && isValidObjectId(purchaseOrder.toString()) ? purchaseOrder.toString() : undefined);
     const normalizedPoNumber = resolvedPoNumbers[0] || poNumber || (poReference && poReference !== invoiceNumber ? poReference : "");
 
-    const grn = await GRN.create({
+    // ACID Transaction: GRN creation + MRP Plan FG update + Dual-UOM Inventory + Monthly Ledger commit or roll back together
+    const grn = await withAcidTransaction(req, async (session) => {
+      const sOpts = (extra = {}) => sessionOpts(session, extra);
+
+      const createdGrnArr = await GRN.create([{
       company: companyId,
       type: normalizedType,
       grnNumber,
@@ -498,6 +503,7 @@ export const createGRN = async (req, res) => {
       receivedBy: userId,
       status: status || "Received",
       qcRequired: qcRequired || false,
+      consumeWipMaterials: req.body.consumeWipMaterials === true || req.body.consumeWipMaterials === 'true',
       qcStatus: qcRequired ? "Pending" : "Skipped",
       movedToBill: false,
       isBilled: false,
@@ -506,30 +512,18 @@ export const createGRN = async (req, res) => {
       createdByName: userName,
       updatedBy: userId,
       updatedByName: userName
-    });
+      }], sOpts());
 
-    // Note: New GRNs are NOT auto-pushed to Purchase Bills by default.
-    // Users explicitly move a GRN to Purchase Bills via GRN History -> "Move to Bill".
+      const createdGrn = Array.isArray(createdGrnArr) ? createdGrnArr[0] : createdGrnArr;
 
-    // Deterministically reconcile linked Outward Purchase Order from all active GRNs
-    const poTokensToReconcile = collectOutwardPoTokensFromGrn(grn);
-    if (poTokensToReconcile.length > 0) {
-      try {
-        await reconcileOutwardPOs(req, poTokensToReconcile, companyId, userId, userName);
-      } catch (poErr) {
-        console.error("Error reconciling linked purchase order from GRN:", poErr);
-      }
-    }
-
-    // Update Linked Purchase MRP Plan Item Quantities & Status if linked (FG / InHouse)
-    if (isFG && (mrpPlan || mrpNumber)) {
-      try {
+      // Update Linked Purchase MRP Plan Item Quantities & Status if linked (FG / InHouse)
+      if (isFG && (mrpPlan || mrpNumber)) {
         const MRPPlan = req.getModel('MRPPlan', mrpPlanSchema);
         const planQuery = mrpPlan && isValidObjectId(mrpPlan.toString())
           ? { _id: mrpPlan, company: companyId } 
           : { mrpNumber: mrpNumber, company: companyId };
         
-        const planDoc = await MRPPlan.findOne(planQuery);
+        const planDoc = await MRPPlan.findOne(planQuery, null, sOpts());
         if (planDoc && Array.isArray(planDoc.fgItems) && planDoc.fgItems.length > 0) {
           let planUpdated = false;
           let allItemsCompleted = true;
@@ -564,17 +558,13 @@ export const createGRN = async (req, res) => {
             } else if (anyItemReceived) {
               planDoc.status = "Partially Completed";
             }
-            await planDoc.save();
+            await planDoc.save(sOpts());
           }
         }
-      } catch (mrpErr) {
-        console.error("Error updating linked MRP Plan from GRN:", mrpErr);
       }
-    }
 
-    // Auto-update inventory (RM, BO, Consumables)
-    if (!isFG && (status === "Accepted" || status === "Received" || !status)) {
-      try {
+      // Auto-update inventory (RM, BO, Consumables) — errors abort & roll back the entire GRN atomically
+      if (!isFG && (status === "Accepted" || status === "Received" || !status)) {
         const currentDate = new Date();
         const currentMonthStr = `${currentDate.getFullYear()}-${String(currentDate.getMonth() + 1).padStart(2, '0')}`;
         const RMInventoryMonthly = req.getModel('RMInventoryMonthly', rmInventoryMonthlySchema);
@@ -593,42 +583,32 @@ export const createGRN = async (req, res) => {
               parseFloat(item.quantity),
               item.unit,
               item.locationId,
-              {
+              extractDualUomOptions(item, {
+                session,
                 isPending: !!qcRequired,
                 itemType: itemTypeOption,
                 transactionCategory: qcRequired ? "GRN_QC_PENDING_INWARD" : "GRN_PURCHASE_INWARD",
                 referenceDocType: "GRN",
-                referenceDocId: grn._id,
+                referenceDocId: createdGrn._id,
                 referenceDocNumber: grnNumber,
                 recipientOrSource: supplierName || "Supplier",
                 purpose: `Goods Receipt Note (${itemTypeOption})`,
-                hasSecondaryUnit: item.hasSecondaryUnit || false,
-                secondaryUnit: item.secondaryUnit || "",
-                secondaryQuantity: item.secondaryQuantity || 0,
                 performedBy: userId,
                 performedByName: userName
-              }
+              })
             );
 
-            try {
-              await RMInventoryMonthly.findOneAndUpdate(
-                { company: companyId, material: targetMatId, month: currentMonthStr },
-                { $inc: { totalInwardQuantity: parseFloat(item.quantity) } },
-                { new: true, upsert: true }
-              );
-            } catch (monthlyErr) {
-              console.error("Error updating RM monthly inward quantity:", monthlyErr);
-            }
+            await RMInventoryMonthly.findOneAndUpdate(
+              { company: companyId, material: targetMatId, month: currentMonthStr },
+              { $inc: { totalInwardQuantity: parseFloat(item.quantity) } },
+              sOpts({ new: true, upsert: true })
+            );
           }
         }
-      } catch (err) {
-        console.error("Error updating inventory in createGRN:", err);
       }
-    }
 
-    // Auto-update inventory for InHouse / FG
-    if (isFG && (status === "Accepted" || status === "Received" || !status)) {
-      try {
+      // Auto-update inventory for InHouse / FG
+      if (isFG && (status === "Accepted" || status === "Received" || !status)) {
         const FGInventoryMonthly = req.getModel('FGInventoryMonthly', fgInventoryMonthlySchema);
         const currentDate = new Date();
         const currentMonthStr = `${currentDate.getFullYear()}-${String(currentDate.getMonth() + 1).padStart(2, '0')}`;
@@ -643,36 +623,43 @@ export const createGRN = async (req, res) => {
               qty,
               item.unit || "PCS",
               item.locationId,
-              {
+              extractDualUomOptions(item, {
+                session,
                 isPending: !!qcRequired,
                 itemType: "FinishedGoods",
                 transactionCategory: qcRequired ? "GRN_QC_PENDING_INWARD" : "GRN_PURCHASE_INWARD",
                 referenceDocType: "GRN",
-                referenceDocId: grn._id,
+                referenceDocId: createdGrn._id,
                 referenceDocNumber: grnNumber,
                 recipientOrSource: supplierName || "In-House Production",
                 purpose: "Goods Receipt Note (Finished Goods)",
-                hasSecondaryUnit: item.hasSecondaryUnit || false,
-                secondaryUnit: item.secondaryUnit || "",
-                secondaryQuantity: item.secondaryQuantity || 0,
                 performedBy: userId,
                 performedByName: userName
-              }
+              })
             );
 
-            try {
-              await FGInventoryMonthly.findOneAndUpdate(
-                { company: companyId, fgItem: compId, month: currentMonthStr },
-                { $inc: { totalInwardQuantity: qty } },
-                { new: true, upsert: true }
-              );
-            } catch (monthlyErr) {
-              console.error("Error updating FG monthly inward quantity:", monthlyErr);
-            }
+            await FGInventoryMonthly.findOneAndUpdate(
+              { company: companyId, fgItem: compId, month: currentMonthStr },
+              { $inc: { totalInwardQuantity: qty } },
+              sOpts({ new: true, upsert: true })
+            );
           }
         }
-      } catch (invError) {
-        console.error("Error updating FG stock in createGRN:", invError);
+      }
+
+      return createdGrn;
+    });
+
+    // Note: New GRNs are NOT auto-pushed to Purchase Bills by default.
+    // Users explicitly move a GRN to Purchase Bills via GRN History -> "Move to Bill".
+
+    // Deterministically reconcile linked Outward Purchase Order from all active GRNs
+    const poTokensToReconcile = collectOutwardPoTokensFromGrn(grn);
+    if (poTokensToReconcile.length > 0) {
+      try {
+        await reconcileOutwardPOs(req, poTokensToReconcile, companyId, userId, userName);
+      } catch (poErr) {
+        console.error("Error reconciling linked purchase order from GRN:", poErr);
       }
     }
 

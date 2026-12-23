@@ -76,6 +76,14 @@ app.use(
         crossOriginResourcePolicy: { policy: "cross-origin" },
     })
 );
+
+// Prevent stale browser/proxy HTTP caching on live API JSON responses (static assets remain cached)
+app.use("/api", (_req, res, next) => {
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
+    res.setHeader("Pragma", "no-cache");
+    res.setHeader("Expires", "0");
+    next();
+});
 // Fix for Express 5: req.query is a getter, so we must sanitize objects in-place instead of reassigning
 app.use((req, res, next) => {
     ['body', 'params', 'headers', 'query'].forEach((key) => {

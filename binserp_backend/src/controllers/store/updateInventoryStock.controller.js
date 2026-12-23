@@ -23,6 +23,7 @@ import { storePrefixSchema } from "../../models/store/index.js";
 import { componentSchema, jobSchema, processSchema } from "../../models/ppc/index.js";
 import { uploadOnS3, deleteFromS3, signPhotos } from "../../utils/s3.js";
 import { recordStockTransaction } from "../../services/stockTransaction.service.js";
+import { getActiveSession, sessionOpts } from "../../utils/acidTransaction.helper.js";
 
 const getCompanyId = (req) => {
   return req.company?._id || (req.userType === "company" ? req.user.id : req.user.company?._id);
@@ -34,14 +35,35 @@ const getCompanyLoginId = (req) => {
 
 const isValidObjectId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.test(id);
 
+// Helper function to safely extract Dual-UOM options from a line item without
+// sending falsy defaults (false / "" / 1) that could overwrite existing Inventory Dual-UOM metadata.
+export const extractDualUomOptions = (item, overrides = {}) => {
+  if (!item || typeof item !== "object") return { ...overrides };
+  const opts = {};
+  if (item.hasSecondaryUnit === true) {
+    opts.hasSecondaryUnit = true;
+    if (item.secondaryUnit) opts.secondaryUnit = String(item.secondaryUnit).trim();
+    const conv = Number(item.conversionFactor);
+    if (!isNaN(conv) && conv > 0) opts.conversionFactor = conv;
+  }
+  const secQty = Number(item.secondaryQuantity);
+  if (!isNaN(secQty) && secQty !== 0) {
+    opts.secondaryQuantity = Math.abs(secQty);
+  }
+  return { ...opts, ...overrides };
+};
+
 // Helper function to update COMPONENT stock (InHouse)
-export const updateComponentStock = async (req, componentId, quantity) => {
+export const updateComponentStock = async (req, componentId, quantity, options = {}) => {
   try {
     const Component = req.getModel("Component", componentSchema);
     if (!componentId) return null;
-    await Component.findByIdAndUpdate(componentId, {
-      $inc: { quantity: quantity }
-    });
+    const activeSession = options?.session || getActiveSession(req);
+    await Component.findByIdAndUpdate(
+      componentId,
+      { $inc: { quantity: quantity } },
+      sessionOpts(activeSession)
+    );
     return true;
   } catch (error) {
     console.error("Error updating component stock:", error);
@@ -69,6 +91,8 @@ export const updateInventoryStock = async (req, materialId, quantity, unit, loca
   } = options;
 
   console.log(`>>> [updateInventoryStock] Updating MatID: ${materialId}, Qty: ${quantity}, Unit: ${unit}, isPending: ${isPending}, isQCRelease: ${isQCRelease}`);
+  const activeSession = getActiveSession(options.session);
+  const sOpts = (extra = {}) => sessionOpts(activeSession, extra);
 
   try {
     const companyId = getCompanyId(req);
@@ -169,15 +193,15 @@ export const updateInventoryStock = async (req, materialId, quantity, unit, loca
         const updated = await Inventory.findOneAndUpdate(
           { _id: inventory._id },
           { $inc: fallbackInc },
-          { new: true }
+          sOpts({ new: true })
         );
         if (updated) {
           if (updated.currentStock < 0) {
-            await Inventory.updateOne({ _id: inventory._id }, { $set: { currentStock: 0 } });
+            await Inventory.updateOne({ _id: inventory._id }, { $set: { currentStock: 0 } }, sOpts());
             updated.currentStock = 0;
           }
           if (updated.qcPendingStock < 0) {
-            await Inventory.updateOne({ _id: inventory._id }, { $set: { qcPendingStock: 0 } });
+            await Inventory.updateOne({ _id: inventory._id }, { $set: { qcPendingStock: 0 } }, sOpts());
             updated.qcPendingStock = 0;
           }
           return updated;
@@ -202,7 +226,7 @@ export const updateInventoryStock = async (req, materialId, quantity, unit, loca
         { materialCode: materialCode },
         { materialName: materialName, itemType: itemMasterType }
       ]
-    });
+    }, null, sOpts());
 
     let previousStock = 0;
     let newStock = 0;
@@ -225,7 +249,7 @@ export const updateInventoryStock = async (req, materialId, quantity, unit, loca
       const secStockVal = hasSecVal ? parseFloat((newStock * effectiveFactor).toFixed(4)) : 0;
       const secQcPendingVal = (isPending && hasSecVal) ? parseFloat((quantity * effectiveFactor).toFixed(4)) : 0;
 
-      inventory = await Inventory.create({
+      const createdInvArr = await Inventory.create([{
         company: companyId,
         materialCode,
         materialName,
@@ -241,17 +265,34 @@ export const updateInventoryStock = async (req, materialId, quantity, unit, loca
         categoryId: categoryId || undefined,
         materialId: actualMatId,
         location: locationName
-      });
+      }], sOpts());
+      inventory = Array.isArray(createdInvArr) ? createdInvArr[0] : createdInvArr;
     } else {
       previousStock = inventory.currentStock || 0;
 
       const incFields = {};
       const setFields = {};
 
-      const effectiveConv = Number(options.conversionFactor ?? inventory.conversionFactor ?? material?.conversionFactor ?? 1) || 1;
-      const isDual = hasSecondaryUnit !== undefined ? Boolean(hasSecondaryUnit) : Boolean(inventory.hasSecondaryUnit);
+      // Determine effective Dual-UOM state safely:
+      // Never let a falsy default (false / "" / 1) from a transaction line item wipe an existing dual-unit Inventory record.
+      const callerEnablesDual = hasSecondaryUnit === true;
+      const callerForcesSync = options.forceUomSync === true;
+      const existingIsDual = Boolean(inventory.hasSecondaryUnit || material?.hasSecondaryUnit);
+      const isDual = callerForcesSync
+        ? Boolean(hasSecondaryUnit)
+        : (callerEnablesDual || existingIsDual);
+
+      const callerConv = Number(options.conversionFactor);
+      const invConv = Number(inventory.conversionFactor);
+      const matConv = Number(material?.conversionFactor);
+      const effectiveConv = (callerEnablesDual && !isNaN(callerConv) && callerConv > 0 && (callerConv !== 1 || !invConv || invConv === 1))
+        ? callerConv
+        : ((!isNaN(invConv) && invConv > 0 && invConv !== 1)
+            ? invConv
+            : ((!isNaN(matConv) && matConv > 0) ? matConv : ((!isNaN(callerConv) && callerConv > 0) ? callerConv : 1)));
+
       const secQtyDelta = isDual && effectiveConv > 0
-        ? (options.secondaryQuantity !== undefined && options.secondaryQuantity !== 0
+        ? (options.secondaryQuantity !== undefined && options.secondaryQuantity !== null && Number(options.secondaryQuantity) !== 0
             ? (quantity < 0 ? -Math.abs(Number(options.secondaryQuantity)) : Math.abs(Number(options.secondaryQuantity)))
             : parseFloat((quantity * effectiveConv).toFixed(4)))
         : 0;
@@ -265,7 +306,10 @@ export const updateInventoryStock = async (req, materialId, quantity, unit, loca
         incFields.qcPendingStock = -inspectedQuantity;
         if (isDual) {
           incFields.secondaryCurrentStock = secQtyDelta;
-          incFields.secondaryQcPendingStock = -parseFloat((inspectedQuantity * effectiveConv).toFixed(4));
+          const secInspected = (options.secondaryInspectedQuantity !== undefined && options.secondaryInspectedQuantity !== null && Number(options.secondaryInspectedQuantity) > 0)
+            ? Math.abs(Number(options.secondaryInspectedQuantity))
+            : parseFloat((inspectedQuantity * effectiveConv).toFixed(4));
+          incFields.secondaryQcPendingStock = -secInspected;
         }
         newStock = Math.max(0, previousStock + quantity);
       } else {
@@ -286,53 +330,72 @@ export const updateInventoryStock = async (req, materialId, quantity, unit, loca
         setFields.categoryId = categoryId;
       }
 
-      // Keep secondary unit properties synchronized on the Inventory document
-      if (hasSecondaryUnit !== undefined) {
+      // Keep secondary unit properties synchronized on the Inventory document WITHOUT wiping existing Dual-UOM config
+      if (callerForcesSync) {
         setFields.hasSecondaryUnit = Boolean(hasSecondaryUnit);
-      } else if (material?.hasSecondaryUnit !== undefined) {
-        setFields.hasSecondaryUnit = Boolean(material.hasSecondaryUnit);
-      }
+        if (secondaryUnit !== undefined) setFields.secondaryUnit = secondaryUnit;
+        if (!isNaN(callerConv) && callerConv > 0) setFields.conversionFactor = callerConv;
+      } else {
+        if (callerEnablesDual) {
+          setFields.hasSecondaryUnit = true;
+        } else if (material?.hasSecondaryUnit === true && !inventory.hasSecondaryUnit) {
+          setFields.hasSecondaryUnit = true;
+        }
 
-      if (secondaryUnit !== undefined) {
-        setFields.secondaryUnit = secondaryUnit;
-      } else if (material?.secondaryUnit) {
-        setFields.secondaryUnit = material.secondaryUnit;
-      }
+        if (secondaryUnit && String(secondaryUnit).trim() !== "") {
+          setFields.secondaryUnit = String(secondaryUnit).trim();
+        } else if (material?.secondaryUnit && !inventory.secondaryUnit) {
+          setFields.secondaryUnit = material.secondaryUnit;
+        }
 
-      if (options.conversionFactor !== undefined) {
-        setFields.conversionFactor = Number(options.conversionFactor);
-      } else if (material?.conversionFactor) {
-        setFields.conversionFactor = Number(material.conversionFactor);
+        if (callerEnablesDual && !isNaN(callerConv) && callerConv > 0 && (callerConv !== 1 || !inventory.conversionFactor)) {
+          setFields.conversionFactor = callerConv;
+        } else if (!isNaN(matConv) && matConv > 0 && (!inventory.conversionFactor || inventory.conversionFactor === 1)) {
+          setFields.conversionFactor = matConv;
+        }
       }
 
       const updateOps = {};
       if (Object.keys(incFields).length > 0) updateOps.$inc = incFields;
       if (Object.keys(setFields).length > 0) updateOps.$set = setFields;
 
-      // Atomic update eliminates concurrent race conditions
+      // Atomic update eliminates concurrent race conditions (participates in ACID session when active)
       const updatedInv = await Inventory.findOneAndUpdate(
         { _id: inventory._id },
         updateOps,
-        { new: true }
+        sOpts({ new: true })
       );
 
       if (updatedInv) {
-        // Guard against negative stock clamping without losing history
-        if (updatedInv.currentStock < 0) {
-          await Inventory.updateOne({ _id: inventory._id }, { $set: { currentStock: 0, secondaryCurrentStock: 0 } });
-          updatedInv.currentStock = 0;
-          updatedInv.secondaryCurrentStock = 0;
+        // Guard against negative stock and zero-primary floating-point dust on secondary stock
+        const EPSILON = 0.00001;
+        const clampSet = {};
+        if (updatedInv.currentStock <= EPSILON) {
+          if (updatedInv.currentStock !== 0 || updatedInv.secondaryCurrentStock !== 0) {
+            clampSet.currentStock = 0;
+            clampSet.secondaryCurrentStock = 0;
+            updatedInv.currentStock = 0;
+            updatedInv.secondaryCurrentStock = 0;
+          }
         } else if (updatedInv.secondaryCurrentStock < 0) {
-          await Inventory.updateOne({ _id: inventory._id }, { $set: { secondaryCurrentStock: 0 } });
+          clampSet.secondaryCurrentStock = 0;
           updatedInv.secondaryCurrentStock = 0;
         }
-        if (updatedInv.qcPendingStock < 0) {
-          await Inventory.updateOne({ _id: inventory._id }, { $set: { qcPendingStock: 0, secondaryQcPendingStock: 0 } });
-          updatedInv.qcPendingStock = 0;
-          updatedInv.secondaryQcPendingStock = 0;
+
+        if (updatedInv.qcPendingStock <= EPSILON) {
+          if (updatedInv.qcPendingStock !== 0 || updatedInv.secondaryQcPendingStock !== 0) {
+            clampSet.qcPendingStock = 0;
+            clampSet.secondaryQcPendingStock = 0;
+            updatedInv.qcPendingStock = 0;
+            updatedInv.secondaryQcPendingStock = 0;
+          }
         } else if (updatedInv.secondaryQcPendingStock < 0) {
-          await Inventory.updateOne({ _id: inventory._id }, { $set: { secondaryQcPendingStock: 0 } });
+          clampSet.secondaryQcPendingStock = 0;
           updatedInv.secondaryQcPendingStock = 0;
+        }
+
+        if (Object.keys(clampSet).length > 0) {
+          await Inventory.updateOne({ _id: inventory._id }, { $set: clampSet }, sOpts());
         }
         inventory = updatedInv;
         newStock = updatedInv.currentStock;
@@ -347,17 +410,17 @@ export const updateInventoryStock = async (req, materialId, quantity, unit, loca
         const newMasterQty = Math.max(0, currentMasterQty + stockDelta);
 
         if (itemMasterType === 'RawMaterial') {
-          await RawMaterial.findByIdAndUpdate(actualMatId, { $set: { quantity: newMasterQty } });
+          await RawMaterial.findByIdAndUpdate(actualMatId, { $set: { quantity: newMasterQty } }, sOpts());
         } else if (itemMasterType === 'BoughtOut') {
-          await BoughtOut.findByIdAndUpdate(actualMatId, { $set: { quantity: newMasterQty } });
+          await BoughtOut.findByIdAndUpdate(actualMatId, { $set: { quantity: newMasterQty } }, sOpts());
         } else if (itemMasterType === 'Consumable') {
-          await ConsumableItem.findByIdAndUpdate(actualMatId, { $set: { quantity: newMasterQty, currentStock: newMasterQty } });
+          await ConsumableItem.findByIdAndUpdate(actualMatId, { $set: { quantity: newMasterQty, currentStock: newMasterQty } }, sOpts());
         } else if (itemMasterType === 'RmBoItem') {
-          await Material.findByIdAndUpdate(actualMatId, { $set: { quantity: newMasterQty } });
+          await Material.findByIdAndUpdate(actualMatId, { $set: { quantity: newMasterQty } }, sOpts());
         } else if (itemMasterType === 'FinishedGoods') {
-          await FGItem.findByIdAndUpdate(actualMatId, { $set: { quantity: newMasterQty } });
+          await FGItem.findByIdAndUpdate(actualMatId, { $set: { quantity: newMasterQty } }, sOpts());
         } else if (itemMasterType === 'Component') {
-          await Component.findByIdAndUpdate(actualMatId, { $set: { quantity: newMasterQty } });
+          await Component.findByIdAndUpdate(actualMatId, { $set: { quantity: newMasterQty } }, sOpts());
         }
       } catch (masterSyncErr) {
         console.error("[updateInventoryStock] Master model stock sync error:", masterSyncErr);
@@ -404,6 +467,7 @@ export const updateInventoryStock = async (req, materialId, quantity, unit, loca
         purpose,
         performedBy,
         performedByName,
+        session: activeSession,
       });
     }
 

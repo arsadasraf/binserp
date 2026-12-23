@@ -33,7 +33,7 @@ export function useStoreData(activeTab: TabType, masterTab: MasterType, token: s
     // --- Queries ---
     const { data: storeData = [], isLoading: mainLoading, refetch: refetchMain } = useGetStoreDataQuery(
         activeTab === "wip" ? "material-issue" : (activeTab === "masters" ? (masterTab === "fg-grn-history" ? "fg-grn" : masterTab) : (activeTab === "home" ? (masterTab === "grn-history" ? "grn" : masterTab === "fg-grn-history" ? "fg-grn" : "inventory") : activeTab)), 
-        { skip: !token }
+        { skip: !token, refetchOnMountOrArgChange: 15 }
     );
 
     const { data: vendorsData = [] } = useGetStoreDataQuery("vendor", { skip: !token });
@@ -48,16 +48,20 @@ export function useStoreData(activeTab: TabType, masterTab: MasterType, token: s
     const { data: jobWorkSuppliersData = [] } = useGetStoreDataQuery("job-work-supplier", { skip: !token });
     const { data: processesData = [] } = useGetStoreDataQuery("process", { skip: !token });
     const { data: companyInfoData } = useGetStoreDataQuery("company-info", { skip: !token });
-    const { data: materialRequestsData = [], refetch: refetchMaterialRequests } = useGetStoreDataQuery("material-request", { skip: !token });
-    const { data: inventoryData = [], refetch: refetchInventory } = useGetStoreDataQuery("inventory", { skip: !token });
+    const { data: materialRequestsData = [], refetch: refetchMaterialRequests } = useGetStoreDataQuery("material-request", { skip: !token, refetchOnMountOrArgChange: 15 });
+    const { data: inventoryData = [], refetch: refetchInventory } = useGetStoreDataQuery("inventory", { skip: !token, refetchOnMountOrArgChange: 15 });
     const { data: priceListsData = [] } = useGetStoreDataQuery("price-list", { skip: !token });
     const { data: vendorPriceListsData = [] } = useGetStoreDataQuery("vendor-price-list", { skip: !token });
-    const { data: quotationsData = [] } = useGetStoreDataQuery("quotation", { skip: !token });
-    const { data: salesOrdersData = [] } = useGetStoreDataQuery("order", { skip: !token });
-    const { data: mrpsData = [] } = useGetStoreDataQuery("mrp", { skip: !token });
+    const isSalesTab = activeTab === "sales" || activeTab === "quotation" || activeTab === "order";
+    const isMrpRelatedTab = activeTab === "mrp" || activeTab === "purchase" || activeTab === "wip" || activeTab === "home";
+    const isInventoryOrMasterTab = activeTab === "home" || activeTab === "masters" || activeTab === "wip";
+
+    const { data: quotationsData = [] } = useGetStoreDataQuery("quotation", { skip: !token || !isSalesTab });
+    const { data: salesOrdersData = [] } = useGetStoreDataQuery("order", { skip: !token || (!isSalesTab && activeTab !== "mrp") });
+    const { data: mrpsData = [] } = useGetStoreDataQuery("mrp", { skip: !token || !isMrpRelatedTab });
     const { data: fgItems = [], refetch: refetchFgItems } = useGetStoreDataQuery('fg-item', { skip: !token }); 
-    const { data: fgGrns = [], refetch: refetchFgGrns } = useGetStoreDataQuery('fg-grn', { skip: !token });
-    const { data: pendingProducts = [] } = useGetPpcComponentsQuery({ isInventoryItem: false }, { skip: !token });
+    const { data: fgGrns = [], refetch: refetchFgGrns } = useGetStoreDataQuery('fg-grn', { skip: !token || !isInventoryOrMasterTab, refetchOnMountOrArgChange: 15 });
+    const { data: pendingProducts = [] } = useGetPpcComponentsQuery({ isInventoryItem: false }, { skip: !token || (activeTab !== "masters" && activeTab !== "home") });
 
     // --- Mutations ---
     const [createRecord] = useCreateStoreRecordMutation();
@@ -105,19 +109,7 @@ export function useStoreData(activeTab: TabType, masterTab: MasterType, token: s
 
     // Placeholder functions to avoid breaking the return object before we refactor handlers
     // Handlers
-    const getQueryTab = () => {
-        if (activeTab === "sales") return "order-entry";
-        if (activeTab === "purchase") return "po";
-        if (activeTab === "wip") return "material-issue";
-        if (activeTab === "masters") return masterTab === "fg-grn-history" ? "fg-grn" : masterTab;
-        if (activeTab === "home") return masterTab === "grn-history" ? "grn" : masterTab === "fg-grn-history" ? "fg-grn" : "inventory";
-        return activeTab;
-    };
-
-    const { refetch } = useGetStoreDataQuery(getQueryTab(), { skip: !token });
-
     const fetchData = () => {
-        refetch?.();
         refetchMain?.();
         refetchMaterials?.();
         refetchConsumables?.();
@@ -126,7 +118,7 @@ export function useStoreData(activeTab: TabType, masterTab: MasterType, token: s
         refetchBoughtOuts?.();
         refetchMaterialRequests?.();
         refetchFgItems?.();
-        refetchFgGrns?.();
+        if (isInventoryOrMasterTab) refetchFgGrns?.();
     };
     const fetchMasters = () => {};
     const fetchMaterialRequests = () => {};

@@ -1,4 +1,5 @@
-import { updateInventoryStock } from './updateInventoryStock.controller.js';
+import { updateInventoryStock, extractDualUomOptions } from './updateInventoryStock.controller.js';
+import { withAcidTransaction, sessionOpts } from "../../utils/acidTransaction.helper.js";
 import { recordStockTransaction } from "../../services/stockTransaction.service.js";
 import mongoose from "mongoose";
 
@@ -148,25 +149,22 @@ export const getItemAvailableStock = async (req, item, type = 'rm') => {
 };
 
 // Helper function to update FGItem stock (InHouse)
-const updateFGItemStock = async (req, componentId, quantityToDeduct) => {
+const updateFGItemStock = async (req, componentId, quantityToDeduct, session = null) => {
   try {
-    const companyId = getCompanyId(req);
     const FGItem = req.getModel("FGItem", fgItemSchema);
-    const compDoc = await FGItem.findById(componentId);
-    if (!compDoc) {
+    const sOpts = (extra = {}) => sessionOpts(session, extra);
+    const updated = await FGItem.findByIdAndUpdate(
+      componentId,
+      { $inc: { quantity: -Math.abs(quantityToDeduct) } },
+      sOpts({ new: true })
+    );
+    if (!updated) {
       console.warn(`[updateFGItemStock] FG Item not found with ID: ${componentId}`);
       return false;
     }
-
-    const previousStock = compDoc.quantity || 0;
-    const newStock = Math.max(0, previousStock - Math.abs(quantityToDeduct));
-
-    console.log(`[updateFGItemStock] Component: ${compDoc.name}, Previous Stock: ${previousStock}, New Stock: ${newStock}`);
-
-    await FGItem.findByIdAndUpdate(componentId, {
-      $set: { quantity: newStock },
-    });
-
+    if ((updated.quantity || 0) < 0) {
+      await FGItem.updateOne({ _id: componentId }, { $set: { quantity: 0 } }, sOpts());
+    }
     return true;
   } catch (error) {
     console.error("Error updating component stock:", error);
@@ -497,140 +495,105 @@ export const createMaterialIssue = async (req, res) => {
       }
     }
 
-    const materialIssue = await MaterialIssue.create({
-      company: companyId,
-      issueNumber,
-      type: normalizedType || 'rm',
-      date: date || new Date(),
-      department,
-      issuedTo: finalIssuedTo,
-      mrpPlan: mrpPlan || undefined,
-      mrpNumber: mrpNumber || undefined,
-      targetFgItem: targetFgItem && isValidObjectId(targetFgItem.toString()) ? targetFgItem.toString() : undefined,
-      targetFgItemName: targetFgItemName ? String(targetFgItemName).trim() : "",
-      targetFgItemDescription: targetFgItemDescription ? String(targetFgItemDescription).trim() : "",
-      targetFgQuantity: Number(targetFgQuantity) || 0,
-      materialRequest: materialRequest && isValidObjectId(materialRequest.toString()) ? materialRequest.toString() : undefined,
-      requestNumber: requestNumber || undefined,
-      items: processedItems,
-      issuedBy: req.user.id,
-      status: status || "Draft",
-      createdBy: userId,
-      createdByName: userName,
-      updatedBy: userId,
-      updatedByName: userName
-    });
-
-    // Auto-update MRP Plan status to In Production if issued against an MRP plan
-    if (status === "Issued" && (mrpPlan || mrpNumber)) {
+    // Resolve requested user's name before opening ACID transaction
+    let requestedUserName = "";
+    if (status === "Issued" && issuedTo && mongoose.Types.ObjectId.isValid(issuedTo)) {
       try {
+        const User = req.getModel('User', userSchema);
+        const userDoc = await User.findById(issuedTo);
+        if (userDoc) {
+          requestedUserName = userDoc.name || userDoc.username || "";
+        }
+      } catch (uErr) {
+        console.warn("Could not resolve requested user in createMaterialIssue:", uErr);
+      }
+    }
+
+    // ACID Transaction: MaterialIssue creation + MRP status + Dual-UOM Stock + Monthly Ledger + MaterialRequest sync
+    const materialIssue = await withAcidTransaction(req, async (session) => {
+      const sOpts = (extra = {}) => sessionOpts(session, extra);
+
+      const createdIssueArr = await MaterialIssue.create([{
+        company: companyId,
+        issueNumber,
+        type: normalizedType || 'rm',
+        date: date || new Date(),
+        department,
+        issuedTo: finalIssuedTo,
+        mrpPlan: mrpPlan || undefined,
+        mrpNumber: mrpNumber || undefined,
+        targetFgItem: targetFgItem && isValidObjectId(targetFgItem.toString()) ? targetFgItem.toString() : undefined,
+        targetFgItemName: targetFgItemName ? String(targetFgItemName).trim() : "",
+        targetFgItemDescription: targetFgItemDescription ? String(targetFgItemDescription).trim() : "",
+        targetFgQuantity: Number(targetFgQuantity) || 0,
+        materialRequest: materialRequest && isValidObjectId(materialRequest.toString()) ? materialRequest.toString() : undefined,
+        requestNumber: requestNumber || undefined,
+        items: processedItems,
+        issuedBy: req.user.id,
+        status: status || "Draft",
+        createdBy: userId,
+        createdByName: userName,
+        updatedBy: userId,
+        updatedByName: userName
+      }], sOpts());
+
+      const createdIssue = Array.isArray(createdIssueArr) ? createdIssueArr[0] : createdIssueArr;
+
+      // Auto-update MRP Plan status to In Production if issued against an MRP plan
+      if (status === "Issued" && (mrpPlan || mrpNumber)) {
         const query = { company: companyId };
         if (mrpPlan) query._id = mrpPlan;
         else if (mrpNumber) query.mrpNumber = mrpNumber;
 
-        const plan = await MRPPlan.findOne(query);
+        const plan = await MRPPlan.findOne(query, null, sOpts());
         if (plan && (plan.status === 'Planned' || plan.status === 'Draft')) {
           plan.status = 'In Production';
-          await plan.save();
-        }
-      } catch (err) {
-        console.error("Error updating MRP plan status on issue:", err);
-      }
-    }
-
-    if (status === "Issued") {
-      console.log(`>>> [createMaterialIssue] Status is Issued. Updating Stock...`);
-      const currentDate = new Date();
-      const currentMonthStr = `${currentDate.getFullYear()}-${String(currentDate.getMonth() + 1).padStart(2, '0')}`;
-      
-      const RMInventoryMonthly = req.getModel('RMInventoryMonthly', rmInventoryMonthlySchema);
-      const FGInventoryMonthly = req.getModel('FGInventoryMonthly', fgInventoryMonthlySchema);
-
-      // Resolve requested user's name from issuedTo
-      let requestedUserName = "";
-      if (issuedTo && mongoose.Types.ObjectId.isValid(issuedTo)) {
-        try {
-          const User = req.getModel('User', userSchema);
-          const userDoc = await User.findById(issuedTo);
-          if (userDoc) {
-            requestedUserName = userDoc.name || userDoc.username || "";
-          }
-        } catch (uErr) {
-          console.warn("Could not resolve requested user in createMaterialIssue:", uErr);
+          await plan.save(sOpts());
         }
       }
 
-      const issueDestination = requestedUserName 
-        ? `Shop Floor (${requestedUserName})` 
-        : (!department || department.toLowerCase() === 'store' ? "Shop Floor" : `Shop Floor (${department})`);
+      if (status === "Issued") {
+        console.log(`>>> [createMaterialIssue] Status is Issued. Updating Stock...`);
+        const currentDate = new Date();
+        const currentMonthStr = `${currentDate.getFullYear()}-${String(currentDate.getMonth() + 1).padStart(2, '0')}`;
+        
+        const RMInventoryMonthly = req.getModel('RMInventoryMonthly', rmInventoryMonthlySchema);
+        const FGInventoryMonthly = req.getModel('FGInventoryMonthly', fgInventoryMonthlySchema);
 
-      for (const item of processedItems) {
-        if (isInhouse) {
-          const compDoc = await FGItem.findById(item.component);
-          const previousStock = compDoc ? (compDoc.quantity || 0) : 0;
-          const newStock = Math.max(0, previousStock - item.quantity);
+        const issueDestination = requestedUserName 
+          ? `Shop Floor (${requestedUserName})` 
+          : (!department || department.toLowerCase() === 'store' ? "Shop Floor" : `Shop Floor (${department})`);
 
-          await updateFGItemStock(req, item.component, item.quantity);
-          
-          try {
+        for (const item of processedItems) {
+          if (isInhouse) {
+            const compDoc = await FGItem.findById(item.component, null, sOpts());
+            const previousStock = compDoc ? (compDoc.quantity || 0) : 0;
+            const newStock = Math.max(0, previousStock - item.quantity);
+
+            await updateFGItemStock(req, item.component, item.quantity, session);
+            
             await FGInventoryMonthly.findOneAndUpdate(
               { company: companyId, fgItem: item.component, month: currentMonthStr },
               { $inc: { totalOutwardQuantity: item.quantity } },
-              { new: true, upsert: true }
+              sOpts({ new: true, upsert: true })
             );
-          } catch (monthlyErr) {
-            console.error("Error updating FG monthly outward quantity:", monthlyErr);
-          }
 
-          const issuePurpose = item.purpose 
-            ? `Issue to Shop Floor - ${item.purpose}` 
-            : (mrpNumber ? `Issue to Shop Floor (Demand for MRP: ${mrpNumber})` : "Issue to Shop Floor (Assembly)");
+            const issuePurpose = item.purpose 
+              ? `Issue to Shop Floor - ${item.purpose}` 
+              : (mrpNumber ? `Issue to Shop Floor (Demand for MRP: ${mrpNumber})` : "Issue to Shop Floor (Assembly)");
 
-          await recordStockTransaction(req, {
-            itemType: "FGItem",
-            item: item.component,
-            itemName: item.materialName,
-            unit: item.unit || "Nos",
-            movementType: "OUTWARD",
-            transactionCategory: "MATERIAL_ISSUE_FG_OUTWARD",
-            quantity: item.quantity,
-            previousStock,
-            newStock,
-            referenceDocType: "MaterialIssue",
-            referenceDocId: materialIssue._id,
-            referenceDocNumber: issueNumber,
-            recipientOrSource: issueDestination,
-            purpose: issuePurpose,
-            hasSecondaryUnit: item.hasSecondaryUnit || false,
-            secondaryUnit: item.secondaryUnit || "",
-            secondaryQuantity: item.secondaryQuantity || 0,
-            conversionFactor: item.conversionFactor || 1,
-            performedBy: req.user?.id || req.user?._id,
-          });
-        } else {
-          const targetMatId = isConsumable ? (item.consumable || item.material) : item.material;
-          const itemTypeStr = (item.itemType || '').toLowerCase();
-          const issueItemType = isConsumable 
-            ? "Consumable" 
-            : (itemTypeStr.includes('bought') || itemTypeStr === 'bo' || type === 'bo' || type === 'bought-out' 
-                ? "BoughtOut" 
-                : "RawMaterial");
-
-          const issuePurpose = item.purpose 
-            ? `Issue to Shop Floor - ${item.purpose}` 
-            : (mrpNumber ? `Issue to Shop Floor (Demand for MRP: ${mrpNumber})` : (isConsumable ? "Issue to Shop Floor (Consumables)" : "Issue to Shop Floor (Production)"));
-
-          await updateInventoryStock(
-            req,
-            targetMatId,
-            -item.quantity, // Negative to decrement
-            item.unit || "PCS",
-            undefined,
-            {
-              itemType: issueItemType,
-              transactionCategory: isConsumable ? "MATERIAL_ISSUE_CONSUMABLE_OUTWARD" : "MATERIAL_ISSUE_SHOPFLOOR_OUTWARD",
+            await recordStockTransaction(req, {
+              itemType: "FGItem",
+              item: item.component,
+              itemName: item.materialName,
+              unit: item.unit || "Nos",
+              movementType: "OUTWARD",
+              transactionCategory: "MATERIAL_ISSUE_FG_OUTWARD",
+              quantity: item.quantity,
+              previousStock,
+              newStock,
               referenceDocType: "MaterialIssue",
-              referenceDocId: materialIssue._id,
+              referenceDocId: createdIssue._id,
               referenceDocNumber: issueNumber,
               recipientOrSource: issueDestination,
               purpose: issuePurpose,
@@ -639,31 +602,57 @@ export const createMaterialIssue = async (req, res) => {
               secondaryQuantity: item.secondaryQuantity || 0,
               conversionFactor: item.conversionFactor || 1,
               performedBy: req.user?.id || req.user?._id,
-            }
-          );
-          
-          try {
+              session,
+            });
+          } else {
+            const targetMatId = isConsumable ? (item.consumable || item.material) : item.material;
+            const itemTypeStr = (item.itemType || '').toLowerCase();
+            const issueItemType = isConsumable 
+              ? "Consumable" 
+              : (itemTypeStr.includes('bought') || itemTypeStr === 'bo' || type === 'bo' || type === 'bought-out' 
+                  ? "BoughtOut" 
+                  : "RawMaterial");
+
+            const issuePurpose = item.purpose 
+              ? `Issue to Shop Floor - ${item.purpose}` 
+              : (mrpNumber ? `Issue to Shop Floor (Demand for MRP: ${mrpNumber})` : (isConsumable ? "Issue to Shop Floor (Consumables)" : "Issue to Shop Floor (Production)"));
+
+            await updateInventoryStock(
+              req,
+              targetMatId,
+              -item.quantity, // Negative to decrement
+              item.unit || "PCS",
+              undefined,
+              extractDualUomOptions(item, {
+                session,
+                itemType: issueItemType,
+                transactionCategory: isConsumable ? "MATERIAL_ISSUE_CONSUMABLE_OUTWARD" : "MATERIAL_ISSUE_SHOPFLOOR_OUTWARD",
+                referenceDocType: "MaterialIssue",
+                referenceDocId: createdIssue._id,
+                referenceDocNumber: issueNumber,
+                recipientOrSource: issueDestination,
+                purpose: issuePurpose,
+                performedBy: req.user?.id || req.user?._id,
+              })
+            );
+            
             await RMInventoryMonthly.findOneAndUpdate(
               { company: companyId, material: targetMatId, month: currentMonthStr },
               { $inc: { totalOutwardQuantity: item.quantity } },
-              { new: true, upsert: true }
+              sOpts({ new: true, upsert: true })
             );
-          } catch (monthlyErr) {
-            console.error("Error updating RM monthly outward quantity:", monthlyErr);
           }
         }
       }
-    }
 
-    // Auto-update Linked Material Request if issued against a Material Request
-    if (materialRequest || requestNumber) {
-      try {
+      // Auto-update Linked Material Request if issued against a Material Request
+      if (materialRequest || requestNumber) {
         const MaterialRequest = req.getModel('MaterialRequest', materialRequestSchema);
         const reqQuery = materialRequest && isValidObjectId(materialRequest.toString())
           ? { _id: materialRequest, company: companyId }
           : { requestNumber: requestNumber, company: companyId };
 
-        const reqDoc = await MaterialRequest.findOne(reqQuery);
+        const reqDoc = await MaterialRequest.findOne(reqQuery, null, sOpts());
         if (reqDoc) {
           let anyItemIssued = false;
           let allItemsFullyIssued = true;
@@ -703,8 +692,8 @@ export const createMaterialIssue = async (req, res) => {
           }
 
           reqDoc.linkedIssues = reqDoc.linkedIssues || [];
-          if (!reqDoc.linkedIssues.some(id => String(id) === String(materialIssue._id))) {
-            reqDoc.linkedIssues.push(materialIssue._id);
+          if (!reqDoc.linkedIssues.some(id => String(id) === String(createdIssue._id))) {
+            reqDoc.linkedIssues.push(createdIssue._id);
           }
 
           reqDoc.issueNumbers = reqDoc.issueNumbers || [];
@@ -716,12 +705,12 @@ export const createMaterialIssue = async (req, res) => {
           reqDoc.issuedByName = userName;
           reqDoc.issuedAt = new Date();
 
-          await reqDoc.save();
+          await reqDoc.save(sOpts());
         }
-      } catch (reqErr) {
-        console.error("Error updating linked Material Request on Material Issue:", reqErr);
       }
-    }
+
+      return createdIssue;
+    });
 
     res.status(201).json({ message: "Material issue created successfully", materialIssue });
   } catch (error) {

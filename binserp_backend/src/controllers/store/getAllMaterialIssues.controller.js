@@ -16,30 +16,7 @@ const getCompanyLoginId = (req) => {
   return req.company?.companyId || req.user?.companyId || req.user?.company?.companyId || "";
 };
 
-// Helper function to update COMPONENT stock (InHouse)
-const updateComponentStock = async (req, componentId, quantity) => {
-  try {
-    const companyId = getCompanyId(req); // Derive companyId from req
-    const Component = req.getModel("Component", componentSchema);
-    const component = await Component.findById(componentId);
-    if (!component) {
-      console.error(`Component not found: ${componentId}`);
-      return null;
-    }
-
-    // Update quantity
-    await Component.findByIdAndUpdate(componentId, {
-      $inc: { quantity: quantity }
-    });
-
-    return true;
-  } catch (error) {
-    console.error("Error updating component stock:", error);
-    throw error;
-  }
-};
-
-// ========== GRN (Goods Receipt Note) ==========
+// ========== Material Issues ==========
 
 export const getAllMaterialIssues = async (req, res) => {
   try {
@@ -50,11 +27,12 @@ export const getAllMaterialIssues = async (req, res) => {
     const materialIssues = await MaterialIssue.find({ company: companyId })
       .populate("issuedBy", "name userId email")
       .populate("issuedTo", "name userId email department")
-      .populate("items.material", "name code itemType category")
-      .populate("items.consumable", "name code unit")
-      .populate("items.fgItem", "name code")
-      .populate("items.component", "name code")
-      .sort({ createdAt: -1 });
+      .populate("items.material", "name code itemType category descriptions description specification")
+      .populate("items.consumable", "name code unit descriptions description specification")
+      .populate("items.fgItem", "name code description descriptions specification")
+      .populate("items.component", "name code description descriptions specification")
+      .sort({ createdAt: -1 })
+      .lean();
 
     res.status(200).json({ materialIssues, count: materialIssues.length });
   } catch (error) {

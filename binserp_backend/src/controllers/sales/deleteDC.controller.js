@@ -5,6 +5,7 @@ import { incomingRFQSchema, quotationSchema, incomingPOSchema, salesOrderSchema,
 import { reverseSalesItemsStock } from "./salesStockHelper.js";
 import { checkTimeLockGovernance } from "../../utils/timeLockGovernance.js";
 import { collectPoTokensFromDoc, reconcileCustomerPOs } from "../../services/customerPoReconciler.service.js";
+import { withAcidTransaction, sessionOpts } from "../../utils/acidTransaction.helper.js";
 import { storePrefixSchema } from "../../models/store/index.js";
 import { componentSchema, jobSchema, processSchema } from "../../models/ppc/index.js";
 import { uploadOnS3, deleteFromS3, signPhotos } from "../../utils/s3.js";
@@ -64,27 +65,30 @@ export const deleteDC = async (req, res) => {
       return res.status(403).json({ message: lockCheck.message });
     }
 
-    // Only restore stock if this DC had actually deducted stock
-    const wasStockDeducted = dc.stockDeducted !== undefined
-      ? Boolean(dc.stockDeducted)
-      : (dc.reduceStock !== false && dc.status !== "Cancelled");
-    if (wasStockDeducted && Array.isArray(dc.items) && dc.items.length > 0) {
-      await reverseSalesItemsStock(req, dc.items, {
-        companyId,
-        refDocType: "DeliveryChallan",
-        refDocId: dc._id,
-        refDocNumber: dc.dcNumber,
-        recipientName: dc.customerName || "Customer",
-        performedBy: req.user?.id || req.user?._id,
-        docDate: dc.date || dc.createdAt,
-        actionType: "delete"
-      });
-    }
-
-    // Collect linked Customer PO tokens before deleting, then delete DC and reconcile deterministically
+    // Collect linked Customer PO tokens before deleting
     const poTokens = collectPoTokensFromDoc(dc);
 
-    await DeliveryChallan.findByIdAndDelete(id);
+    // ACID Transaction: Stock restoration + DC deletion commit or roll back atomically
+    await withAcidTransaction(req, async (session) => {
+      const wasStockDeducted = dc.stockDeducted !== undefined
+        ? Boolean(dc.stockDeducted)
+        : (dc.reduceStock !== false && dc.status !== "Cancelled");
+      if (wasStockDeducted && Array.isArray(dc.items) && dc.items.length > 0) {
+        await reverseSalesItemsStock(req, dc.items, {
+          companyId,
+          refDocType: "DeliveryChallan",
+          refDocId: dc._id,
+          refDocNumber: dc.dcNumber,
+          recipientName: dc.customerName || "Customer",
+          performedBy: req.user?.id || req.user?._id,
+          docDate: dc.date || dc.createdAt,
+          actionType: "delete",
+          session
+        });
+      }
+
+      await DeliveryChallan.findByIdAndDelete(id, sessionOpts(session));
+    });
 
     if (poTokens.length > 0) {
       await reconcileCustomerPOs(req, poTokens, companyId, req.user?.id || req.user?._id);

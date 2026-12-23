@@ -1,4 +1,4 @@
-import { updateInventoryStock } from './updateInventoryStock.controller.js';
+import { updateInventoryStock, extractDualUomOptions } from './updateInventoryStock.controller.js';
 import { recordStockTransaction } from "../../services/stockTransaction.service.js";
 import mongoose from "mongoose";
 import {
@@ -10,28 +10,30 @@ import {
 } from "../../models/store/index.js";
 import { componentSchema } from "../../models/ppc/index.js";
 import { checkTimeLockGovernance } from "../../utils/timeLockGovernance.js";
+import { withAcidTransaction, sessionOpts } from "../../utils/acidTransaction.helper.js";
 
 const getCompanyId = (req) => {
   return req.company?._id || (req.userType === "company" ? req.user.id : req.user.company?._id);
 };
 
 // Helper function to update FGItem / Component stock (InHouse)
-const updateComponentStock = async (req, componentId, quantityDelta) => {
+const updateComponentStock = async (req, componentId, quantityDelta, session = null) => {
   try {
     const FGItem = req.getModel("FGItem", fgItemSchema);
     const Component = req.getModel("Component", componentSchema);
+    const sOpts = (extra = {}) => sessionOpts(session, extra);
 
-    let fgDoc = await FGItem.findById(componentId);
+    let fgDoc = await FGItem.findById(componentId, null, sOpts());
     if (fgDoc) {
       const newStock = Math.max(0, (fgDoc.quantity || 0) + quantityDelta);
-      await FGItem.findByIdAndUpdate(componentId, { $set: { quantity: newStock } });
+      await FGItem.findByIdAndUpdate(componentId, { $set: { quantity: newStock } }, sOpts());
       return { doc: fgDoc, previousStock: fgDoc.quantity || 0, newStock, model: 'FGItem' };
     }
 
-    const component = await Component.findById(componentId);
+    const component = await Component.findById(componentId, null, sOpts());
     if (component) {
       const newStock = Math.max(0, (component.quantity || 0) + quantityDelta);
-      await Component.findByIdAndUpdate(componentId, { $set: { quantity: newStock } });
+      await Component.findByIdAndUpdate(componentId, { $set: { quantity: newStock } }, sOpts());
       return { doc: component, previousStock: component.quantity || 0, newStock, model: 'Component' };
     }
 
@@ -61,8 +63,12 @@ export const deleteMaterialIssue = async (req, res) => {
       return res.status(403).json({ message: lockCheck.message });
     }
 
-    // Reverse inventory update if status was "Issued"
-    if (materialIssue.status === "Issued" && Array.isArray(materialIssue.items) && materialIssue.items.length > 0) {
+    // ACID Transaction: Stock reversal + linked MaterialRequest rollback + Issue deletion commit or roll back atomically
+    await withAcidTransaction(req, async (session) => {
+      const sOpts = (extra = {}) => sessionOpts(session, extra);
+
+      // Reverse inventory update if status was "Issued"
+      if (materialIssue.status === "Issued" && Array.isArray(materialIssue.items) && materialIssue.items.length > 0) {
       const currentDate = new Date();
       const currentMonthStr = `${currentDate.getFullYear()}-${String(currentDate.getMonth() + 1).padStart(2, '0')}`;
       const RMInventoryMonthly = req.getModel('RMInventoryMonthly', rmInventoryMonthlySchema);
@@ -76,17 +82,13 @@ export const deleteMaterialIssue = async (req, res) => {
 
         if (isInhouse) {
           const compId = item.component?._id || item.component || item.fgItem?._id || item.fgItem || item.material;
-          const stockResult = await updateComponentStock(req, compId, qty);
+          const stockResult = await updateComponentStock(req, compId, qty, session);
 
-          try {
-            await FGInventoryMonthly.findOneAndUpdate(
-              { company: companyId, fgItem: compId, month: currentMonthStr },
-              { $inc: { totalOutwardQuantity: -qty } },
-              { new: true, upsert: true }
-            );
-          } catch (monthlyErr) {
-            console.error("Error reversing FG monthly outward quantity:", monthlyErr);
-          }
+          await FGInventoryMonthly.findOneAndUpdate(
+            { company: companyId, fgItem: compId, month: currentMonthStr },
+            { $inc: { totalOutwardQuantity: -qty } },
+            sOpts({ new: true, upsert: true })
+          );
 
           if (stockResult) {
             await recordStockTransaction(req, {
@@ -109,6 +111,7 @@ export const deleteMaterialIssue = async (req, res) => {
               secondaryQuantity: item.secondaryQuantity || 0,
               conversionFactor: item.conversionFactor || 1,
               performedBy: req.user?.id || req.user?._id,
+              session,
             });
           }
         } else {
@@ -122,7 +125,8 @@ export const deleteMaterialIssue = async (req, res) => {
             qty, // Positive to restore stock
             item.unit || "PCS",
             undefined,
-            {
+            extractDualUomOptions(item, {
+              session,
               itemType: issueItemType,
               transactionCategory: "STOCK_ADJUSTMENT_INWARD",
               referenceDocType: "MaterialIssue",
@@ -130,23 +134,15 @@ export const deleteMaterialIssue = async (req, res) => {
               referenceDocNumber: materialIssue.issueNumber,
               recipientOrSource: `Store (Reversal from Deleted Issue #${materialIssue.issueNumber})`,
               purpose: `Issue Deleted / Reversed #${materialIssue.issueNumber}`,
-              hasSecondaryUnit: item.hasSecondaryUnit || false,
-              secondaryUnit: item.secondaryUnit || "",
-              secondaryQuantity: item.secondaryQuantity || 0,
-              conversionFactor: item.conversionFactor || 1,
               performedBy: req.user?.id || req.user?._id,
-            }
+            })
           );
 
-          try {
-            await RMInventoryMonthly.findOneAndUpdate(
-              { company: companyId, material: targetMatId, month: currentMonthStr },
-              { $inc: { totalOutwardQuantity: -qty } },
-              { new: true, upsert: true }
-            );
-          } catch (monthlyErr) {
-            console.error("Error reversing RM monthly outward quantity:", monthlyErr);
-          }
+          await RMInventoryMonthly.findOneAndUpdate(
+            { company: companyId, material: targetMatId, month: currentMonthStr },
+            { $inc: { totalOutwardQuantity: -qty } },
+            sOpts({ new: true, upsert: true })
+          );
         }
       }
 
@@ -200,7 +196,7 @@ export const deleteMaterialIssue = async (req, res) => {
               num => num !== materialIssue.issueNumber
             );
 
-            await reqDoc.save();
+            await reqDoc.save(sOpts());
           }
         } catch (reqSyncErr) {
           console.error("Error reverting linked MaterialRequest on issue deletion:", reqSyncErr);
@@ -208,8 +204,9 @@ export const deleteMaterialIssue = async (req, res) => {
       }
     }
 
-    // Delete the issue record
-    await MaterialIssue.findByIdAndDelete(materialIssue._id);
+      // Delete the issue record
+      await MaterialIssue.findByIdAndDelete(materialIssue._id, sOpts());
+    });
 
     res.status(200).json({
       success: true,

@@ -1,5 +1,6 @@
 import { API_BASE_URL, getApiBaseUrl } from "@/src/utils/config";
 import { COOKIE_AUTH_FLAG, updateRefreshedTokens } from "@/src/lib/session";
+import { notifyDataMutated } from "@/src/lib/cacheBridge";
 
 interface FetchOptions extends RequestInit {
   token?: string | null;
@@ -54,6 +55,7 @@ export const apiRequest = async (
   try {
     const response = await fetch(url, {
       credentials: "include",
+      cache: "no-store",
       ...fetchOptions,
       headers,
     });
@@ -172,7 +174,9 @@ export const apiPost = async (endpoint: string, data: any, token?: string | null
     token,
   });
 
-  return handleApiResponse(response);
+  const result = await handleApiResponse(response);
+  notifyDataMutated(endpoint, "POST");
+  return result;
 };
 
 export const apiPut = async (endpoint: string, data: any, token?: string | null) => {
@@ -183,7 +187,9 @@ export const apiPut = async (endpoint: string, data: any, token?: string | null)
     token,
   });
 
-  return handleApiResponse(response);
+  const result = await handleApiResponse(response);
+  notifyDataMutated(endpoint, "PUT");
+  return result;
 };
 
 export const apiPatch = async (endpoint: string, data: any, token?: string | null) => {
@@ -194,7 +200,9 @@ export const apiPatch = async (endpoint: string, data: any, token?: string | nul
     token,
   });
 
-  return handleApiResponse(response);
+  const result = await handleApiResponse(response);
+  notifyDataMutated(endpoint, "PATCH");
+  return result;
 };
 
 export const apiDelete = async (endpoint: string, token?: string | null) => {
@@ -203,5 +211,7 @@ export const apiDelete = async (endpoint: string, token?: string | null) => {
     token,
   });
 
-  return handleApiResponse(response);
+  const result = await handleApiResponse(response);
+  notifyDataMutated(endpoint, "DELETE");
+  return result;
 };

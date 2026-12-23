@@ -3,6 +3,8 @@ import { mrpPlanSchema } from "../../models/purchase/index.js";
 import { uploadOnS3, signPhotos } from "../../utils/s3.js";
 import { recordStockTransaction } from "../../services/stockTransaction.service.js";
 import { syncMRPPlanFGReceiptStatus } from "../../utils/mrpFgGrnSync.helper.js";
+import { withAcidTransaction, sessionOpts } from "../../utils/acidTransaction.helper.js";
+import { checkTimeLockGovernance } from "../../utils/timeLockGovernance.js";
 
 const getCompanyId = (req) => {
   return req.company?._id || (req.userType === "company" ? req.user.id : req.user.company?._id);
@@ -19,11 +21,14 @@ export const createFGGRN = async (req, res) => {
     const MRPPlan = req.getModel('MRPPlan', mrpPlanSchema);
     const companyId = getCompanyId(req);
     
-    let { grnNumber, date, items, qcRequired, status, remarks, mrpPlan, mrpNumber } = req.body;
+    let { grnNumber, date, items, qcRequired, consumeWipMaterials, status, remarks, mrpPlan, mrpNumber } = req.body;
     
     if (qcRequired === 'true') qcRequired = true;
     else if (qcRequired === 'false') qcRequired = false;
     else qcRequired = !!qcRequired;
+
+    if (consumeWipMaterials === 'true' || consumeWipMaterials === true) consumeWipMaterials = true;
+    else consumeWipMaterials = false;
 
     if (!grnNumber || !items) {
       return res.status(400).json({ message: "GRN number and items are required" });
@@ -84,133 +89,88 @@ export const createFGGRN = async (req, res) => {
       });
     }
 
-    const newGRN = await FGGRN.create({
-      company: companyId,
-      grnNumber,
-      date: date || new Date(),
-      mrpPlan: mrpPlan || undefined,
-      mrpNumber: mrpNumber || undefined,
-      items: itemsArray,
-      pdf: pdfUrl,
-      photos: photoUrls,
-      receivedBy: req.user?.id || req.user?._id,
-      status: status || "Received",
-      qcRequired,
-      qcStatus: qcRequired ? "Pending" : "Skipped",
-      remarks
-    });
+    // ACID Transaction: FGGRN creation + atomic FGItem $inc + FGInventoryMonthly + StockTransaction
+    const newGRN = await withAcidTransaction(req, async (session) => {
+      const sOpts = (extra = {}) => sessionOpts(session, extra);
 
-    // Auto-update FG Item stock if Accepted/Received
-    if (!qcRequired && (newGRN.status === "Received" || newGRN.status === "Accepted")) {
-      const currentDate = new Date();
-      const currentMonthStr = `${currentDate.getFullYear()}-${String(currentDate.getMonth() + 1).padStart(2, '0')}`;
-      const FGInventoryMonthly = req.getModel('FGInventoryMonthly', fgInventoryMonthlySchema);
-      
-      for (const item of itemsArray) {
-        const existingFG = await FGItem.findById(item.fgItem);
-        const previousStock = existingFG ? (existingFG.quantity || 0) : 0;
-        const newStock = previousStock + item.quantity;
+      const createdArr = await FGGRN.create([{
+        company: companyId,
+        grnNumber,
+        date: date || new Date(),
+        mrpPlan: mrpPlan || undefined,
+        mrpNumber: mrpNumber || undefined,
+        items: itemsArray,
+        pdf: pdfUrl,
+        photos: photoUrls,
+        receivedBy: req.user?.id || req.user?._id,
+        status: status || "Received",
+        qcRequired,
+        consumeWipMaterials,
+        qcStatus: qcRequired ? "Pending" : "Skipped",
+        remarks
+      }], sOpts());
 
-        await FGItem.findByIdAndUpdate(item.fgItem, { $set: { quantity: newStock } });
-         
-        try {
+      const createdGRN = Array.isArray(createdArr) ? createdArr[0] : createdArr;
+
+      // Auto-update FG Item stock if Accepted/Received
+      if (!qcRequired && (createdGRN.status === "Received" || createdGRN.status === "Accepted")) {
+        const currentDate = new Date();
+        const currentMonthStr = `${currentDate.getFullYear()}-${String(currentDate.getMonth() + 1).padStart(2, '0')}`;
+        const FGInventoryMonthly = req.getModel('FGInventoryMonthly', fgInventoryMonthlySchema);
+        
+        for (const item of itemsArray) {
+          const updatedFG = await FGItem.findByIdAndUpdate(
+            item.fgItem,
+            { $inc: { quantity: item.quantity } },
+            sOpts({ new: true })
+          );
+          const newStock = updatedFG ? (updatedFG.quantity || 0) : item.quantity;
+          const previousStock = Math.max(0, newStock - item.quantity);
+
           await FGInventoryMonthly.findOneAndUpdate(
             { company: companyId, fgItem: item.fgItem, month: currentMonthStr },
             { $inc: { totalInwardQuantity: item.quantity } },
-            { new: true, upsert: true }
+            sOpts({ new: true, upsert: true })
           );
-        } catch (monthlyErr) {
-          console.error("Error updating FG monthly inward quantity:", monthlyErr);
-        }
 
-        await recordStockTransaction(req, {
-          itemType: "FGItem",
-          item: item.fgItem,
-          itemName: item.itemName,
-          unit: item.unit || "Nos",
-          hasSecondaryUnit: item.hasSecondaryUnit,
-          secondaryUnit: item.secondaryUnit,
-          secondaryQuantity: item.secondaryQuantity,
-          movementType: "INWARD",
-          transactionCategory: "FG_GRN_INWARD",
-          quantity: item.quantity,
-          previousStock,
-          newStock,
-          referenceDocType: "FGGRN",
-          referenceDocId: newGRN._id,
-          referenceDocNumber: grnNumber,
-          recipientOrSource: "In-House Production",
-          purpose: remarks || "Finished Goods Production GRN Inward",
-          performedBy: req.user?.id || req.user?._id,
-        });
+          await recordStockTransaction(req, {
+            itemType: "FGItem",
+            item: item.fgItem,
+            itemName: item.itemName,
+            unit: item.unit || "Nos",
+            hasSecondaryUnit: item.hasSecondaryUnit,
+            secondaryUnit: item.secondaryUnit,
+            secondaryQuantity: item.secondaryQuantity,
+            conversionFactor: item.conversionFactor || 1,
+            movementType: "INWARD",
+            transactionCategory: "FG_GRN_INWARD",
+            quantity: item.quantity,
+            previousStock,
+            newStock,
+            referenceDocType: "FGGRN",
+            referenceDocId: createdGRN._id,
+            referenceDocNumber: grnNumber,
+            recipientOrSource: "In-House Production",
+            purpose: remarks || "Finished Goods Production GRN Inward",
+            performedBy: req.user?.id || req.user?._id,
+            session,
+          });
+        }
       }
 
-      // If linked to an MRP Plan, update MRP FG receipts and recalculate plan status
+      return createdGRN;
+    });
+
+    // Post-commit: If linked to an MRP Plan, recalculate MRP FG receipts and dynamic status
+    if (!qcRequired && (newGRN.status === "Received" || newGRN.status === "Accepted")) {
       if (mrpPlan || mrpNumber) {
         try {
-          const query = { company: companyId };
-          if (mrpPlan) query._id = mrpPlan;
-          else if (mrpNumber) query.mrpNumber = mrpNumber;
-
-          const plan = await MRPPlan.findOne(query);
-          if (plan && Array.isArray(plan.fgItems)) {
-            const RmBoItem = req.getModel('RmBoItem', rmBoItemSchema);
-
-            for (const grnItem of itemsArray) {
-              const matchedFg = plan.fgItems.find(
-                (f) =>
-                  (f.fgItem && f.fgItem.toString() === grnItem.fgItem.toString()) ||
-                  (f.fgItemName && f.fgItemName.toLowerCase() === grnItem.itemName.toLowerCase())
-              );
-              if (matchedFg) {
-                matchedFg.receivedQuantity = (matchedFg.receivedQuantity || 0) + grnItem.quantity;
-
-                // Automated WIP Consumption: Deduct issued child BOM materials proportionally
-                if (Array.isArray(matchedFg.nestedMaterials) && matchedFg.nestedMaterials.length > 0) {
-                  for (const nMat of matchedFg.nestedMaterials) {
-                    const perQty = Number(nMat.quantityPerFG) || 1;
-                    const consumedQty = perQty * grnItem.quantity;
-
-                    const rmDoc = await RmBoItem.findOne({
-                      company: companyId,
-                      $or: [
-                        { code: nMat.materialCode },
-                        { name: nMat.materialName }
-                      ]
-                    });
-
-                    if (rmDoc) {
-                      await recordStockTransaction(req, {
-                        itemType: "RmBo",
-                        item: rmDoc._id,
-                        itemName: nMat.materialName,
-                        unit: nMat.unit || "PCS",
-                        movementType: "OUTWARD",
-                        transactionCategory: "WIP_CONSUMPTION_OUTWARD",
-                        quantity: consumedQty,
-                        previousStock: 0,
-                        newStock: 0,
-                        referenceDocType: "FGGRN",
-                        referenceDocId: newGRN._id,
-                        referenceDocNumber: grnNumber,
-                        recipientOrSource: `WIP -> FG Inward (${grnItem.itemName})`,
-                        purpose: `Auto BOM WIP Consumption for FG ${grnItem.itemName} (MRP #${plan.mrpNumber})`,
-                        performedBy: req.user?.id || req.user?._id,
-                      });
-                    }
-                  }
-                }
-              }
-            }
-
-            // Synchronize MRP plan FG receipts and dynamic status using ground-truth helper
-            await syncMRPPlanFGReceiptStatus({
-              mrpPlanId: newGRN.mrpPlan,
-              mrpNumber: newGRN.mrpNumber,
-              companyId,
-              req
-            });
-          }
+          await syncMRPPlanFGReceiptStatus({
+            mrpPlanId: newGRN.mrpPlan,
+            mrpNumber: newGRN.mrpNumber,
+            companyId,
+            req
+          });
         } catch (mrpErr) {
           console.error("Error updating MRP Plan from FG GRN:", mrpErr);
         }
@@ -231,10 +191,10 @@ export const getAllFGGRNs = async (req, res) => {
     const grns = await FGGRN.find({ company: companyId })
       .populate('receivedBy', 'name userId')
       .populate('items.fgItem', 'name code type description descriptions unit hasSecondaryUnit secondaryUnit conversionFactor')
-      .sort({ createdAt: -1 });
+      .sort({ createdAt: -1 })
+      .lean();
 
-    const signedGrns = await Promise.all(grns.map(async (grn) => {
-      const grnObj = grn.toObject();
+    const signedGrns = await Promise.all(grns.map(async (grnObj) => {
       if (grnObj.photos && grnObj.photos.length > 0) grnObj.photos = await signPhotos(grnObj.photos);
       if (grnObj.pdf) grnObj.pdf = (await signPhotos([grnObj.pdf]))[0];
       return grnObj;
@@ -249,17 +209,72 @@ export const getAllFGGRNs = async (req, res) => {
 export const updateFGGRN = async (req, res) => {
   try {
     const FGGRN = req.getModel('FGGRN', fgGRNSchema);
+    const FGItem = req.getModel('FGItem', fgItemSchema);
+    const FGInventoryMonthly = req.getModel('FGInventoryMonthly', fgInventoryMonthlySchema);
     const { id } = req.params;
     const companyId = getCompanyId(req);
 
     const oldGRN = await FGGRN.findOne({ _id: id, company: companyId }).lean();
     if (!oldGRN) return res.status(404).json({ message: "FG GRN not found" });
 
-    const updated = await FGGRN.findOneAndUpdate(
-      { _id: id, company: companyId },
-      req.body,
-      { new: true }
-    );
+    // Strip immutable fields to prevent mass-assignment
+    const { _id, company, createdAt, createdBy, ...safeUpdateBody } = req.body || {};
+
+    const oldAffectsStock = !oldGRN.qcRequired && ["Received", "Accepted"].includes(oldGRN.status);
+    const newQcRequired = safeUpdateBody.qcRequired !== undefined
+      ? (safeUpdateBody.qcRequired === true || safeUpdateBody.qcRequired === 'true')
+      : Boolean(oldGRN.qcRequired);
+    const newStatus = safeUpdateBody.status || oldGRN.status;
+    const newAffectsStock = !newQcRequired && ["Received", "Accepted"].includes(newStatus);
+    const newItems = Array.isArray(safeUpdateBody.items) ? safeUpdateBody.items : oldGRN.items;
+
+    const currentDate = new Date(oldGRN.date || oldGRN.createdAt || Date.now());
+    const monthStr = `${currentDate.getFullYear()}-${String(currentDate.getMonth() + 1).padStart(2, '0')}`;
+
+    const updated = await withAcidTransaction(req, async (session) => {
+      const sOpts = (extra = {}) => sessionOpts(session, extra);
+
+      // Reverse old FG stock if old GRN had credited stock
+      if (oldAffectsStock && Array.isArray(oldGRN.items)) {
+        for (const oldItem of oldGRN.items) {
+          const fgId = oldItem.fgItem?._id || oldItem.fgItem;
+          const oldQty = Number(oldItem.quantity || oldItem.receivedQuantity || 0);
+          if (fgId && oldQty > 0) {
+            const decDoc = await FGItem.findByIdAndUpdate(fgId, { $inc: { quantity: -oldQty } }, sOpts({ new: true }));
+            if (decDoc && (decDoc.quantity || 0) < 0) {
+              await FGItem.updateOne({ _id: fgId }, { $set: { quantity: 0 } }, sOpts());
+            }
+            await FGInventoryMonthly.findOneAndUpdate(
+              { company: companyId, fgItem: fgId, month: monthStr },
+              { $inc: { totalInwardQuantity: -oldQty } },
+              sOpts({ upsert: true })
+            );
+          }
+        }
+      }
+
+      // Apply new FG stock if updated GRN credits stock
+      if (newAffectsStock && Array.isArray(newItems)) {
+        for (const newItem of newItems) {
+          const fgId = newItem.fgItem?._id || newItem.fgItem;
+          const newQty = Number(newItem.quantity || newItem.receivedQuantity || 0);
+          if (fgId && newQty > 0) {
+            await FGItem.findByIdAndUpdate(fgId, { $inc: { quantity: newQty } }, sOpts());
+            await FGInventoryMonthly.findOneAndUpdate(
+              { company: companyId, fgItem: fgId, month: monthStr },
+              { $inc: { totalInwardQuantity: newQty } },
+              sOpts({ upsert: true })
+            );
+          }
+        }
+      }
+
+      return await FGGRN.findOneAndUpdate(
+        { _id: id, company: companyId },
+        safeUpdateBody,
+        sOpts({ new: true })
+      );
+    });
 
     if (!updated) return res.status(404).json({ message: "FG GRN not found" });
 
@@ -292,10 +307,75 @@ export const updateFGGRN = async (req, res) => {
 export const deleteFGGRN = async (req, res) => {
   try {
     const FGGRN = req.getModel('FGGRN', fgGRNSchema);
+    const FGItem = req.getModel('FGItem', fgItemSchema);
+    const FGInventoryMonthly = req.getModel('FGInventoryMonthly', fgInventoryMonthlySchema);
     const { id } = req.params;
     const companyId = getCompanyId(req);
 
-    const deleted = await FGGRN.findOneAndDelete({ _id: id, company: companyId });
+    const existingGRN = await FGGRN.findOne({ _id: id, company: companyId }).lean();
+    if (!existingGRN) return res.status(404).json({ message: "FG GRN not found" });
+
+    // Dynamic time lock governance (matches deleteGRN)
+    const lockCheck = await checkTimeLockGovernance(req, 'grn', existingGRN.createdAt || existingGRN.date, 'delete');
+    if (!lockCheck.allowed) {
+      return res.status(403).json({ message: lockCheck.message });
+    }
+
+    const hadAppliedStock = !existingGRN.qcRequired && ["Received", "Accepted"].includes(existingGRN.status);
+    const grnDate = new Date(existingGRN.date || existingGRN.createdAt || Date.now());
+    const monthStr = `${grnDate.getFullYear()}-${String(grnDate.getMonth() + 1).padStart(2, '0')}`;
+
+    const deleted = await withAcidTransaction(req, async (session) => {
+      const sOpts = (extra = {}) => sessionOpts(session, extra);
+
+      if (hadAppliedStock && Array.isArray(existingGRN.items)) {
+        for (const item of existingGRN.items) {
+          const fgId = item.fgItem?._id || item.fgItem;
+          const qty = Number(item.quantity || item.receivedQuantity || 0);
+          if (fgId && qty > 0) {
+            const decDoc = await FGItem.findByIdAndUpdate(fgId, { $inc: { quantity: -qty } }, sOpts({ new: true }));
+            let newStock = decDoc ? (decDoc.quantity || 0) : 0;
+            const previousStock = newStock + qty;
+            if (decDoc && newStock < 0) {
+              await FGItem.updateOne({ _id: fgId }, { $set: { quantity: 0 } }, sOpts());
+              newStock = 0;
+            }
+
+            await FGInventoryMonthly.findOneAndUpdate(
+              { company: companyId, fgItem: fgId, month: monthStr },
+              { $inc: { totalInwardQuantity: -qty } },
+              sOpts({ upsert: true })
+            );
+
+            await recordStockTransaction(req, {
+              itemType: "FGItem",
+              item: fgId,
+              itemName: item.itemName || "FG Item",
+              unit: item.unit || "Nos",
+              hasSecondaryUnit: Boolean(item.hasSecondaryUnit),
+              secondaryUnit: item.secondaryUnit || "",
+              secondaryQuantity: Number(item.secondaryQuantity) || 0,
+              conversionFactor: Number(item.conversionFactor) || 1,
+              movementType: "OUTWARD",
+              transactionCategory: "FG_GRN_DELETE_REVERSAL",
+              quantity: qty,
+              previousStock,
+              newStock,
+              referenceDocType: "FGGRN",
+              referenceDocId: existingGRN._id,
+              referenceDocNumber: existingGRN.grnNumber,
+              recipientOrSource: "In-House Production",
+              purpose: `FG GRN Deleted (${existingGRN.grnNumber})`,
+              performedBy: req.user?.id || req.user?._id,
+              session,
+            });
+          }
+        }
+      }
+
+      return await FGGRN.findOneAndDelete({ _id: id, company: companyId }, sOpts());
+    });
+
     if (!deleted) return res.status(404).json({ message: "FG GRN not found" });
 
     // Re-sync linked MRP plan if deleted GRN belonged to an MRP

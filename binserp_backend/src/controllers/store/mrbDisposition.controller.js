@@ -23,6 +23,7 @@ import { asyncHandler } from "../../utils/asyncHandler.js";
 import { ApiError } from "../../utils/ApiError.js";
 import { ApiResponse } from "../../utils/ApiResponse.js";
 import { updateInventoryStock } from "./updateInventoryStock.controller.js";
+import { withAcidTransaction, sessionOpts } from "../../utils/acidTransaction.helper.js";
 import { checkTimeLockGovernance } from "../../utils/timeLockGovernance.js";
 import { recordStockTransaction } from "../../services/stockTransaction.service.js";
 import { signPhotos } from "../../utils/s3.js";
@@ -507,7 +508,10 @@ export const executeMRBDisposition = asyncHandler(async (req, res) => {
   const rate = ticket.unitRate || 0;
   const taxableBase = qty * rate;
 
-  // Execute Action-Specific Handling & Automated Document Generation
+  // ACID Transaction: Execute Action-Specific Handling, Stock Releases & Ticket Save atomically
+  await withAcidTransaction(req, async (session) => {
+    const sOpts = (extra = {}) => sessionOpts(session, extra);
+
   if (dispositionAction === "Added to Main Stock" || resolutionType === "ADD_TO_INVENTORY") {
     ticket.status = "Completed";
     ticket.dispositionAction = "Added to Main Stock";
@@ -956,7 +960,8 @@ export const executeMRBDisposition = asyncHandler(async (req, res) => {
     notes: actionNotes || `Status updated to ${ticket.status}`,
   });
 
-  await ticket.save();
+  await ticket.save(sOpts());
+  });
 
   res.status(200).json(new ApiResponse(200, ticket, `Disposition action '${dispositionAction}' executed successfully (Doc #${ticket.documentNumber})`));
 });
@@ -1071,9 +1076,12 @@ export const completeReworkInspection = asyncHandler(async (req, res) => {
   ticket.reworkDetails.extraConsumablesCost = Number(consumablesCost || 0);
   ticket.status = "Completed";
 
-  // Release Passed items into Usable Stock
-  if (passedQty > 0 && ticket.materialId) {
-    try {
+  // ACID Transaction: Rework stock release + scrap ledger + MRB ticket completion
+  await withAcidTransaction(req, async (session) => {
+    const sOpts = (extra = {}) => sessionOpts(session, extra);
+
+    // Release Passed items into Usable Stock
+    if (passedQty > 0 && ticket.materialId) {
       await updateInventoryStock(
         req,
         ticket.materialId,
@@ -1081,6 +1089,7 @@ export const completeReworkInspection = asyncHandler(async (req, res) => {
         ticket.unit,
         null,
         {
+          session,
           isQCRelease: true,
           inspectedQuantity: passedQty,
           itemType: (ticket.itemType === "Bought Out" || ticket.itemType === "BO") ? "BoughtOut" : ((ticket.itemType === "Consumable" || ticket.itemType === "ConsumableItem") ? "ConsumableItem" : ((ticket.itemType === "Component" || ticket.itemType === "inhouse") ? "Component" : "RawMaterial")),
@@ -1092,14 +1101,10 @@ export const completeReworkInspection = asyncHandler(async (req, res) => {
           performedByName: userName,
         }
       );
-    } catch (rwkRelErr) {
-      console.error("Error releasing Rework stock:", rwkRelErr.message);
     }
-  }
 
-  // Record Scrapped Portion if any
-  if (scrappedQty > 0) {
-    try {
+    // Record Scrapped Portion if any
+    if (scrappedQty > 0) {
       await recordStockTransaction(req, {
         itemType: (ticket.itemType === "Bought Out" || ticket.itemType === "BO") ? "BoughtOut" : ((ticket.itemType === "Consumable" || ticket.itemType === "ConsumableItem") ? "ConsumableItem" : ((ticket.itemType === "Component" || ticket.itemType === "inhouse") ? "Component" : "RawMaterial")),
         item: ticket.materialId,
@@ -1117,20 +1122,19 @@ export const completeReworkInspection = asyncHandler(async (req, res) => {
         performedBy: req.user?._id,
         performedByName: userName,
         remarks: `Rework Failed - Scrapped: ${remarks || 'Unsalvageable defect'}`,
+        session,
       });
-    } catch (rwkScrapErr) {
-      console.error("Error recording Rework Scrap StockTransaction:", rwkScrapErr.message);
     }
-  }
 
-  ticket.history.push({
-    action: `Rework Finished - QC: ${ticket.reworkDetails.reworkQcStatus} (${passedQty} Passed, ${scrappedQty} Scrapped)`,
-    performedBy: userName,
-    timestamp: new Date(),
-    notes: remarks || "Rework inspection completed",
+    ticket.history.push({
+      action: `Rework Finished - QC: ${ticket.reworkDetails.reworkQcStatus} (${passedQty} Passed, ${scrappedQty} Scrapped)`,
+      performedBy: userName,
+      timestamp: new Date(),
+      notes: remarks || "Rework inspection completed",
+    });
+
+    await ticket.save(sOpts());
   });
-
-  await ticket.save();
 
   res.status(200).json(new ApiResponse(200, ticket, "Rework inspection and stock clearance completed successfully"));
 });
@@ -1267,48 +1271,54 @@ export const receiveReplacementGoods = asyncHandler(async (req, res) => {
     throw new ApiError(400, `Received quantity (${qty} ${ticket.unit}) cannot exceed remaining replacement quantity (${remainingQty} ${ticket.unit})`);
   }
 
-  // 1. Add received replacement quantity directly into Main Inventory usable stock (currentStock)
-  if (ticket.materialId) {
-    await updateInventoryStock(
-      req,
-      ticket.materialId,
-      qty,
-      ticket.unit,
-      null,
-      {
-        isQCRelease: false,
-        itemType: (ticket.itemType === "Bought Out" || ticket.itemType === "BO") ? "BoughtOut" : ((ticket.itemType === "Consumable" || ticket.itemType === "ConsumableItem") ? "ConsumableItem" : ((ticket.itemType === "Component" || ticket.itemType === "inhouse") ? "Component" : "RawMaterial")),
-        transactionCategory: "REPLACEMENT_INWARD",
-        referenceDocType: "DeliveryChallan",
-        referenceDocNumber: vendorDcNumber,
-        recipientOrSource: `Vendor: ${ticket.vendorName || 'Supplier'}`,
-        purpose: `Replacement Received against RPL-DC #${ticket.documentNumber} via Vendor DC #${vendorDcNumber}`,
-        performedBy: req.user?._id,
-        performedByName: userName,
-      }
-    );
-  }
+  // ACID Transaction: Replacement inward stock + MRB ticket update commit or roll back together
+  await withAcidTransaction(req, async (session) => {
+    const sOpts = (extra = {}) => sessionOpts(session, extra);
 
-  // 2. Update Ticket Replacement Details & Status
-  ticket.replacementDetails = ticket.replacementDetails || {};
-  const newTotalReceived = alreadyReceived + qty;
-  ticket.replacementDetails.replacementQuantityReceived = newTotalReceived;
-  ticket.replacementDetails.replacementGRNNumber = vendorDcNumber;
-  if (newTotalReceived >= ticket.rejectedQuantity) {
-    ticket.replacementDetails.isFullyReplaced = true;
-    ticket.status = "Completed";
-  } else {
-    ticket.status = "In Progress";
-  }
+    // 1. Add received replacement quantity directly into Main Inventory usable stock (currentStock)
+    if (ticket.materialId) {
+      await updateInventoryStock(
+        req,
+        ticket.materialId,
+        qty,
+        ticket.unit,
+        null,
+        {
+          session,
+          isQCRelease: false,
+          itemType: (ticket.itemType === "Bought Out" || ticket.itemType === "BO") ? "BoughtOut" : ((ticket.itemType === "Consumable" || ticket.itemType === "ConsumableItem") ? "ConsumableItem" : ((ticket.itemType === "Component" || ticket.itemType === "inhouse") ? "Component" : "RawMaterial")),
+          transactionCategory: "REPLACEMENT_INWARD",
+          referenceDocType: "DeliveryChallan",
+          referenceDocNumber: vendorDcNumber,
+          recipientOrSource: `Vendor: ${ticket.vendorName || 'Supplier'}`,
+          purpose: `Replacement Received against RPL-DC #${ticket.documentNumber} via Vendor DC #${vendorDcNumber}`,
+          performedBy: req.user?._id,
+          performedByName: userName,
+        }
+      );
+    }
 
-  ticket.history.push({
-    action: `Received ${qty} ${ticket.unit} Replacement against Vendor DC #${vendorDcNumber}`,
-    performedBy: userName,
-    timestamp: new Date(),
-    notes: remarks || `Vendor DC Date: ${vendorDcDate || new Date().toISOString().slice(0, 10)}. Replaced items restocked into main inventory.`,
+    // 2. Update Ticket Replacement Details & Status
+    ticket.replacementDetails = ticket.replacementDetails || {};
+    const newTotalReceived = alreadyReceived + qty;
+    ticket.replacementDetails.replacementQuantityReceived = newTotalReceived;
+    ticket.replacementDetails.replacementGRNNumber = vendorDcNumber;
+    if (newTotalReceived >= ticket.rejectedQuantity) {
+      ticket.replacementDetails.isFullyReplaced = true;
+      ticket.status = "Completed";
+    } else {
+      ticket.status = "In Progress";
+    }
+
+    ticket.history.push({
+      action: `Received ${qty} ${ticket.unit} Replacement against Vendor DC #${vendorDcNumber}`,
+      performedBy: userName,
+      timestamp: new Date(),
+      notes: remarks || `Vendor DC Date: ${vendorDcDate || new Date().toISOString().slice(0, 10)}. Replaced items restocked into main inventory.`,
+    });
+
+    await ticket.save(sOpts());
   });
-
-  await ticket.save();
 
   res.status(200).json(new ApiResponse(200, ticket, `Successfully received ${qty} ${ticket.unit} and added to main inventory stock (Vendor DC #${vendorDcNumber})`));
 });

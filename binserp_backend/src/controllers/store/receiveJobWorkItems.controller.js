@@ -4,7 +4,8 @@ import {
   jobWorkSchema, vendorSchema, fgItemSchema, 
   fgInventoryMonthlySchema, rmInventoryMonthlySchema 
 } from "../../models/store/index.js";
-import { updateInventoryStock } from "./updateInventoryStock.controller.js";
+import { updateInventoryStock, extractDualUomOptions } from "./updateInventoryStock.controller.js";
+import { withAcidTransaction, sessionOpts } from "../../utils/acidTransaction.helper.js";
 import { recordStockTransaction } from "../../services/stockTransaction.service.js";
 import { reconcileJobWorkBilling } from "../../services/jobWorkBillingReconciler.service.js";
 import { jobSchema, componentSchema } from "../../models/ppc/index.js";
@@ -65,6 +66,10 @@ export const receiveJobWorkItems = async (req, res) => {
       return s.includes('_') ? s.split('_').slice(1).join('_') : s;
     };
 
+    let createdBill = null;
+    await withAcidTransaction(req, async (session) => {
+      const sOpts = (extra = {}) => sessionOpts(session, extra);
+
     for (const recItem of receivedItems || []) {
       const { 
         itemId, 
@@ -90,6 +95,8 @@ export const receiveJobWorkItems = async (req, res) => {
       let targetItemType = "fg";
       let matchedItemRate = 0;
       let matchedItemUnit = "PCS";
+      let matchedPrimaryUnit = "PCS";
+      let matchedDualUomMeta = null;
 
       // 1. Locate returning item and update inward counters on Challan
       if (jobWork.operationMode === "assembly") {
@@ -112,7 +119,16 @@ export const receiveJobWorkItems = async (req, res) => {
           targetItemType = (out.itemType || "fg").toLowerCase();
           matchedItemRate = Number(out.processRate) || 0;
           const isOutSec = Boolean(out.hasSecondaryUnit && out.secondaryUnit && out.selectedUnit === out.secondaryUnit);
-          matchedItemUnit = isOutSec ? out.secondaryUnit : (out.receivingUnit || "PCS");
+          matchedPrimaryUnit = out.receivingUnit || out.unit || "PCS";
+          matchedItemUnit = isOutSec ? out.secondaryUnit : matchedPrimaryUnit;
+          if (out.hasSecondaryUnit) {
+            matchedDualUomMeta = {
+              hasSecondaryUnit: true,
+              secondaryUnit: out.secondaryUnit || "",
+              conversionFactor: Number(out.conversionFactor) || 1,
+              isSecSelected: isOutSec,
+            };
+          }
 
           if (isOutSec) {
             out.secondaryQuantityReceived = (out.secondaryQuantityReceived || 0) + qtyNum;
@@ -164,7 +180,16 @@ export const receiveJobWorkItems = async (req, res) => {
           targetItemType = (out.itemType || "fg").toLowerCase();
           matchedItemRate = Number(out.processRate) || 0;
           const isOutSec = Boolean(out.hasSecondaryUnit && out.secondaryUnit && out.selectedUnit === out.secondaryUnit);
-          matchedItemUnit = isOutSec ? out.secondaryUnit : (out.receivingUnit || "PCS");
+          matchedPrimaryUnit = out.receivingUnit || out.unit || "PCS";
+          matchedItemUnit = isOutSec ? out.secondaryUnit : matchedPrimaryUnit;
+          if (out.hasSecondaryUnit) {
+            matchedDualUomMeta = {
+              hasSecondaryUnit: true,
+              secondaryUnit: out.secondaryUnit || "",
+              conversionFactor: Number(out.conversionFactor) || 1,
+              isSecSelected: isOutSec,
+            };
+          }
 
           if (isOutSec) {
             out.secondaryQuantityReceived = (out.secondaryQuantityReceived || 0) + qtyNum;
@@ -215,7 +240,16 @@ export const receiveJobWorkItems = async (req, res) => {
               targetItemType = (retDoc.receivedItemType || "fg").toLowerCase();
               matchedItemRate = Number(retDoc.processRate != null ? retDoc.processRate : (jwItem.processRate || 0)) || 0;
               const isRetSec = Boolean(retDoc.hasSecondaryUnit && retDoc.secondaryUnit && retDoc.selectedUnit === retDoc.secondaryUnit);
-              matchedItemUnit = isRetSec ? retDoc.secondaryUnit : (retDoc.receivingUnit || jwItem.unit || "PCS");
+              matchedPrimaryUnit = retDoc.receivingUnit || jwItem.unit || "PCS";
+              matchedItemUnit = isRetSec ? retDoc.secondaryUnit : matchedPrimaryUnit;
+              if (retDoc.hasSecondaryUnit) {
+                matchedDualUomMeta = {
+                  hasSecondaryUnit: true,
+                  secondaryUnit: retDoc.secondaryUnit || "",
+                  conversionFactor: Number(retDoc.conversionFactor) || 1,
+                  isSecSelected: isRetSec,
+                };
+              }
 
               if (isRetSec) {
                 retDoc.secondaryQuantityReceived = (retDoc.secondaryQuantityReceived || 0) + qtyNum;
@@ -254,7 +288,16 @@ export const receiveJobWorkItems = async (req, res) => {
             targetItemDoc = jwItem.receivedItem || jwItem.item;
             targetItemType = (jwItem.receivedItemType || jwItem.itemType || "fg").toLowerCase();
             matchedItemRate = Number(jwItem.processRate) || 0;
-            matchedItemUnit = jwItem.receivingUnit || jwItem.unit || "PCS";
+            matchedPrimaryUnit = jwItem.receivingUnit || jwItem.unit || "PCS";
+            matchedItemUnit = matchedPrimaryUnit;
+            if (jwItem.hasSecondaryUnit) {
+              matchedDualUomMeta = {
+                hasSecondaryUnit: true,
+                secondaryUnit: jwItem.secondaryUnit || "",
+                conversionFactor: Number(jwItem.conversionFactor) || 1,
+                isSecSelected: Boolean(jwItem.secondaryUnit && jwItem.selectedUnit === jwItem.secondaryUnit),
+              };
+            }
 
             jwItem.quantityReceived = (jwItem.quantityReceived || 0) + qtyNum;
             const targetQty = jwItem.quantityToBeReceived || jwItem.quantitySent;
@@ -285,25 +328,37 @@ export const receiveJobWorkItems = async (req, res) => {
       if (!qcRequired) {
         // QC SKIPPED: Direct Stock Release
         const directAcceptedQty = Number(acceptedQuantity !== undefined ? acceptedQuantity : qtyNum) || qtyNum;
+        const dualConv = matchedDualUomMeta?.conversionFactor || 1;
+        const primaryAcceptedQty = matchedDualUomMeta?.isSecSelected
+          ? parseFloat((directAcceptedQty / dualConv).toFixed(4))
+          : directAcceptedQty;
+        const secondaryAcceptedQty = matchedDualUomMeta?.hasSecondaryUnit
+          ? (matchedDualUomMeta.isSecSelected ? directAcceptedQty : parseFloat((directAcceptedQty * dualConv).toFixed(4)))
+          : 0;
 
         if (isStoreConversion) {
-          if (targetItemType === "bo" || targetItemType === "rm") {
+          if (targetItemType === "bo" || targetItemType === "rm" || targetItemType === "consumable") {
             if (targetItemDoc && mongoose.Types.ObjectId.isValid(targetItemDoc)) {
+              const stockItemType = targetItemType === "bo" ? "BoughtOut" : (targetItemType === "consumable" ? "Consumable" : "RawMaterial");
               await updateInventoryStock(
                 req,
                 targetItemDoc,
-                directAcceptedQty,
-                "PCS",
+                primaryAcceptedQty,
+                matchedPrimaryUnit || "PCS",
                 undefined,
-                {
-                  transactionCategory: "RM_CONVERSION_INWARD",
-                  referenceDocType: "GRN",
-                  referenceDocId: jobWork._id,
-                  referenceDocNumber: generatedGrnNumber,
-                  recipientOrSource: vendorName,
-                  purpose: `RM Conversion Direct Inward from ${vendorName} (Challan #${jobWork.challanNumber})`,
-                  performedBy: req.user?.id || req.user?._id,
-                }
+                extractDualUomOptions(
+                  matchedDualUomMeta ? { ...matchedDualUomMeta, secondaryQuantity: secondaryAcceptedQty } : null,
+                  {
+                    itemType: stockItemType,
+                    transactionCategory: "RM_CONVERSION_INWARD",
+                    referenceDocType: "GRN",
+                    referenceDocId: jobWork._id,
+                    referenceDocNumber: generatedGrnNumber,
+                    recipientOrSource: vendorName,
+                    purpose: `RM Conversion Direct Inward from ${vendorName} (Challan #${jobWork.challanNumber})`,
+                    performedBy: req.user?.id || req.user?._id,
+                  }
+                )
               );
 
               const currentDate = new Date();
@@ -312,7 +367,7 @@ export const receiveJobWorkItems = async (req, res) => {
               try {
                 await RMInventoryMonthly.findOneAndUpdate(
                   { company: companyId, material: targetItemDoc, month: currentMonthStr },
-                  { $inc: { totalInwardQuantity: directAcceptedQty } },
+                  { $inc: { totalInwardQuantity: primaryAcceptedQty } },
                   { new: true, upsert: true }
                 );
               } catch (mErr) {
@@ -320,14 +375,17 @@ export const receiveJobWorkItems = async (req, res) => {
               }
             }
           } else {
-            // FG Item Direct Inward
+            // FG Item Direct Inward (atomic $inc)
             if (targetItemDoc && mongoose.Types.ObjectId.isValid(targetItemDoc)) {
               const fgDoc = await FGItem.findById(targetItemDoc);
               if (fgDoc) {
                 const previousStock = fgDoc.quantity || 0;
-                const newStock = previousStock + directAcceptedQty;
-
-                await FGItem.findByIdAndUpdate(targetItemDoc, { $set: { quantity: newStock } });
+                const updatedFg = await FGItem.findByIdAndUpdate(
+                  targetItemDoc,
+                  { $inc: { quantity: primaryAcceptedQty } },
+                  sOpts({ new: true })
+                );
+                const newStock = updatedFg ? (updatedFg.quantity || 0) : (previousStock + primaryAcceptedQty);
 
                 const currentDate = new Date();
                 const currentMonthStr = `${currentDate.getFullYear()}-${String(currentDate.getMonth() + 1).padStart(2, '0')}`;
@@ -524,7 +582,6 @@ export const receiveJobWorkItems = async (req, res) => {
     jobWork.status = anyPending ? "Partial" : "Closed";
 
     // Auto-create Job Work Service Bill ONLY when return comes with an Invoice (invoice / both) and user opted in (NEVER for DC-only)
-    let createdBill = null;
     const hasInvoiceDoc =
       (returnDocType === "invoice" || returnDocType === "both") &&
       Boolean(String(invoiceNumber || "").trim());
@@ -635,7 +692,7 @@ export const receiveJobWorkItems = async (req, res) => {
           ...(validCreatorId ? { createdBy: validCreatorId } : {}),
           createdByName: req.user?.name || req.user?.username || "User",
         });
-        await createdBill.save();
+        await createdBill.save(sOpts());
 
         if (Array.isArray(jobWork.receiveHistory)) {
           for (const h of jobWork.receiveHistory) {
@@ -650,7 +707,8 @@ export const receiveJobWorkItems = async (req, res) => {
       }
     }
 
-    await jobWork.save();
+    await jobWork.save(sOpts());
+    });
 
     // Bidirectional reconciliation of Job Work Challan + linked Job Work PO after auto-bill creation
     if (createdBill) {

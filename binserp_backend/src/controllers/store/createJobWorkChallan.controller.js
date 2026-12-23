@@ -4,6 +4,7 @@ import { deliveryChallanSchema, invoiceSchema, quotationSchema } from "../../mod
 import { updateInventoryStock } from './updateInventoryStock.controller.js';
 import { recordStockTransaction } from "../../services/stockTransaction.service.js";
 import { validateJobWorkDispatchStock } from "../../utils/jobWorkStockHelper.js";
+import { withAcidTransaction, sessionOpts } from "../../utils/acidTransaction.helper.js";
 import { storePrefixSchema } from "../../models/store/index.js";
 import { componentSchema, jobSchema, processSchema } from "../../models/ppc/index.js";
 import { uploadOnS3, deleteFromS3, signPhotos } from "../../utils/s3.js";
@@ -481,37 +482,6 @@ export const createJobWorkChallan = async (req, res) => {
       totalJobWorkCharges = processedItems.reduce((acc, it) => acc + (Number(it.processAmount) || 0), 0);
     }
 
-    // Create Challan
-    const jobWork = await JobWorkChallan.create({
-      company: companyId,
-      challanNumber,
-      vendor,
-      date: date || new Date(),
-      expectedReturnDate,
-      poNumber: poNumber || "",
-      vehicleNo: vehicleNo || "",
-      freightType: freightType || "To pay",
-      ewayBillNo: ewayBillNo || "",
-      estimatedWeight: Number(estimatedWeight) || 0,
-      estimatedPrice: Number(estimatedPrice) || 0,
-      totalJobWorkCharges,
-      jobWorkType,
-      purpose: purpose || "Machining",
-      otherPurpose: otherPurpose || "",
-      operationMode: operationMode || "discrete",
-      assemblyOutputItem: processedAssemblyOutput || undefined,
-      assemblyGroups: processedAssemblyGroups.length > 0 ? processedAssemblyGroups : undefined,
-      mrpPlan: mrpPlan || undefined,
-      mrpNumber: mrpNumber || undefined,
-      routeCardRef,
-      status: "Open",
-      items: processedItems,
-      notes: Array.isArray(notes) ? notes.filter(n => n && typeof n === 'string' && n.trim()) : (notes ? [notes] : []),
-      terms: Array.isArray(terms) ? terms : [],
-      remarks: remarks || "",
-      createdBy: req.user?.id || req.user?._id
-    });
-
     // Update inventory for RM/BO items (outward transition) or PPC Route Card operation status
     const currentDate = new Date();
     const currentMonthStr = `${currentDate.getFullYear()}-${String(currentDate.getMonth() + 1).padStart(2, '0')}`;
@@ -520,75 +490,97 @@ export const createJobWorkChallan = async (req, res) => {
     const vendorDoc = await req.getModel("Vendor", vendorSchema).findById(vendor);
     const vendorName = vendorDoc ? vendorDoc.name : "Subcontractor Vendor";
 
-    if (jobWorkType === "route-card" && routeCardRef?.job) {
-      try {
-        const jobDoc = await Job.findById(routeCardRef.job);
+    // ACID Transaction: Challan creation + Main Store/WIP stock deductions + Monthly outward + Route Card update commit or roll back atomically
+    const jobWork = await withAcidTransaction(req, async (session) => {
+      const sOpts = (extra = {}) => sessionOpts(session, extra);
+
+      const createdArr = await JobWorkChallan.create([{
+        company: companyId,
+        challanNumber,
+        vendor,
+        date: date || new Date(),
+        expectedReturnDate,
+        poNumber: poNumber || "",
+        vehicleNo: vehicleNo || "",
+        freightType: freightType || "To pay",
+        ewayBillNo: ewayBillNo || "",
+        estimatedWeight: Number(estimatedWeight) || 0,
+        estimatedPrice: Number(estimatedPrice) || 0,
+        totalJobWorkCharges,
+        jobWorkType,
+        purpose: purpose || "Machining",
+        otherPurpose: otherPurpose || "",
+        operationMode: operationMode || "discrete",
+        assemblyOutputItem: processedAssemblyOutput || undefined,
+        assemblyGroups: processedAssemblyGroups.length > 0 ? processedAssemblyGroups : undefined,
+        mrpPlan: mrpPlan || undefined,
+        mrpNumber: mrpNumber || undefined,
+        routeCardRef,
+        status: "Open",
+        items: processedItems,
+        notes: Array.isArray(notes) ? notes.filter(n => n && typeof n === 'string' && n.trim()) : (notes ? [notes] : []),
+        terms: Array.isArray(terms) ? terms : [],
+        remarks: remarks || "",
+        createdBy: req.user?.id || req.user?._id
+      }], sOpts());
+      const createdChallan = Array.isArray(createdArr) ? createdArr[0] : createdArr;
+
+      if (jobWorkType === "route-card" && routeCardRef?.job) {
+        const jobDoc = await Job.findById(routeCardRef.job, null, sOpts());
         if (jobDoc && Array.isArray(jobDoc.processHistory)) {
           const op = jobDoc.processHistory.find((p) => p.sequence === routeCardRef.operationSequence || p.isJobWork);
-
           if (op) {
             op.status = "InProgress";
             op.isJobWork = true;
             op.assignedVendor = vendor;
-            await jobDoc.save();
+            await jobDoc.save(sOpts());
           }
         }
-      } catch (jobErr) {
-        console.error("Error updating PPC Job for route card job work challan:", jobErr);
       }
-    }
 
-    const Component = req.getModel("Component", componentSchema);
+      for (const item of processedItems) {
+        const isStoreMaterial = item.itemType === "bo" || item.itemType === "rm" || item.itemType === "consumable" || item.itemType === "Consumable" || item.itemType === "fg" || item.itemType === "inhouse" || item.itemType === "Component" || item.itemType === "component";
+        if (jobWorkType !== "route-card" && jobWorkType !== "wip-to-wip" && isStoreMaterial && item.item) {
+          const stockType = (item.itemType === "consumable" || item.itemType === "Consumable") 
+            ? "Consumable" 
+            : (item.itemType === "bo" ? "BoughtOut" : ((item.itemType === "fg" || item.itemType === "inhouse" || item.itemType === "Component" || item.itemType === "component") ? "FinishedGoods" : "RawMaterial"));
 
-    for (const item of processedItems) {
-      const isStoreMaterial = item.itemType === "bo" || item.itemType === "rm" || item.itemType === "consumable" || item.itemType === "Consumable" || item.itemType === "fg" || item.itemType === "inhouse" || item.itemType === "Component" || item.itemType === "component";
-      if (jobWorkType !== "route-card" && jobWorkType !== "wip-to-wip" && isStoreMaterial && item.item) {
-        // Decrease current stock & log returnable DC transaction from Main Store
-        const stockType = (item.itemType === "consumable" || item.itemType === "Consumable") 
-          ? "Consumable" 
-          : (item.itemType === "bo" ? "BoughtOut" : ((item.itemType === "fg" || item.itemType === "inhouse" || item.itemType === "Component" || item.itemType === "component") ? "FinishedGoods" : "RawMaterial"));
+          await updateInventoryStock(
+            req,
+            item.item,
+            -Number(item.quantitySent),
+            item.unit || "PCS",
+            undefined,
+            {
+              session,
+              itemType: stockType,
+              transactionCategory: jobWorkType === "store-conversion" ? "RM_CONVERSION_OUTWARD" : "RETURNABLE_DC_JOB_WORK_OUTWARD",
+              referenceDocType: "JobWorkChallan",
+              referenceDocId: createdChallan._id,
+              referenceDocNumber: challanNumber,
+              recipientOrSource: vendorName,
+              purpose: jobWorkType === "store-conversion" ? `Conversion Outward Dispatch to ${vendorName} (Challan #${challanNumber})` : (item.processType || `Subcontractor Outward Dispatch (${jobWorkType})`),
+              performedBy: req.user?.id || req.user?._id,
+              hasSecondaryUnit: item.hasSecondaryUnit || false,
+              secondaryUnit: item.secondaryUnit || "",
+              secondaryQuantity: item.hasSecondaryUnit ? -Number(item.secondaryQuantitySent || (item.quantitySent * (item.conversionFactor || 1))) : 0,
+              conversionFactor: item.conversionFactor || 1,
+            }
+          );
 
-        await updateInventoryStock(
-          req,
-          item.item, // material ID
-          -Number(item.quantitySent), // Negative to decrement stock
-          item.unit || "PCS",
-          undefined,
-          {
-            itemType: stockType,
-            transactionCategory: jobWorkType === "store-conversion" ? "RM_CONVERSION_OUTWARD" : "RETURNABLE_DC_JOB_WORK_OUTWARD",
-            referenceDocType: "JobWorkChallan",
-            referenceDocId: jobWork._id,
-            referenceDocNumber: challanNumber,
-            recipientOrSource: vendorName,
-            purpose: jobWorkType === "store-conversion" ? `Conversion Outward Dispatch to ${vendorName} (Challan #${challanNumber})` : (item.processType || `Subcontractor Outward Dispatch (${jobWorkType})`),
-            performedBy: req.user?.id || req.user?._id,
-            hasSecondaryUnit: item.hasSecondaryUnit || false,
-            secondaryUnit: item.secondaryUnit || "",
-            secondaryQuantity: item.hasSecondaryUnit ? -Number(item.secondaryQuantitySent || (item.quantitySent * (item.conversionFactor || 1))) : 0,
-            conversionFactor: item.conversionFactor || 1,
-          }
-        );
-        
-        // Update Monthly Outward Flow for RM/BO
-        if (item.itemType === "rm" || item.itemType === "bo") {
-          try {
+          if (item.itemType === "rm" || item.itemType === "bo") {
             await RMInventoryMonthly.findOneAndUpdate(
               { company: companyId, material: item.item, month: currentMonthStr },
               { $inc: { totalOutwardQuantity: Number(item.quantitySent) } },
-              { new: true, upsert: true }
+              sOpts({ new: true, upsert: true })
             );
-          } catch (monthlyErr) {
-            console.error("Error updating RM monthly outward quantity for Job Work:", monthlyErr);
           }
-        }
-      } else if (jobWorkType === "wip-to-wip") {
-        // Record WIP outward stock transaction for Shopfloor WIP deduction audit
-        try {
+        } else if (jobWorkType === "wip-to-wip") {
           const sentQtyNum = Number(item.quantitySent) || 0;
           await recordStockTransaction(req, {
+            session,
             itemType: (item.itemType === "fg" || item.itemType === "inhouse" || item.itemType === "Component" || item.itemType === "component" || item.itemType === "SubAssembly" || item.itemType === "Assembly") ? "FGItem" : "RawMaterial",
-            item: item.item && mongoose.Types.ObjectId.isValid(item.item) ? item.item : jobWork._id,
+            item: item.item && mongoose.Types.ObjectId.isValid(item.item) ? item.item : createdChallan._id,
             itemName: item.itemName,
             unit: item.unit || "PCS",
             movementType: "OUTWARD",
@@ -597,7 +589,7 @@ export const createJobWorkChallan = async (req, res) => {
             previousStock: 0,
             newStock: 0,
             referenceDocType: "JobWorkChallan",
-            referenceDocId: jobWork._id,
+            referenceDocId: createdChallan._id,
             referenceDocNumber: challanNumber,
             recipientOrSource: vendorName,
             purpose: item.processType || `WIP-to-WIP Subcontractor Dispatch to ${vendorName} (Challan #${challanNumber})`,
@@ -607,11 +599,11 @@ export const createJobWorkChallan = async (req, res) => {
             secondaryQuantity: item.hasSecondaryUnit ? -Number(item.secondaryQuantitySent || (sentQtyNum * (item.conversionFactor || 1))) : 0,
             conversionFactor: item.conversionFactor || 1,
           });
-        } catch (stErr) {
-          console.error("Error recording WIP_JOB_WORK_OUTWARD StockTransaction:", stErr);
         }
       }
-    }
+
+      return createdChallan;
+    });
 
     await jobWork.populate("vendor");
 

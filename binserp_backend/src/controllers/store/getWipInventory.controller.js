@@ -533,6 +533,11 @@ export const getWipInventory = async (req, res) => {
 
     // 4.5. Process WIP Return to Store, Shopfloor Scrap, and In-house WIP Conversions (Processed BEFORE Job Work dispatch FIFO)
     (wipAdjustments || []).forEach(adj => {
+      // Skip legacy auto-logged FGGRN WIP_CONSUMPTION_OUTWARD transactions;
+      // FG GRN WIP consumption is now strictly opt-in via grn.consumeWipMaterials === true in Step 6.
+      if (adj.transactionCategory === "WIP_CONSUMPTION_OUTWARD" && adj.referenceDocType === "FGGRN") {
+        return;
+      }
       const adjName = adj.itemName || "Material";
       const adjQty = Number(adj.quantity) || 0;
       const adjDate = adj.date || adj.createdAt;
@@ -1034,15 +1039,16 @@ export const getWipInventory = async (req, res) => {
         }]
       }));
 
+    // Only FG GRNs / In-House GRNs where user explicitly enabled consumeWipMaterials === true consume WIP BOM materials
     const allProductionReceipts = [
-      ...allFGGRNs.map(g => ({
+      ...allFGGRNs.filter(g => g.consumeWipMaterials === true).map(g => ({
         grnNumber: g.grnNumber,
         mrpPlan: g.mrpPlan,
         mrpNumber: g.mrpNumber || "",
         date: g.date || g.createdAt,
         items: g.items || []
       })),
-      ...allInHouseGRNs.map(g => ({
+      ...allInHouseGRNs.filter(g => g.consumeWipMaterials === true).map(g => ({
         grnNumber: g.grnNumber,
         mrpPlan: g.mrpPlan,
         mrpNumber: g.poNumber || g.poReference || "",

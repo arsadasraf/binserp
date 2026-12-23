@@ -10,6 +10,7 @@ import {
   rmBoItemSchema
 } from "../../models/store/index.js";
 import { isPlaceholderCode } from "../../utils/duplicateValidator.helper.js";
+import { withAcidTransaction, sessionOpts } from "../../utils/acidTransaction.helper.js";
 
 const getCompanyId = (req) => {
   return req.company?._id || (req.userType === "company" ? req.user.id : req.user.company?._id);
@@ -337,157 +338,168 @@ export const syncMasterUoms = async (req, res) => {
     let bomItemsFixedCount = 0;
     let materialRequestsFixedCount = 0;
 
-    // 0. Update Master Items: Standardize legacy Bought Out items from NOS to PCS and Raw Materials to KG
-    const RawMaterial = req.getModel("RawMaterial", rawMaterialSchema);
-    const boUpdateResult = await BoughtOut.updateMany(
-      { company: companyId, $or: [{ unit: { $in: ["NOS", "Nos", "nos", "", null] } }, { unit: { $exists: false } }] },
-      { $set: { unit: "PCS" } }
-    );
-    const rmBoUpdateResult = await RmBoItem.updateMany(
-      { company: companyId, itemType: { $in: ["Bought Out", "BO", "bought-out"] }, $or: [{ unit: { $in: ["NOS", "Nos", "nos", "", null] } }, { unit: { $exists: false } }] },
-      { $set: { unit: "PCS" } }
-    );
-    const rmUpdateResult = await RawMaterial.updateMany(
-      { company: companyId, $or: [{ unit: { $in: ["", null] } }, { unit: { $exists: false } }] },
-      { $set: { unit: "KG" } }
-    );
-    const rmBoRmUpdateResult = await RmBoItem.updateMany(
-      { company: companyId, itemType: { $in: ["Raw Material", "RM", "raw-material"] }, $or: [{ unit: { $in: ["", null] } }, { unit: { $exists: false } }] },
-      { $set: { unit: "KG" } }
-    );
-    mastersFixedCount = (boUpdateResult.modifiedCount || 0) + (rmBoUpdateResult.modifiedCount || 0) + (rmUpdateResult.modifiedCount || 0) + (rmBoRmUpdateResult.modifiedCount || 0);
+    // ACID Transaction: Master UOM standardization + Inventory + FG BOM + Standalone BOM + MaterialRequest sync
+    let totalMasterItems = 0;
+    await withAcidTransaction(req, async (session) => {
+      const sOpts = (extra = {}) => sessionOpts(session, extra);
 
-    // Refresh master maps with newly updated units
-    const masterMaps = await getMasterItemsMap(req, companyId);
-
-    // 1. Sync Inventory Records
-    // Iterate over all canonical master items and update their corresponding Inventory records
-    const allMasters = Array.from(masterMaps.byId.values());
-    for (const master of allMasters) {
-      const orConditions = [{ materialId: master._id }];
-      if (master.code && !isPlaceholderCode(master.code)) {
-        orConditions.push({ materialCode: master.code });
-      }
-      if (master.name) {
-        orConditions.push({ materialName: master.name });
-      }
-
-      const updateResult = await Inventory.updateMany(
-        { company: companyId, $or: orConditions },
-        {
-          $set: {
-            unit: master.unit,
-            hasSecondaryUnit: Boolean(master.hasSecondaryUnit),
-            secondaryUnit: master.secondaryUnit || "",
-            conversionFactor: Number(master.conversionFactor) || 1,
-            materialName: master.name,
-            materialId: master._id,
-            itemType: master.itemType,
-            ...(master.categoryId ? { categoryId: master.categoryId } : {}),
-            ...(master.locationId ? { locationId: master.locationId } : {})
-          }
-        }
+      // 0. Update Master Items: Standardize legacy Bought Out items from NOS to PCS and Raw Materials to KG
+      const RawMaterial = req.getModel("RawMaterial", rawMaterialSchema);
+      const boUpdateResult = await BoughtOut.updateMany(
+        { company: companyId, $or: [{ unit: { $in: ["NOS", "Nos", "nos", "", null] } }, { unit: { $exists: false } }] },
+        { $set: { unit: "PCS" } },
+        sOpts()
       );
+      const rmBoUpdateResult = await RmBoItem.updateMany(
+        { company: companyId, itemType: { $in: ["Bought Out", "BO", "bought-out"] }, $or: [{ unit: { $in: ["NOS", "Nos", "nos", "", null] } }, { unit: { $exists: false } }] },
+        { $set: { unit: "PCS" } },
+        sOpts()
+      );
+      const rmUpdateResult = await RawMaterial.updateMany(
+        { company: companyId, $or: [{ unit: { $in: ["", null] } }, { unit: { $exists: false } }] },
+        { $set: { unit: "KG" } },
+        sOpts()
+      );
+      const rmBoRmUpdateResult = await RmBoItem.updateMany(
+        { company: companyId, itemType: { $in: ["Raw Material", "RM", "raw-material"] }, $or: [{ unit: { $in: ["", null] } }, { unit: { $exists: false } }] },
+        { $set: { unit: "KG" } },
+        sOpts()
+      );
+      mastersFixedCount = (boUpdateResult.modifiedCount || 0) + (rmBoUpdateResult.modifiedCount || 0) + (rmUpdateResult.modifiedCount || 0) + (rmBoRmUpdateResult.modifiedCount || 0);
 
-      if (updateResult.modifiedCount > 0) {
-        inventoryFixedCount += updateResult.modifiedCount;
-      }
-    }
+      // Refresh master maps with newly updated units
+      const masterMaps = await getMasterItemsMap(req, companyId);
+      totalMasterItems = masterMaps.byId.size;
 
-    // 2. Sync FG Item Embedded BOMs
-    const fgItems = await FGItem.find({ company: companyId });
-    for (const fg of fgItems) {
-      let fgModified = false;
-      if (Array.isArray(fg.bom) && fg.bom.length > 0) {
-        for (const item of fg.bom) {
-          const master = findMasterEntry(masterMaps, {
-            id: item.item,
-            name: item.itemName
-          });
+      // 1. Sync Inventory Records
+      const allMasters = Array.from(masterMaps.byId.values());
+      for (const master of allMasters) {
+        const orConditions = [{ materialId: master._id }];
+        if (master.code && !isPlaceholderCode(master.code)) {
+          orConditions.push({ materialCode: master.code });
+        }
+        if (master.name) {
+          orConditions.push({ materialName: master.name });
+        }
 
-          if (master) {
-            const currentUnitNorm = normalizeUom(item.unit);
-            const masterUnitNorm = normalizeUom(master.unit);
-            if (currentUnitNorm !== masterUnitNorm || item.unit !== master.unit) {
-              item.unit = master.unit;
-              item.hasSecondaryUnit = Boolean(master.hasSecondaryUnit);
-              item.secondaryUnit = master.secondaryUnit || "";
-              item.conversionFactor = Number(master.conversionFactor) || 1;
-              fgModified = true;
-              bomItemsFixedCount++;
+        const updateResult = await Inventory.updateMany(
+          { company: companyId, $or: orConditions },
+          {
+            $set: {
+              unit: master.unit,
+              hasSecondaryUnit: Boolean(master.hasSecondaryUnit),
+              secondaryUnit: master.secondaryUnit || "",
+              conversionFactor: Number(master.conversionFactor) || 1,
+              materialName: master.name,
+              materialId: master._id,
+              itemType: master.itemType,
+              ...(master.categoryId ? { categoryId: master.categoryId } : {}),
+              ...(master.locationId ? { locationId: master.locationId } : {})
             }
-          }
+          },
+          sOpts()
+        );
+
+        if (updateResult.modifiedCount > 0) {
+          inventoryFixedCount += updateResult.modifiedCount;
         }
       }
 
-      if (fgModified) {
-        await fg.save();
-      }
-    }
+      // 2. Sync FG Item Embedded BOMs
+      const fgItems = await FGItem.find({ company: companyId }, null, sOpts());
+      for (const fg of fgItems) {
+        let fgModified = false;
+        if (Array.isArray(fg.bom) && fg.bom.length > 0) {
+          for (const item of fg.bom) {
+            const master = findMasterEntry(masterMaps, {
+              id: item.item,
+              name: item.itemName
+            });
 
-    // 3. Sync Standalone BOMs
-    const boms = await BOM.find({ company: companyId });
-    for (const bom of boms) {
-      let bomModified = false;
-      if (Array.isArray(bom.items) && bom.items.length > 0) {
-        for (const item of bom.items) {
-          const master = findMasterEntry(masterMaps, {
-            id: item.material,
-            code: item.materialCode,
-            name: item.materialName
-          });
-
-          if (master) {
-            const currentUnitNorm = normalizeUom(item.unit);
-            const masterUnitNorm = normalizeUom(master.unit);
-            if (currentUnitNorm !== masterUnitNorm || item.unit !== master.unit) {
-              item.unit = master.unit;
-              item.hasSecondaryUnit = Boolean(master.hasSecondaryUnit);
-              item.secondaryUnit = master.secondaryUnit || "";
-              item.conversionFactor = Number(master.conversionFactor) || 1;
-              bomModified = true;
-              bomItemsFixedCount++;
+            if (master) {
+              const currentUnitNorm = normalizeUom(item.unit);
+              const masterUnitNorm = normalizeUom(master.unit);
+              if (currentUnitNorm !== masterUnitNorm || item.unit !== master.unit) {
+                item.unit = master.unit;
+                item.hasSecondaryUnit = Boolean(master.hasSecondaryUnit);
+                item.secondaryUnit = master.secondaryUnit || "";
+                item.conversionFactor = Number(master.conversionFactor) || 1;
+                fgModified = true;
+                bomItemsFixedCount++;
+              }
             }
           }
         }
-      }
 
-      if (bomModified) {
-        await bom.save();
-      }
-    }
-
-    // 4. Sync Material Requests
-    const materialRequests = await MaterialRequest.find({ company: companyId, status: { $ne: "Rejected" } });
-    for (const mr of materialRequests) {
-      let mrModified = false;
-      if (Array.isArray(mr.items) && mr.items.length > 0) {
-        for (const item of mr.items) {
-          const master = findMasterEntry(masterMaps, {
-            id: item.material || item.consumable || item.fgItem || item.component,
-            code: item.materialCode,
-            name: item.materialName
-          });
-
-          if (master) {
-            const currentUnitNorm = normalizeUom(item.unit);
-            const masterUnitNorm = normalizeUom(master.unit);
-            if (currentUnitNorm !== masterUnitNorm || item.unit !== master.unit) {
-              item.unit = master.unit;
-              item.hasSecondaryUnit = Boolean(master.hasSecondaryUnit);
-              item.secondaryUnit = master.secondaryUnit || "";
-              item.conversionFactor = Number(master.conversionFactor) || 1;
-              mrModified = true;
-              materialRequestsFixedCount++;
-            }
-          }
+        if (fgModified) {
+          await fg.save(sOpts());
         }
       }
 
-      if (mrModified) {
-        await mr.save();
+      // 3. Sync Standalone BOMs
+      const boms = await BOM.find({ company: companyId }, null, sOpts());
+      for (const bom of boms) {
+        let bomModified = false;
+        if (Array.isArray(bom.items) && bom.items.length > 0) {
+          for (const item of bom.items) {
+            const master = findMasterEntry(masterMaps, {
+              id: item.material,
+              code: item.materialCode,
+              name: item.materialName
+            });
+
+            if (master) {
+              const currentUnitNorm = normalizeUom(item.unit);
+              const masterUnitNorm = normalizeUom(master.unit);
+              if (currentUnitNorm !== masterUnitNorm || item.unit !== master.unit) {
+                item.unit = master.unit;
+                item.hasSecondaryUnit = Boolean(master.hasSecondaryUnit);
+                item.secondaryUnit = master.secondaryUnit || "";
+                item.conversionFactor = Number(master.conversionFactor) || 1;
+                bomModified = true;
+                bomItemsFixedCount++;
+              }
+            }
+          }
+        }
+
+        if (bomModified) {
+          await bom.save(sOpts());
+        }
       }
-    }
+
+      // 4. Sync Material Requests
+      const materialRequests = await MaterialRequest.find({ company: companyId, status: { $ne: "Rejected" } }, null, sOpts());
+      for (const mr of materialRequests) {
+        let mrModified = false;
+        if (Array.isArray(mr.items) && mr.items.length > 0) {
+          for (const item of mr.items) {
+            const master = findMasterEntry(masterMaps, {
+              id: item.material || item.consumable || item.fgItem || item.component,
+              code: item.materialCode,
+              name: item.materialName
+            });
+
+            if (master) {
+              const currentUnitNorm = normalizeUom(item.unit);
+              const masterUnitNorm = normalizeUom(master.unit);
+              if (currentUnitNorm !== masterUnitNorm || item.unit !== master.unit) {
+                item.unit = master.unit;
+                item.hasSecondaryUnit = Boolean(master.hasSecondaryUnit);
+                item.secondaryUnit = master.secondaryUnit || "";
+                item.conversionFactor = Number(master.conversionFactor) || 1;
+                mrModified = true;
+                materialRequestsFixedCount++;
+              }
+            }
+          }
+        }
+
+        if (mrModified) {
+          await mr.save(sOpts());
+        }
+      }
+    });
 
     res.status(200).json({
       success: true,
@@ -497,7 +509,7 @@ export const syncMasterUoms = async (req, res) => {
         inventoryFixed: inventoryFixedCount,
         bomItemsFixed: bomItemsFixedCount,
         materialRequestsFixed: materialRequestsFixedCount,
-        totalMasterItems: masterMaps.byId.size
+        totalMasterItems
       }
     });
   } catch (error) {

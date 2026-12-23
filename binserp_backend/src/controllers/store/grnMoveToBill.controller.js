@@ -1,6 +1,7 @@
 import { grnSchema } from "../../models/store/index.js";
 import { purchaseBillSchema } from "../../models/purchase/index.js";
 import { isCommercialGRN, syncGRNToPurchaseBill } from "../../utils/purchaseBillSync.helper.js";
+import { withAcidTransaction, sessionOpts } from "../../utils/acidTransaction.helper.js";
 
 const getCompanyId = (req) => {
   return req.company?._id || (req.userType === "company" ? req.user.id : req.user.company?._id);
@@ -29,38 +30,47 @@ export const moveGRNToPurchaseBill = async (req, res) => {
       });
     }
 
-    // Check if a linked Purchase Bill already exists
-    const existingBill = await PurchaseBill.findOne({
-      company: companyId,
-      $or: [
-        ...(grn.purchaseBill ? [{ _id: grn.purchaseBill }] : []),
-        { grn: grn._id },
-        { grnNumber: grn.grnNumber },
-      ],
-    });
+    const { bill, updatedGrn } = await withAcidTransaction(req, async (session) => {
+      const sOpts = (extra = {}) => sessionOpts(session, extra);
 
-    const bill = existingBill
-      ? await syncGRNToPurchaseBill(req, grn, "update")
-      : await syncGRNToPurchaseBill(req, grn, "create");
-
-    if (!bill) {
-      return res.status(500).json({ message: "Failed to create Purchase Bill from GRN." });
-    }
-
-    const updatedGrn = await GRN.findByIdAndUpdate(
-      grn._id,
-      {
-        $set: {
-          movedToBill: true,
-          movedToBillAt: grn.movedToBillAt || new Date(),
-          isBilled: true,
-          billingStatus: "Fully Billed",
-          purchaseBill: bill._id,
-          purchaseBillNumber: bill.billNumber,
+      const existingBill = await PurchaseBill.findOne(
+        {
+          company: companyId,
+          $or: [
+            ...(grn.purchaseBill ? [{ _id: grn.purchaseBill }] : []),
+            { grn: grn._id },
+            { grnNumber: grn.grnNumber },
+          ],
         },
-      },
-      { new: true }
-    );
+        null,
+        sOpts()
+      );
+
+      const syncedBill = existingBill
+        ? await syncGRNToPurchaseBill(req, grn, "update", { session })
+        : await syncGRNToPurchaseBill(req, grn, "create", { session });
+
+      if (!syncedBill) {
+        throw new Error("Failed to create Purchase Bill from GRN.");
+      }
+
+      const nextGrn = await GRN.findByIdAndUpdate(
+        grn._id,
+        {
+          $set: {
+            movedToBill: true,
+            movedToBillAt: grn.movedToBillAt || new Date(),
+            isBilled: true,
+            billingStatus: "Fully Billed",
+            purchaseBill: syncedBill._id,
+            purchaseBillNumber: syncedBill.billNumber,
+          },
+        },
+        sOpts({ new: true })
+      );
+
+      return { bill: syncedBill, updatedGrn: nextGrn };
+    });
 
     return res.status(200).json({
       message: `GRN ${grn.grnNumber} moved to Purchase Bills (${bill.billNumber}).`,
@@ -114,32 +124,38 @@ export const undoMoveGRNToPurchaseBill = async (req, res) => {
       });
     }
 
-    if (linkedBills.length > 0) {
-      const idsToDelete = linkedBills.map((b) => b._id);
-      await PurchaseBill.deleteMany({ _id: { $in: idsToDelete }, company: companyId });
-    }
+    const { updatedGrn, removedBillsCount } = await withAcidTransaction(req, async (session) => {
+      const sOpts = (extra = {}) => sessionOpts(session, extra);
 
-    const updatedGrn = await GRN.findByIdAndUpdate(
-      grn._id,
-      {
-        $set: {
-          movedToBill: false,
-          movedToBillAt: null,
-          isBilled: false,
-          billingStatus: "Unbilled",
-          purchaseBillNumber: "",
+      if (linkedBills.length > 0) {
+        const idsToDelete = linkedBills.map((b) => b._id);
+        await PurchaseBill.deleteMany({ _id: { $in: idsToDelete }, company: companyId }, sOpts());
+      }
+
+      const nextGrn = await GRN.findByIdAndUpdate(
+        grn._id,
+        {
+          $set: {
+            movedToBill: false,
+            movedToBillAt: null,
+            isBilled: false,
+            billingStatus: "Unbilled",
+            purchaseBillNumber: "",
+          },
+          $unset: {
+            purchaseBill: "",
+          },
         },
-        $unset: {
-          purchaseBill: "",
-        },
-      },
-      { new: true }
-    );
+        sOpts({ new: true })
+      );
+
+      return { updatedGrn: nextGrn, removedBillsCount: linkedBills.length };
+    });
 
     return res.status(200).json({
       message: `GRN ${grn.grnNumber} removed from Purchase Bills.`,
       grn: updatedGrn,
-      removedBillsCount: linkedBills.length,
+      removedBillsCount,
     });
   } catch (error) {
     console.error("[undoMoveGRNToPurchaseBill] Error:", error);

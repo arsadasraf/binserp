@@ -3,9 +3,10 @@ import {
   jobWorkSchema, vendorSchema, rmBoItemSchema, 
   rmInventoryMonthlySchema, fgItemSchema, stockTransactionSchema 
 } from "../../models/store/index.js";
-import { updateInventoryStock } from './updateInventoryStock.controller.js';
+import { updateInventoryStock, extractDualUomOptions } from './updateInventoryStock.controller.js';
 import { componentSchema, jobSchema } from "../../models/ppc/index.js";
 import { checkTimeLockGovernance } from "../../utils/timeLockGovernance.js";
+import { withAcidTransaction, sessionOpts } from "../../utils/acidTransaction.helper.js";
 
 const getCompanyId = (req) => {
   return req.company?._id || (req.userType === "company" ? req.user.id : req.user.company?._id);
@@ -43,17 +44,26 @@ export const deleteJobWorkChallan = async (req, res) => {
     const vendorDoc = await req.getModel("Vendor", vendorSchema).findById(existingChallan.vendor);
     const vendorName = vendorDoc ? vendorDoc.name : "Subcontractor Vendor";
 
-    for (const item of (existingChallan.items || [])) {
-      if (existingChallan.jobWorkType !== "route-card" && existingChallan.jobWorkType !== "wip-to-wip" && (item.itemType === "bo" || item.itemType === "rm") && item.item) {
-        try {
-          // Revert stock (+quantitySent)
+    // ACID Transaction: Stock reversal + WIP tx cleanup + PPC route card reset + Challan deletion
+    await withAcidTransaction(req, async (session) => {
+      const sOpts = (extra = {}) => sessionOpts(session, extra);
+
+      for (const item of (existingChallan.items || [])) {
+        const isStoreMat = item.itemType === "bo" || item.itemType === "rm" || item.itemType === "consumable" || item.itemType === "Consumable" || item.itemType === "fg" || item.itemType === "inhouse" || item.itemType === "Component" || item.itemType === "component";
+        if (existingChallan.jobWorkType !== "route-card" && existingChallan.jobWorkType !== "wip-to-wip" && isStoreMat && item.item) {
+          const stockType = (item.itemType === "consumable" || item.itemType === "Consumable")
+            ? "Consumable"
+            : (item.itemType === "bo" ? "BoughtOut" : ((item.itemType === "fg" || item.itemType === "inhouse" || item.itemType === "Component" || item.itemType === "component") ? "FinishedGoods" : "RawMaterial"));
+
           await updateInventoryStock(
             req,
             item.item,
-            Number(item.quantitySent), // Positive to restore stock
+            Number(item.quantitySent),
             item.unit || "PCS",
             undefined,
-            {
+            extractDualUomOptions(item, {
+              session,
+              itemType: stockType,
               transactionCategory: "RETURNABLE_DC_DELETE_REVERSAL",
               referenceDocType: "JobWorkChallan",
               referenceDocId: existingChallan._id,
@@ -61,39 +71,31 @@ export const deleteJobWorkChallan = async (req, res) => {
               recipientOrSource: vendorName,
               purpose: `Reverted Returnable DC Deletion (${existingChallan.challanNumber})`,
               performedBy: req.user?.id || req.user?._id,
-            }
+            })
           );
 
-          // Decrement monthly outward metrics
-          await RMInventoryMonthly.findOneAndUpdate(
-            { company: companyId, material: item.item, month: currentMonthStr },
-            { $inc: { totalOutwardQuantity: -Number(item.quantitySent) } }
-          );
-        } catch (stockErr) {
-          console.error("[deleteJobWorkChallan] Error reverting stock:", stockErr);
+          if (item.itemType === "bo" || item.itemType === "rm") {
+            await RMInventoryMonthly.findOneAndUpdate(
+              { company: companyId, material: item.item, month: currentMonthStr },
+              { $inc: { totalOutwardQuantity: -Number(item.quantitySent) } },
+              sOpts()
+            );
+          }
         }
       }
-    }
 
-    // 3b. If WIP-to-WIP: Clean up outward stock transactions
-    if (existingChallan.jobWorkType === "wip-to-wip") {
-      try {
+      if (existingChallan.jobWorkType === "wip-to-wip") {
         const StockTransaction = req.getModel("StockTransaction", stockTransactionSchema);
         await StockTransaction.deleteMany({
           company: companyId,
           referenceDocType: "JobWorkChallan",
           referenceDocId: existingChallan._id,
-        });
-      } catch (stErr) {
-        console.error("[deleteJobWorkChallan] Error cleaning up WIP StockTransaction:", stErr);
+        }, sOpts());
       }
-    }
 
-    // 4. Reset PPC Job route card operation if linked
-    if (existingChallan.jobWorkType === "route-card" && existingChallan.routeCardRef?.job) {
-      try {
+      if (existingChallan.jobWorkType === "route-card" && existingChallan.routeCardRef?.job) {
         const Job = req.getModel("Job", jobSchema);
-        const jobDoc = await Job.findById(existingChallan.routeCardRef.job);
+        const jobDoc = await Job.findById(existingChallan.routeCardRef.job, null, sOpts());
         if (jobDoc && Array.isArray(jobDoc.processHistory)) {
           const op = jobDoc.processHistory.find(
             (p) => p.sequence === existingChallan.routeCardRef.operationSequence || p.isJobWork
@@ -102,16 +104,13 @@ export const deleteJobWorkChallan = async (req, res) => {
             op.status = "Pending";
             op.isJobWork = false;
             op.assignedVendor = undefined;
-            await jobDoc.save();
+            await jobDoc.save(sOpts());
           }
         }
-      } catch (jobErr) {
-        console.error("[deleteJobWorkChallan] Error resetting PPC Job:", jobErr);
       }
-    }
 
-    // 5. Delete document
-    await JobWorkChallan.findOneAndDelete({ _id: id, company: companyId });
+      await JobWorkChallan.findOneAndDelete({ _id: id, company: companyId }, sOpts());
+    });
 
     res.status(200).json({ message: "Job Work Challan deleted and stock restored successfully" });
   } catch (error) {
