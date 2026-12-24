@@ -1009,7 +1009,7 @@ export default function PurchaseBillTable({
       {/* KPI Financial Metric Summary Cards (Lazy: calculated on-demand only when KPIs is clicked) */}
       {showDashboard && dynamicMetrics && (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 animate-in fade-in slide-in-from-top-2 duration-200">
-          {/* 1. Total Bills (Actual + Tax + Total) */}
+          {/* 1. Total Bills (Actual on Top + Taxes & With Taxes Below) */}
           <div className="bg-white dark:bg-slate-900 p-3.5 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-2xs flex flex-col justify-between gap-2">
             <div>
               <div className="flex items-center justify-between">
@@ -1021,29 +1021,29 @@ export default function PurchaseBillTable({
                 </span>
               </div>
               <div className="text-lg font-black text-slate-900 dark:text-slate-100 mt-1 font-mono">
-                ₹{dynamicMetrics.totalBillAmount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                ₹{dynamicMetrics.totalActualAmount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
               </div>
               <div className="text-[11px] text-slate-400 mt-0.5 font-medium">
-                {dynamicMetrics.totalBillsCount} Bills recorded
+                Actual (Excl. Tax) • {dynamicMetrics.totalBillsCount} Bills
               </div>
             </div>
             <div className="pt-2 border-t border-slate-100 dark:border-slate-800 grid grid-cols-2 gap-1.5 text-[10.5px]">
               <div className="bg-slate-50 dark:bg-slate-800/60 px-2 py-1 rounded-lg">
-                <span className="text-slate-400 font-semibold block text-[9.5px] uppercase">Actual</span>
+                <span className="text-slate-400 font-semibold block text-[9.5px] uppercase">Taxes (GST)</span>
                 <span className="font-mono font-bold text-slate-700 dark:text-slate-200">
-                  ₹{dynamicMetrics.totalActualAmount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  ₹{dynamicMetrics.totalTaxAmount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                 </span>
               </div>
               <div className="bg-indigo-50/60 dark:bg-indigo-950/40 px-2 py-1 rounded-lg">
-                <span className="text-indigo-500 dark:text-indigo-400 font-semibold block text-[9.5px] uppercase">Tax (GST)</span>
+                <span className="text-indigo-500 dark:text-indigo-400 font-semibold block text-[9.5px] uppercase">With Taxes</span>
                 <span className="font-mono font-bold text-indigo-700 dark:text-indigo-300">
-                  ₹{dynamicMetrics.totalTaxAmount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  ₹{dynamicMetrics.totalBillAmount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                 </span>
               </div>
             </div>
           </div>
 
-          {/* 2. Total Paid (Actual + Tax + Total) */}
+          {/* 2. Total Paid (Actual on Top + Taxes & With Taxes Below) */}
           <div className="bg-white dark:bg-slate-900 p-3.5 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-2xs flex flex-col justify-between gap-2">
             <div>
               <div className="flex items-center justify-between">
@@ -1055,29 +1055,29 @@ export default function PurchaseBillTable({
                 </span>
               </div>
               <div className="text-lg font-black text-emerald-600 dark:text-emerald-400 mt-1 font-mono">
-                ₹{dynamicMetrics.totalPaidAmount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                ₹{dynamicMetrics.paidActualAmount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
               </div>
               <div className="text-[11px] text-slate-400 mt-0.5 font-medium">
-                {dynamicMetrics.paidCount} Fully Paid
+                Actual (Excl. Tax) • {dynamicMetrics.paidCount} Fully Paid
               </div>
             </div>
             <div className="pt-2 border-t border-slate-100 dark:border-slate-800 grid grid-cols-2 gap-1.5 text-[10.5px]">
               <div className="bg-slate-50 dark:bg-slate-800/60 px-2 py-1 rounded-lg">
-                <span className="text-slate-400 font-semibold block text-[9.5px] uppercase">Actual</span>
+                <span className="text-slate-400 font-semibold block text-[9.5px] uppercase">Taxes (GST)</span>
                 <span className="font-mono font-bold text-slate-700 dark:text-slate-200">
-                  ₹{dynamicMetrics.paidActualAmount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  ₹{dynamicMetrics.paidTaxAmount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                 </span>
               </div>
               <div className="bg-emerald-50/60 dark:bg-emerald-950/40 px-2 py-1 rounded-lg">
-                <span className="text-emerald-600 dark:text-emerald-400 font-semibold block text-[9.5px] uppercase">Tax (GST)</span>
+                <span className="text-emerald-600 dark:text-emerald-400 font-semibold block text-[9.5px] uppercase">With Taxes</span>
                 <span className="font-mono font-bold text-emerald-700 dark:text-emerald-300">
-                  ₹{dynamicMetrics.paidTaxAmount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  ₹{dynamicMetrics.totalPaidAmount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                 </span>
               </div>
             </div>
           </div>
 
-          {/* 3. Outstanding Balance (Actual + Tax + Total Value) */}
+          {/* 3. Outstanding Balance (Actual on Top + Taxes & With Taxes Below) */}
           <div className="bg-white dark:bg-slate-900 p-3.5 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-2xs flex flex-col justify-between gap-2">
             <div>
               <div className="flex items-center justify-between">
@@ -1089,29 +1089,29 @@ export default function PurchaseBillTable({
                 </span>
               </div>
               <div className="text-lg font-black text-amber-600 dark:text-amber-400 mt-1 font-mono">
-                ₹{dynamicMetrics.totalOutstandingAmount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                ₹{dynamicMetrics.balanceActualAmount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
               </div>
               <div className="text-[11px] text-slate-400 mt-0.5 font-medium">
-                {dynamicMetrics.unpaidCount} Pending Payment • Total Balance
+                Actual (Excl. Tax) • {dynamicMetrics.unpaidCount} Pending
               </div>
             </div>
             <div className="pt-2 border-t border-slate-100 dark:border-slate-800 grid grid-cols-2 gap-1.5 text-[10.5px]">
               <div className="bg-slate-50 dark:bg-slate-800/60 px-2 py-1 rounded-lg">
-                <span className="text-slate-400 font-semibold block text-[9.5px] uppercase">Actual</span>
+                <span className="text-slate-400 font-semibold block text-[9.5px] uppercase">Taxes (GST)</span>
                 <span className="font-mono font-bold text-slate-700 dark:text-slate-200">
-                  ₹{dynamicMetrics.balanceActualAmount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  ₹{dynamicMetrics.balanceTaxAmount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                 </span>
               </div>
               <div className="bg-amber-50/70 dark:bg-amber-950/40 px-2 py-1 rounded-lg">
-                <span className="text-amber-600 dark:text-amber-400 font-semibold block text-[9.5px] uppercase">Tax (GST)</span>
+                <span className="text-amber-600 dark:text-amber-400 font-semibold block text-[9.5px] uppercase">With Taxes</span>
                 <span className="font-mono font-bold text-amber-700 dark:text-amber-300">
-                  ₹{dynamicMetrics.balanceTaxAmount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  ₹{dynamicMetrics.totalOutstandingAmount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                 </span>
               </div>
             </div>
           </div>
 
-          {/* 4. Overdue Bills (Count + Actual / Tax / Total) */}
+          {/* 4. Overdue Bills (Actual on Top + Taxes & With Taxes Below) */}
           <div className="bg-white dark:bg-slate-900 p-3.5 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-2xs flex flex-col justify-between gap-2">
             <div>
               <div className="flex items-center justify-between">
@@ -1123,23 +1123,23 @@ export default function PurchaseBillTable({
                 </span>
               </div>
               <div className="text-lg font-black text-rose-600 dark:text-rose-400 mt-1 font-mono">
-                ₹{dynamicMetrics.overdueTotalAmount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                ₹{dynamicMetrics.overdueActualAmount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
               </div>
               <div className="text-[11px] text-rose-500 mt-0.5 font-medium">
-                {dynamicMetrics.overdueCount} Overdue bill{dynamicMetrics.overdueCount === 1 ? '' : 's'}
+                Actual (Excl. Tax) • {dynamicMetrics.overdueCount} Overdue
               </div>
             </div>
             <div className="pt-2 border-t border-slate-100 dark:border-slate-800 grid grid-cols-2 gap-1.5 text-[10.5px]">
               <div className="bg-slate-50 dark:bg-slate-800/60 px-2 py-1 rounded-lg">
-                <span className="text-slate-400 font-semibold block text-[9.5px] uppercase">Actual</span>
+                <span className="text-slate-400 font-semibold block text-[9.5px] uppercase">Taxes (GST)</span>
                 <span className="font-mono font-bold text-slate-700 dark:text-slate-200">
-                  ₹{dynamicMetrics.overdueActualAmount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  ₹{dynamicMetrics.overdueTaxAmount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                 </span>
               </div>
               <div className="bg-rose-50/70 dark:bg-rose-950/40 px-2 py-1 rounded-lg">
-                <span className="text-rose-600 dark:text-rose-400 font-semibold block text-[9.5px] uppercase">Tax (GST)</span>
+                <span className="text-rose-600 dark:text-rose-400 font-semibold block text-[9.5px] uppercase">With Taxes</span>
                 <span className="font-mono font-bold text-rose-700 dark:text-rose-300">
-                  ₹{dynamicMetrics.overdueTaxAmount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  ₹{dynamicMetrics.overdueTotalAmount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                 </span>
               </div>
             </div>

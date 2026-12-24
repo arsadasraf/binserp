@@ -854,6 +854,14 @@ export default function OutwardQuotationTab({ token, initialRfqId, onError, onSu
         let sentActiveInr = 0;
         let pendingApprovalInr = 0;
         let approvedInr = 0;
+        let totalPipelineActualInr = 0;
+        let totalPipelineTaxInr = 0;
+        let sentActiveActualInr = 0;
+        let sentActiveTaxInr = 0;
+        let pendingApprovalActualInr = 0;
+        let pendingApprovalTaxInr = 0;
+        let approvedActualInr = 0;
+        let approvedTaxInr = 0;
 
         let totalPipelineCount = 0;
         let sentActiveCount = 0;
@@ -865,12 +873,25 @@ export default function OutwardQuotationTab({ token, initialRfqId, onError, onSu
 
         (Array.isArray(filteredQuotations) ? filteredQuotations : []).forEach((q: any) => {
             const amt = Number(q.totalAmount || q.grandTotal || q.subtotal || 0);
+            const taxRaw = Number(
+                q.taxAmount ??
+                q.totalTax ??
+                (Array.isArray(q.items) ? q.items.reduce((s: number, it: any) => s + Number(it.taxAmount || 0), 0) : 0)
+            ) || 0;
+            const actualRaw = q.subtotal != null && Number(q.subtotal) > 0
+                ? Number(q.subtotal)
+                : Math.max(0, amt - taxRaw);
+
             const curr = normalizeCurrencyCode(q.currency);
             const inrVal = convertToINR(amt, curr).inrAmount;
+            const inrActualVal = convertToINR(actualRaw, curr).inrAmount;
+            const inrTaxVal = convertToINR(taxRaw, curr).inrAmount;
             const status = q.status || 'Draft';
 
             if (status !== 'Rejected' && status !== 'Closed') {
                 totalPipelineInr += inrVal;
+                totalPipelineActualInr += inrActualVal;
+                totalPipelineTaxInr += inrTaxVal;
                 totalPipelineCount += 1;
 
                 currencyTotals[curr] = (currencyTotals[curr] || 0) + amt;
@@ -879,28 +900,44 @@ export default function OutwardQuotationTab({ token, initialRfqId, onError, onSu
 
             if (status === 'Sent') {
                 sentActiveInr += inrVal;
+                sentActiveActualInr += inrActualVal;
+                sentActiveTaxInr += inrTaxVal;
                 sentActiveCount += 1;
             } else if (status === 'Pending Approval' || status === 'Draft') {
                 pendingApprovalInr += inrVal;
+                pendingApprovalActualInr += inrActualVal;
+                pendingApprovalTaxInr += inrTaxVal;
                 pendingApprovalCount += 1;
             } else if (status === 'Approved') {
                 approvedInr += inrVal;
+                approvedActualInr += inrActualVal;
+                approvedTaxInr += inrTaxVal;
                 approvedCount += 1;
             }
         });
 
+        const fmtInr = (v: number) => `₹${v.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
         return {
             totalPipelineInr,
-            formattedTotalPipelineInr: `₹${totalPipelineInr.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+            formattedTotalPipelineInr: fmtInr(totalPipelineInr),
+            formattedTotalPipelineActualInr: fmtInr(totalPipelineActualInr),
+            formattedTotalPipelineTaxInr: fmtInr(totalPipelineTaxInr),
             totalPipelineCount,
             sentActiveInr,
-            formattedSentActiveInr: `₹${sentActiveInr.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+            formattedSentActiveInr: fmtInr(sentActiveInr),
+            formattedSentActiveActualInr: fmtInr(sentActiveActualInr),
+            formattedSentActiveTaxInr: fmtInr(sentActiveTaxInr),
             sentActiveCount,
             pendingApprovalInr,
-            formattedPendingApprovalInr: `₹${pendingApprovalInr.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+            formattedPendingApprovalInr: fmtInr(pendingApprovalInr),
+            formattedPendingApprovalActualInr: fmtInr(pendingApprovalActualInr),
+            formattedPendingApprovalTaxInr: fmtInr(pendingApprovalTaxInr),
             pendingApprovalCount,
             approvedInr,
-            formattedApprovedInr: `₹${approvedInr.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+            formattedApprovedInr: fmtInr(approvedInr),
+            formattedApprovedActualInr: fmtInr(approvedActualInr),
+            formattedApprovedTaxInr: fmtInr(approvedTaxInr),
             approvedCount,
             currencyTotals,
             currencyInrTotals,
@@ -944,83 +981,131 @@ export default function OutwardQuotationTab({ token, initialRfqId, onError, onSu
                         </div>
 
                         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
-                            {/* Card 1: Total Pipeline Value */}
-                            <div className="bg-gradient-to-br from-indigo-50/90 via-white to-slate-50 dark:from-indigo-950/30 dark:via-slate-900 dark:to-slate-900 p-4 rounded-2xl border border-indigo-100 dark:border-indigo-900/40 shadow-xs relative overflow-hidden">
-                                <div className="flex items-center justify-between text-indigo-600 dark:text-indigo-400 mb-2">
-                                    <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">Total Pipeline Value</span>
-                                    <div className="w-8 h-8 rounded-xl bg-indigo-100 dark:bg-indigo-900/50 flex items-center justify-center">
-                                        <IndianRupee size={16} />
+                            {/* Card 1: Total Pipeline Value (Actual on Top + Taxes & With Taxes Below) */}
+                            <div className="bg-gradient-to-br from-indigo-50/90 via-white to-slate-50 dark:from-indigo-950/30 dark:via-slate-900 dark:to-slate-900 p-4 rounded-2xl border border-indigo-100 dark:border-indigo-900/40 shadow-xs relative overflow-hidden flex flex-col justify-between gap-2">
+                                <div>
+                                    <div className="flex items-center justify-between text-indigo-600 dark:text-indigo-400 mb-1.5">
+                                        <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">Total Pipeline Value</span>
+                                        <div className="w-8 h-8 rounded-xl bg-indigo-100 dark:bg-indigo-900/50 flex items-center justify-center">
+                                            <IndianRupee size={16} />
+                                        </div>
+                                    </div>
+                                    <div className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white font-mono tracking-tight truncate">
+                                        {overallQuoteFinancials.formattedTotalPipelineActualInr}
+                                    </div>
+                                    <div className="mt-0.5 flex items-center justify-between text-[10.5px] text-slate-400">
+                                        <span>Actual (Excl. Tax)</span>
+                                        <span className="font-bold text-indigo-600 dark:text-indigo-400">{filteredQuotations.length} Quotes</span>
                                     </div>
                                 </div>
-                                <div className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white font-mono tracking-tight truncate">
-                                    {overallQuoteFinancials.formattedTotalPipelineInr}
-                                </div>
-                                <div className="mt-1 flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
-                                    <span>Active Proposals</span>
-                                    <span className="font-bold text-indigo-600 dark:text-indigo-400">{filteredQuotations.length} Quotes</span>
+                                <div className="pt-2 border-t border-indigo-100/80 dark:border-indigo-900/40 grid grid-cols-2 gap-1.5 text-[10.5px]">
+                                    <div className="bg-slate-50 dark:bg-slate-800/60 px-2 py-1 rounded-lg">
+                                        <span className="text-slate-400 font-semibold block text-[9.5px] uppercase">Taxes (GST)</span>
+                                        <span className="font-mono font-bold text-slate-700 dark:text-slate-200">{overallQuoteFinancials.formattedTotalPipelineTaxInr}</span>
+                                    </div>
+                                    <div className="bg-indigo-50/70 dark:bg-indigo-950/40 px-2 py-1 rounded-lg">
+                                        <span className="text-indigo-600 dark:text-indigo-400 font-semibold block text-[9.5px] uppercase">With Taxes</span>
+                                        <span className="font-mono font-bold text-indigo-700 dark:text-indigo-300">{overallQuoteFinancials.formattedTotalPipelineInr}</span>
+                                    </div>
                                 </div>
                             </div>
 
-                            {/* Card 2: Sent / Active Proposals */}
+                            {/* Card 2: Sent / Active Proposals (Actual on Top + Taxes & With Taxes Below) */}
                             <div 
                                 onClick={() => setFilterStatus(filterStatus === 'Sent' ? 'All' : 'Sent')}
-                                className="bg-gradient-to-br from-blue-50/90 via-white to-slate-50 dark:from-blue-950/30 dark:via-slate-900 dark:to-slate-900 p-4 rounded-2xl border border-blue-100 dark:border-blue-900/40 shadow-xs relative overflow-hidden cursor-pointer group hover:border-blue-400 dark:hover:border-blue-600 transition-colors"
+                                className="bg-gradient-to-br from-blue-50/90 via-white to-slate-50 dark:from-blue-950/30 dark:via-slate-900 dark:to-slate-900 p-4 rounded-2xl border border-blue-100 dark:border-blue-900/40 shadow-xs relative overflow-hidden cursor-pointer group hover:border-blue-400 dark:hover:border-blue-600 transition-colors flex flex-col justify-between gap-2"
                                 title="Click to filter Active / Sent Quotes"
                             >
-                                <div className="flex items-center justify-between text-blue-600 dark:text-blue-400 mb-2">
-                                    <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">Active / Sent Quotes</span>
-                                    <div className="w-8 h-8 rounded-xl bg-blue-100 dark:bg-blue-900/50 flex items-center justify-center group-hover:scale-105 transition-transform">
-                                        <ArrowRight size={16} />
+                                <div>
+                                    <div className="flex items-center justify-between text-blue-600 dark:text-blue-400 mb-1.5">
+                                        <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">Active / Sent Quotes</span>
+                                        <div className="w-8 h-8 rounded-xl bg-blue-100 dark:bg-blue-900/50 flex items-center justify-center group-hover:scale-105 transition-transform">
+                                            <ArrowRight size={16} />
+                                        </div>
+                                    </div>
+                                    <div className="text-xl sm:text-2xl font-black text-blue-600 dark:text-blue-400 font-mono tracking-tight truncate">
+                                        {overallQuoteFinancials.formattedSentActiveActualInr}
+                                    </div>
+                                    <div className="mt-0.5 flex items-center justify-between text-[10.5px] text-slate-400">
+                                        <span>Actual (Excl. Tax)</span>
+                                        <span className="font-bold text-blue-600 dark:text-blue-400">{overallQuoteFinancials.sentActiveCount} Sent</span>
                                     </div>
                                 </div>
-                                <div className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white font-mono tracking-tight truncate">
-                                    {overallQuoteFinancials.formattedSentActiveInr}
-                                </div>
-                                <div className="mt-1 flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
-                                    <span>Awaiting Customer Decision</span>
-                                    <span className="font-bold text-blue-600 dark:text-blue-400">{overallQuoteFinancials.sentActiveCount} Sent</span>
+                                <div className="pt-2 border-t border-blue-100/80 dark:border-blue-900/40 grid grid-cols-2 gap-1.5 text-[10.5px]">
+                                    <div className="bg-slate-50 dark:bg-slate-800/60 px-2 py-1 rounded-lg">
+                                        <span className="text-slate-400 font-semibold block text-[9.5px] uppercase">Taxes (GST)</span>
+                                        <span className="font-mono font-bold text-slate-700 dark:text-slate-200">{overallQuoteFinancials.formattedSentActiveTaxInr}</span>
+                                    </div>
+                                    <div className="bg-blue-50/70 dark:bg-blue-950/40 px-2 py-1 rounded-lg">
+                                        <span className="text-blue-600 dark:text-blue-400 font-semibold block text-[9.5px] uppercase">With Taxes</span>
+                                        <span className="font-mono font-bold text-blue-700 dark:text-blue-300">{overallQuoteFinancials.formattedSentActiveInr}</span>
+                                    </div>
                                 </div>
                             </div>
 
-                            {/* Card 3: Pending Approvals */}
+                            {/* Card 3: Pending Approvals (Actual on Top + Taxes & With Taxes Below) */}
                             <div 
                                 onClick={() => setFilterStatus(filterStatus === 'Pending Approval' ? 'All' : 'Pending Approval')}
-                                className="bg-gradient-to-br from-amber-50/90 via-white to-slate-50 dark:from-amber-950/30 dark:via-slate-900 dark:to-slate-900 p-4 rounded-2xl border border-amber-100 dark:border-amber-900/40 shadow-xs relative overflow-hidden cursor-pointer group hover:border-amber-400 dark:hover:border-amber-600 transition-colors"
+                                className="bg-gradient-to-br from-amber-50/90 via-white to-slate-50 dark:from-amber-950/30 dark:via-slate-900 dark:to-slate-900 p-4 rounded-2xl border border-amber-100 dark:border-amber-900/40 shadow-xs relative overflow-hidden cursor-pointer group hover:border-amber-400 dark:hover:border-amber-600 transition-colors flex flex-col justify-between gap-2"
                                 title="Click to filter Pending Approval Quotes"
                             >
-                                <div className="flex items-center justify-between text-amber-600 dark:text-amber-400 mb-2">
-                                    <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">Pending Approval</span>
-                                    <div className="w-8 h-8 rounded-xl bg-amber-100 dark:bg-amber-900/50 flex items-center justify-center group-hover:scale-105 transition-transform">
-                                        <Clock size={16} />
+                                <div>
+                                    <div className="flex items-center justify-between text-amber-600 dark:text-amber-400 mb-1.5">
+                                        <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">Pending Approval</span>
+                                        <div className="w-8 h-8 rounded-xl bg-amber-100 dark:bg-amber-900/50 flex items-center justify-center group-hover:scale-105 transition-transform">
+                                            <Clock size={16} />
+                                        </div>
+                                    </div>
+                                    <div className="text-xl sm:text-2xl font-black text-amber-600 dark:text-amber-400 font-mono tracking-tight truncate">
+                                        {overallQuoteFinancials.formattedPendingApprovalActualInr}
+                                    </div>
+                                    <div className="mt-0.5 flex items-center justify-between text-[10.5px] text-slate-400">
+                                        <span>Actual (Excl. Tax)</span>
+                                        <span className="font-bold text-amber-600 dark:text-amber-400">{overallQuoteFinancials.pendingApprovalCount} Review</span>
                                     </div>
                                 </div>
-                                <div className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white font-mono tracking-tight truncate">
-                                    {overallQuoteFinancials.formattedPendingApprovalInr}
-                                </div>
-                                <div className="mt-1 flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
-                                    <span>Draft / Internal Review</span>
-                                    <span className="font-bold text-amber-600 dark:text-amber-400">{overallQuoteFinancials.pendingApprovalCount} Review</span>
+                                <div className="pt-2 border-t border-amber-100/80 dark:border-amber-900/40 grid grid-cols-2 gap-1.5 text-[10.5px]">
+                                    <div className="bg-slate-50 dark:bg-slate-800/60 px-2 py-1 rounded-lg">
+                                        <span className="text-slate-400 font-semibold block text-[9.5px] uppercase">Taxes (GST)</span>
+                                        <span className="font-mono font-bold text-slate-700 dark:text-slate-200">{overallQuoteFinancials.formattedPendingApprovalTaxInr}</span>
+                                    </div>
+                                    <div className="bg-amber-50/70 dark:bg-amber-950/40 px-2 py-1 rounded-lg">
+                                        <span className="text-amber-600 dark:text-amber-400 font-semibold block text-[9.5px] uppercase">With Taxes</span>
+                                        <span className="font-mono font-bold text-amber-700 dark:text-amber-300">{overallQuoteFinancials.formattedPendingApprovalInr}</span>
+                                    </div>
                                 </div>
                             </div>
 
-                            {/* Card 4: Approved / Converted */}
+                            {/* Card 4: Approved / Converted (Actual on Top + Taxes & With Taxes Below) */}
                             <div 
                                 onClick={() => setFilterStatus(filterStatus === 'Approved' ? 'All' : 'Approved')}
-                                className="bg-gradient-to-br from-emerald-50/90 via-white to-slate-50 dark:from-emerald-950/30 dark:via-slate-900 dark:to-slate-900 p-4 rounded-2xl border border-emerald-100 dark:border-emerald-900/40 shadow-xs relative overflow-hidden cursor-pointer group hover:border-emerald-400 dark:hover:border-emerald-600 transition-colors"
+                                className="bg-gradient-to-br from-emerald-50/90 via-white to-slate-50 dark:from-emerald-950/30 dark:via-slate-900 dark:to-slate-900 p-4 rounded-2xl border border-emerald-100 dark:border-emerald-900/40 shadow-xs relative overflow-hidden cursor-pointer group hover:border-emerald-400 dark:hover:border-emerald-600 transition-colors flex flex-col justify-between gap-2"
                                 title="Click to filter Approved Quotes"
                             >
-                                <div className="flex items-center justify-between text-emerald-600 dark:text-emerald-400 mb-2">
-                                    <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">Approved / Converted</span>
-                                    <div className="w-8 h-8 rounded-xl bg-emerald-100 dark:bg-emerald-900/50 flex items-center justify-center group-hover:scale-105 transition-transform">
-                                        <CheckCircle2 size={16} />
+                                <div>
+                                    <div className="flex items-center justify-between text-emerald-600 dark:text-emerald-400 mb-1.5">
+                                        <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">Approved / Converted</span>
+                                        <div className="w-8 h-8 rounded-xl bg-emerald-100 dark:bg-emerald-900/50 flex items-center justify-center group-hover:scale-105 transition-transform">
+                                            <CheckCircle2 size={16} />
+                                        </div>
+                                    </div>
+                                    <div className="text-xl sm:text-2xl font-black text-emerald-600 dark:text-emerald-400 font-mono tracking-tight truncate">
+                                        {overallQuoteFinancials.formattedApprovedActualInr}
+                                    </div>
+                                    <div className="mt-0.5 flex items-center justify-between text-[10.5px] text-slate-400">
+                                        <span>Actual (Excl. Tax)</span>
+                                        <span className="font-bold text-emerald-600 dark:text-emerald-400">{overallQuoteFinancials.approvedCount} Won</span>
                                     </div>
                                 </div>
-                                <div className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white font-mono tracking-tight truncate">
-                                    {overallQuoteFinancials.formattedApprovedInr}
-                                </div>
-                                <div className="mt-1 flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
-                                    <span>Ready for Customer PO</span>
-                                    <span className="font-bold text-emerald-600 dark:text-emerald-400">{overallQuoteFinancials.approvedCount} Won</span>
+                                <div className="pt-2 border-t border-emerald-100/80 dark:border-emerald-900/40 grid grid-cols-2 gap-1.5 text-[10.5px]">
+                                    <div className="bg-slate-50 dark:bg-slate-800/60 px-2 py-1 rounded-lg">
+                                        <span className="text-slate-400 font-semibold block text-[9.5px] uppercase">Taxes (GST)</span>
+                                        <span className="font-mono font-bold text-slate-700 dark:text-slate-200">{overallQuoteFinancials.formattedApprovedTaxInr}</span>
+                                    </div>
+                                    <div className="bg-emerald-50/70 dark:bg-emerald-950/40 px-2 py-1 rounded-lg">
+                                        <span className="text-emerald-600 dark:text-emerald-400 font-semibold block text-[9.5px] uppercase">With Taxes</span>
+                                        <span className="font-mono font-bold text-emerald-700 dark:text-emerald-300">{overallQuoteFinancials.formattedApprovedInr}</span>
+                                    </div>
                                 </div>
                             </div>
                         </div>

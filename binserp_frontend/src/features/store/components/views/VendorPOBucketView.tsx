@@ -69,68 +69,188 @@ export default function VendorPOBucketView() {
     return true;
   });
 
+  // Compute dynamic Actual / Tax (GST) / With Taxes breakdown from filtered vendor buckets
+  let orderedActual = 0;
+  let orderedTax = 0;
+  let orderedWithTax = 0;
+  let receivedActual = 0;
+  let receivedTax = 0;
+  let receivedWithTax = 0;
+  let pendingActual = 0;
+  let pendingTax = 0;
+  let pendingWithTax = 0;
+  let filteredPoCount = 0;
+
+  filteredBuckets.forEach((b: any) => {
+    const posList = Array.isArray(b.pos) ? b.pos : [];
+    filteredPoCount += posList.length;
+    posList.forEach((po: any) => {
+      const poTotal = Number(po.totalAmount ?? po.grandTotal ?? 0) || 0;
+      const poTax = Number(
+        po.taxAmount ??
+        po.totalTax ??
+        (Array.isArray(po.items) ? po.items.reduce((s: number, it: any) => s + Number(it.taxAmount || 0), 0) : 0)
+      ) || 0;
+      const poActual = Math.max(0, poTotal - poTax);
+
+      // Derive received ratio from items if available, otherwise from status
+      let totalOrdQty = 0;
+      let totalRecQty = 0;
+      if (Array.isArray(po.items)) {
+        po.items.forEach((it: any) => {
+          totalOrdQty += Number(it.quantity || 0);
+          totalRecQty += Number(it.receivedQuantity || 0);
+        });
+      }
+      const recRatio = po.status === 'Completed'
+        ? 1
+        : totalOrdQty > 0
+          ? Math.min(1, Math.max(0, totalRecQty / totalOrdQty))
+          : 0;
+      const pendRatio = Math.max(0, 1 - recRatio);
+
+      orderedActual += poActual;
+      orderedTax += poTax;
+      orderedWithTax += poTotal;
+
+      receivedActual += poActual * recRatio;
+      receivedTax += poTax * recRatio;
+      receivedWithTax += poTotal * recRatio;
+
+      if (po.status !== 'Cancelled') {
+        pendingActual += poActual * pendRatio;
+        pendingTax += poTax * pendRatio;
+        pendingWithTax += poTotal * pendRatio;
+      }
+    });
+  });
+
+  const round2 = (n: number) => Math.round(n * 100) / 100;
+  const bucketKpis = {
+    totalPOs: filteredPoCount || globalMetrics.totalPOs,
+    orderedActual: round2(orderedActual),
+    orderedTax: round2(orderedTax),
+    orderedWithTax: round2(orderedWithTax || globalMetrics.totalOrderedValue),
+    receivedActual: round2(receivedActual),
+    receivedTax: round2(receivedTax),
+    receivedWithTax: round2(receivedWithTax || globalMetrics.totalReceivedValue),
+    pendingActual: round2(pendingActual),
+    pendingTax: round2(pendingTax),
+    pendingWithTax: round2(pendingWithTax || globalMetrics.totalPendingValue),
+  };
+
   return (
     <div className="space-y-4">
 
-      {/* Global Analytics Overview Cards */}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-        <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm">
+      {/* Global Analytics Overview Cards (Actual on Top + Taxes & With Taxes Below) */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4">
+        <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm flex flex-col justify-between">
           <div className="flex justify-between items-start text-slate-500 text-xs font-semibold">
             <span>Total Issued POs</span>
             <div className="p-2 bg-indigo-50 dark:bg-indigo-950/50 text-indigo-600 rounded-xl">
               <ShoppingCart size={16} />
             </div>
           </div>
-          <div className="text-2xl font-black text-slate-900 dark:text-white mt-2">
-            {globalMetrics.totalPOs}
-          </div>
-          <div className="text-[11px] text-slate-400 mt-1">
-            Across {globalMetrics.totalVendors} registered vendors
+          <div>
+            <div className="text-2xl font-black text-slate-900 dark:text-white mt-2">
+              {bucketKpis.totalPOs}
+            </div>
+            <div className="text-[11px] text-slate-400 mt-1">
+              Across {filteredBuckets.length} vendor{filteredBuckets.length === 1 ? '' : 's'}
+            </div>
           </div>
         </div>
 
-        <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm">
-          <div className="flex justify-between items-start text-slate-500 text-xs font-semibold">
-            <span>Total Ordered Value</span>
-            <div className="p-2 bg-blue-50 dark:bg-blue-950/50 text-blue-600 rounded-xl">
-              <IndianRupee size={16} />
+        <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm flex flex-col justify-between gap-2">
+          <div>
+            <div className="flex justify-between items-start text-slate-500 text-xs font-semibold">
+              <span>Total Ordered Value</span>
+              <div className="p-2 bg-blue-50 dark:bg-blue-950/50 text-blue-600 rounded-xl">
+                <IndianRupee size={16} />
+              </div>
+            </div>
+            <div className="text-xl font-black text-slate-900 dark:text-white mt-1.5 font-mono">
+              ₹{bucketKpis.orderedActual.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+            </div>
+            <div className="text-[10.5px] text-slate-400 mt-0.5">
+              Actual (Excl. Tax)
             </div>
           </div>
-          <div className="text-2xl font-black text-slate-900 dark:text-white mt-2 font-mono">
-            ₹{globalMetrics.totalOrderedValue.toLocaleString()}
-          </div>
-          <div className="text-[11px] text-slate-400 mt-1">
-            Total Purchase Commitment
+          <div className="pt-2 border-t border-slate-100 dark:border-slate-800 grid grid-cols-2 gap-1.5 text-[10.5px]">
+            <div className="bg-slate-50 dark:bg-slate-800/60 px-2 py-1 rounded-lg">
+              <span className="text-slate-400 font-semibold block text-[9.5px] uppercase">Taxes (GST)</span>
+              <span className="font-mono font-bold text-slate-700 dark:text-slate-200">
+                ₹{bucketKpis.orderedTax.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              </span>
+            </div>
+            <div className="bg-blue-50/70 dark:bg-blue-950/40 px-2 py-1 rounded-lg">
+              <span className="text-blue-600 dark:text-blue-400 font-semibold block text-[9.5px] uppercase">With Taxes</span>
+              <span className="font-mono font-bold text-blue-700 dark:text-blue-300">
+                ₹{bucketKpis.orderedWithTax.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              </span>
+            </div>
           </div>
         </div>
 
-        <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm">
-          <div className="flex justify-between items-start text-slate-500 text-xs font-semibold">
-            <span>Received Value</span>
-            <div className="p-2 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 rounded-xl">
-              <CheckCircle2 size={16} />
+        <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm flex flex-col justify-between gap-2">
+          <div>
+            <div className="flex justify-between items-start text-slate-500 text-xs font-semibold">
+              <span>Received Value</span>
+              <div className="p-2 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 rounded-xl">
+                <CheckCircle2 size={16} />
+              </div>
+            </div>
+            <div className="text-xl font-black text-emerald-600 dark:text-emerald-400 mt-1.5 font-mono">
+              ₹{bucketKpis.receivedActual.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+            </div>
+            <div className="text-[10.5px] text-slate-400 mt-0.5">
+              Actual (Excl. Tax) • GRN Inward
             </div>
           </div>
-          <div className="text-2xl font-black text-emerald-600 dark:text-emerald-400 mt-2 font-mono">
-            ₹{globalMetrics.totalReceivedValue.toLocaleString()}
-          </div>
-          <div className="text-[11px] text-slate-400 mt-1">
-            Fulfilled via GRN Inward
+          <div className="pt-2 border-t border-slate-100 dark:border-slate-800 grid grid-cols-2 gap-1.5 text-[10.5px]">
+            <div className="bg-slate-50 dark:bg-slate-800/60 px-2 py-1 rounded-lg">
+              <span className="text-slate-400 font-semibold block text-[9.5px] uppercase">Taxes (GST)</span>
+              <span className="font-mono font-bold text-slate-700 dark:text-slate-200">
+                ₹{bucketKpis.receivedTax.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              </span>
+            </div>
+            <div className="bg-emerald-50/70 dark:bg-emerald-950/40 px-2 py-1 rounded-lg">
+              <span className="text-emerald-600 dark:text-emerald-400 font-semibold block text-[9.5px] uppercase">With Taxes</span>
+              <span className="font-mono font-bold text-emerald-700 dark:text-emerald-300">
+                ₹{bucketKpis.receivedWithTax.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              </span>
+            </div>
           </div>
         </div>
 
-        <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm">
-          <div className="flex justify-between items-start text-slate-500 text-xs font-semibold">
-            <span>Pending Value</span>
-            <div className="p-2 bg-amber-50 dark:bg-amber-950/50 text-amber-600 rounded-xl">
-              <Clock size={16} />
+        <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm flex flex-col justify-between gap-2">
+          <div>
+            <div className="flex justify-between items-start text-slate-500 text-xs font-semibold">
+              <span>Pending Value</span>
+              <div className="p-2 bg-amber-50 dark:bg-amber-950/50 text-amber-600 rounded-xl">
+                <Clock size={16} />
+              </div>
+            </div>
+            <div className="text-xl font-black text-amber-600 dark:text-amber-400 mt-1.5 font-mono">
+              ₹{bucketKpis.pendingActual.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+            </div>
+            <div className="text-[10.5px] text-slate-400 mt-0.5">
+              Actual (Excl. Tax) • Awaiting GRN
             </div>
           </div>
-          <div className="text-2xl font-black text-amber-600 dark:text-amber-400 mt-2 font-mono">
-            ₹{globalMetrics.totalPendingValue.toLocaleString()}
-          </div>
-          <div className="text-[11px] text-slate-400 mt-1">
-            Awaiting GRN delivery
+          <div className="pt-2 border-t border-slate-100 dark:border-slate-800 grid grid-cols-2 gap-1.5 text-[10.5px]">
+            <div className="bg-slate-50 dark:bg-slate-800/60 px-2 py-1 rounded-lg">
+              <span className="text-slate-400 font-semibold block text-[9.5px] uppercase">Taxes (GST)</span>
+              <span className="font-mono font-bold text-slate-700 dark:text-slate-200">
+                ₹{bucketKpis.pendingTax.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              </span>
+            </div>
+            <div className="bg-amber-50/70 dark:bg-amber-950/40 px-2 py-1 rounded-lg">
+              <span className="text-amber-600 dark:text-amber-400 font-semibold block text-[9.5px] uppercase">With Taxes</span>
+              <span className="font-mono font-bold text-amber-700 dark:text-amber-300">
+                ₹{bucketKpis.pendingWithTax.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              </span>
+            </div>
           </div>
         </div>
       </div>

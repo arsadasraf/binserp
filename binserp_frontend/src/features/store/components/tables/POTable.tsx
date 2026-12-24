@@ -1254,7 +1254,7 @@ export default function POTable({ data = [], onEdit, onDelete, onCreatePO, vendo
                     </div>
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4">
-                        {/* Card 1: Total Order Value (Actual + Tax + Total) */}
+                        {/* Card 1: Total Order Value (Actual on Top + Taxes & With Taxes Below) */}
                         <div className="bg-white dark:bg-slate-900 p-3.5 sm:p-4 rounded-2xl border border-gray-200 dark:border-slate-800 shadow-2xs flex flex-col justify-between gap-2">
                             <div className="flex items-start justify-between gap-2">
                                 <div className="min-w-0">
@@ -1262,10 +1262,10 @@ export default function POTable({ data = [], onEdit, onDelete, onCreatePO, vendo
                                         Total Order Value
                                     </span>
                                     <div className="text-lg sm:text-xl font-black text-emerald-600 dark:text-emerald-400 font-mono mt-0.5 truncate">
-                                        ₹{metrics.totalPOValue.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                        ₹{metrics.totalActualValue.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                                     </div>
                                     <span className="text-[10px] text-slate-400 dark:text-slate-500 block mt-0.5 truncate font-medium">
-                                        {metrics.filteredCount} PO(s) in filter
+                                        Actual (Excl. Tax) • {metrics.filteredCount} PO(s)
                                     </span>
                                 </div>
                                 <div className="w-9 h-9 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 flex items-center justify-center text-emerald-600 dark:text-emerald-400 border border-emerald-100 dark:border-emerald-900/40 shrink-0">
@@ -1274,21 +1274,21 @@ export default function POTable({ data = [], onEdit, onDelete, onCreatePO, vendo
                             </div>
                             <div className="pt-2 border-t border-slate-100 dark:border-slate-800 grid grid-cols-2 gap-1.5 text-[10.5px]">
                                 <div className="bg-slate-50 dark:bg-slate-800/60 px-2 py-1 rounded-lg">
-                                    <span className="text-slate-400 font-semibold block text-[9.5px] uppercase">Actual</span>
+                                    <span className="text-slate-400 font-semibold block text-[9.5px] uppercase">Taxes (GST)</span>
                                     <span className="font-mono font-bold text-slate-700 dark:text-slate-200">
-                                        ₹{metrics.totalActualValue.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                        ₹{metrics.totalTaxValue.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                                     </span>
                                 </div>
                                 <div className="bg-emerald-50/70 dark:bg-emerald-950/40 px-2 py-1 rounded-lg">
-                                    <span className="text-emerald-600 dark:text-emerald-400 font-semibold block text-[9.5px] uppercase">Tax (GST)</span>
+                                    <span className="text-emerald-600 dark:text-emerald-400 font-semibold block text-[9.5px] uppercase">With Taxes</span>
                                     <span className="font-mono font-bold text-emerald-700 dark:text-emerald-300">
-                                        ₹{metrics.totalTaxValue.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                        ₹{metrics.totalPOValue.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                                     </span>
                                 </div>
                             </div>
                         </div>
 
-                        {/* Card 2: Pending / Open PO Value (Actual + Tax + Total) */}
+                        {/* Card 2: Pending / Open PO Value (Actual on Top + Taxes & With Taxes Below) */}
                         <div className="bg-white dark:bg-slate-900 p-3.5 sm:p-4 rounded-2xl border border-gray-200 dark:border-slate-800 shadow-2xs flex flex-col justify-between gap-2">
                             <div className="flex items-start justify-between gap-2">
                                 <div className="min-w-0">
@@ -1296,10 +1296,10 @@ export default function POTable({ data = [], onEdit, onDelete, onCreatePO, vendo
                                         Open / Pending Value
                                     </span>
                                     <div className="text-lg sm:text-xl font-black text-amber-600 dark:text-amber-400 font-mono mt-0.5 truncate">
-                                        ₹{metrics.pendingPOValue.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                        ₹{metrics.pendingActualValue.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                                     </div>
                                     <span className="text-[10px] text-slate-400 dark:text-slate-500 block mt-0.5 truncate font-medium">
-                                        {metrics.pendingPOsCount} Active in Pipeline
+                                        Actual (Excl. Tax) • {metrics.pendingPOsCount} Active
                                     </span>
                                 </div>
                                 <div className="w-9 h-9 rounded-xl bg-amber-50 dark:bg-amber-950/50 flex items-center justify-center text-amber-600 dark:text-amber-400 border border-amber-100 dark:border-amber-900/40 shrink-0">
@@ -1308,15 +1308,15 @@ export default function POTable({ data = [], onEdit, onDelete, onCreatePO, vendo
                             </div>
                             <div className="pt-2 border-t border-slate-100 dark:border-slate-800 grid grid-cols-2 gap-1.5 text-[10.5px]">
                                 <div className="bg-slate-50 dark:bg-slate-800/60 px-2 py-1 rounded-lg">
-                                    <span className="text-slate-400 font-semibold block text-[9.5px] uppercase">Actual</span>
+                                    <span className="text-slate-400 font-semibold block text-[9.5px] uppercase">Taxes (GST)</span>
                                     <span className="font-mono font-bold text-slate-700 dark:text-slate-200">
-                                        ₹{metrics.pendingActualValue.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                        ₹{metrics.pendingTaxValue.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                                     </span>
                                 </div>
                                 <div className="bg-amber-50/70 dark:bg-amber-950/40 px-2 py-1 rounded-lg">
-                                    <span className="text-amber-600 dark:text-amber-400 font-semibold block text-[9.5px] uppercase">Tax (GST)</span>
+                                    <span className="text-amber-600 dark:text-amber-400 font-semibold block text-[9.5px] uppercase">With Taxes</span>
                                     <span className="font-mono font-bold text-amber-700 dark:text-amber-300">
-                                        ₹{metrics.pendingTaxValue.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                        ₹{metrics.pendingPOValue.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                                     </span>
                                 </div>
                             </div>

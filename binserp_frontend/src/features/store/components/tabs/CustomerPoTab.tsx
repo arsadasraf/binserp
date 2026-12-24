@@ -933,11 +933,19 @@ export default function CustomerPoTab({ token, onError, onSuccess }: CustomerPoT
     // Dynamic Order Book Financials in INR calculated on filtered POs
     const overallFinancials = useMemo(() => {
         let totalInr = 0;
+        let totalActualInr = 0;
+        let totalTaxInr = 0;
         let readyForMrpInr = 0;
+        let readyForMrpActualInr = 0;
+        let readyForMrpTaxInr = 0;
         let readyForMrpCount = 0;
         let inProgressInr = 0;
+        let inProgressActualInr = 0;
+        let inProgressTaxInr = 0;
         let inProgressCount = 0;
         let completedInr = 0;
+        let completedActualInr = 0;
+        let completedTaxInr = 0;
         let completedCount = 0;
         const currencyTotals: Record<string, number> = {};
         const currencyInrTotals: Record<string, number> = {};
@@ -945,37 +953,69 @@ export default function CustomerPoTab({ token, onError, onSuccess }: CustomerPoT
         (Array.isArray(filteredPoList) ? filteredPoList : []).forEach(po => {
             if (po.status === 'Cancelled') return;
             const amount = Number(po.totalAmount || po.subtotal || 0);
+            const taxRaw = Number(
+                po.taxAmount ??
+                po.totalTax ??
+                (Array.isArray(po.items) ? po.items.reduce((s: number, it: any) => s + Number(it.taxAmount || 0), 0) : 0)
+            ) || 0;
+            const actualRaw = po.subtotal != null && Number(po.subtotal) > 0
+                ? Number(po.subtotal)
+                : Math.max(0, amount - taxRaw);
+
             const curr = (po.currency || 'INR').trim().toUpperCase();
             currencyTotals[curr] = (currencyTotals[curr] || 0) + amount;
 
-            const inrConversion = convertToINR(amount, curr);
-            const inrVal = inrConversion.inrAmount;
+            const inrVal = convertToINR(amount, curr).inrAmount;
+            const inrActualVal = convertToINR(actualRaw, curr).inrAmount;
+            const inrTaxVal = convertToINR(taxRaw, curr).inrAmount;
+
             totalInr += inrVal;
+            totalActualInr += inrActualVal;
+            totalTaxInr += inrTaxVal;
             currencyInrTotals[curr] = (currencyInrTotals[curr] || 0) + inrVal;
 
             if (po.status === 'Received' || po.status === 'Accepted') {
                 readyForMrpInr += inrVal;
+                readyForMrpActualInr += inrActualVal;
+                readyForMrpTaxInr += inrTaxVal;
                 readyForMrpCount++;
             } else if (po.status === 'MRP Done' || po.status === 'Partially Dispatched') {
                 inProgressInr += inrVal;
+                inProgressActualInr += inrActualVal;
+                inProgressTaxInr += inrTaxVal;
                 inProgressCount++;
             } else if (po.status === 'Completed') {
                 completedInr += inrVal;
+                completedActualInr += inrActualVal;
+                completedTaxInr += inrTaxVal;
                 completedCount++;
             }
         });
 
+        const fmtInr2 = (v: number) => `₹${v.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+        const fmtInr0 = (v: number) => `₹${v.toLocaleString('en-IN', { maximumFractionDigits: 0 })}`;
+
         return {
             totalInr,
-            formattedTotalInr: `₹${totalInr.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+            totalActualInr,
+            totalTaxInr,
+            formattedTotalInr: fmtInr2(totalInr),
+            formattedTotalActualInr: fmtInr2(totalActualInr),
+            formattedTotalTaxInr: fmtInr2(totalTaxInr),
             readyForMrpInr,
-            formattedReadyForMrpInr: `₹${readyForMrpInr.toLocaleString('en-IN', { maximumFractionDigits: 0 })}`,
+            formattedReadyForMrpInr: fmtInr0(readyForMrpInr),
+            formattedReadyForMrpActualInr: fmtInr0(readyForMrpActualInr),
+            formattedReadyForMrpTaxInr: fmtInr0(readyForMrpTaxInr),
             readyForMrpCount,
             inProgressInr,
-            formattedInProgressInr: `₹${inProgressInr.toLocaleString('en-IN', { maximumFractionDigits: 0 })}`,
+            formattedInProgressInr: fmtInr0(inProgressInr),
+            formattedInProgressActualInr: fmtInr0(inProgressActualInr),
+            formattedInProgressTaxInr: fmtInr0(inProgressTaxInr),
             inProgressCount,
             completedInr,
-            formattedCompletedInr: `₹${completedInr.toLocaleString('en-IN', { maximumFractionDigits: 0 })}`,
+            formattedCompletedInr: fmtInr0(completedInr),
+            formattedCompletedActualInr: fmtInr0(completedActualInr),
+            formattedCompletedTaxInr: fmtInr0(completedTaxInr),
             completedCount,
             currencyTotals,
             currencyInrTotals,
@@ -1107,24 +1147,34 @@ export default function CustomerPoTab({ token, onError, onSuccess }: CustomerPoT
                             </button>
                         </div>
 
-                        {/* 4 Primary Executive KPI Cards */}
+                        {/* 4 Primary Executive KPI Cards (Actual on Top + Taxes & With Taxes Below) */}
                         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                             {/* Card 1: Total Order Book */}
-                            <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs flex flex-col justify-between gap-2.5 hover:border-blue-300 dark:hover:border-blue-700 transition-colors">
-                                <div className="flex items-center justify-between">
-                                    <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">Total Order Book</span>
-                                    <div className="w-8 h-8 rounded-xl bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 flex items-center justify-center font-bold">
-                                        <IndianRupee size={16} />
+                            <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs flex flex-col justify-between gap-2 hover:border-blue-300 dark:hover:border-blue-700 transition-colors">
+                                <div>
+                                    <div className="flex items-center justify-between">
+                                        <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">Total Order Book</span>
+                                        <div className="w-8 h-8 rounded-xl bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 flex items-center justify-center font-bold">
+                                            <IndianRupee size={16} />
+                                        </div>
+                                    </div>
+                                    <div className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white font-mono tracking-tight mt-1">
+                                        {overallFinancials.formattedTotalActualInr}
+                                    </div>
+                                    <div className="flex items-center gap-1.5 mt-0.5 text-[10.5px] font-medium text-slate-400 flex-wrap">
+                                        <span>Actual (Excl. Tax)</span>
+                                        <span>•</span>
+                                        <span className="text-blue-600 dark:text-blue-400 font-bold">{filteredPoList.length} POs</span>
                                     </div>
                                 </div>
-                                <div>
-                                    <div className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white font-mono tracking-tight">
-                                        {overallFinancials.formattedTotalInr}
+                                <div className="pt-2 border-t border-slate-100 dark:border-slate-800 grid grid-cols-2 gap-1.5 text-[10.5px]">
+                                    <div className="bg-slate-50 dark:bg-slate-800/60 px-2 py-1 rounded-lg">
+                                        <span className="text-slate-400 font-semibold block text-[9.5px] uppercase">Taxes (GST)</span>
+                                        <span className="font-mono font-bold text-slate-700 dark:text-slate-200">{overallFinancials.formattedTotalTaxInr}</span>
                                     </div>
-                                    <div className="flex items-center gap-1.5 mt-1 text-[11px] font-bold text-slate-500 dark:text-slate-400 flex-wrap">
-                                        <span className="text-blue-600 dark:text-blue-400 font-extrabold">{filteredPoList.length} POs</span>
-                                        <span>•</span>
-                                        <span>Converted to INR</span>
+                                    <div className="bg-blue-50/70 dark:bg-blue-950/40 px-2 py-1 rounded-lg">
+                                        <span className="text-blue-600 dark:text-blue-400 font-semibold block text-[9.5px] uppercase">With Taxes</span>
+                                        <span className="font-mono font-bold text-blue-700 dark:text-blue-300">{overallFinancials.formattedTotalInr}</span>
                                     </div>
                                 </div>
                             </div>
@@ -1138,23 +1188,33 @@ export default function CustomerPoTab({ token, onError, onSuccess }: CustomerPoT
                                         setFilterStatus('Received');
                                     }
                                 }}
-                                className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs flex flex-col justify-between gap-2.5 hover:border-indigo-400 dark:hover:border-indigo-600 transition-colors cursor-pointer group"
+                                className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs flex flex-col justify-between gap-2 hover:border-indigo-400 dark:hover:border-indigo-600 transition-colors cursor-pointer group"
                                 title="Click to filter Ready for MRP POs"
                             >
-                                <div className="flex items-center justify-between">
-                                    <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">Ready for MRP</span>
-                                    <div className="w-8 h-8 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 flex items-center justify-center font-bold group-hover:scale-105 transition-transform">
-                                        <Layers size={16} />
+                                <div>
+                                    <div className="flex items-center justify-between">
+                                        <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">Ready for MRP</span>
+                                        <div className="w-8 h-8 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 flex items-center justify-center font-bold group-hover:scale-105 transition-transform">
+                                            <Layers size={16} />
+                                        </div>
+                                    </div>
+                                    <div className="text-xl sm:text-2xl font-black text-indigo-600 dark:text-indigo-400 font-mono tracking-tight mt-1">
+                                        {overallFinancials.formattedReadyForMrpActualInr}
+                                    </div>
+                                    <div className="flex items-center gap-1.5 mt-0.5 text-[10.5px] font-medium text-slate-400 flex-wrap">
+                                        <span>Actual (Excl. Tax)</span>
+                                        <span>•</span>
+                                        <span className="text-indigo-600 dark:text-indigo-400 font-bold">{overallFinancials.readyForMrpCount} POs</span>
                                     </div>
                                 </div>
-                                <div>
-                                    <div className="text-xl sm:text-2xl font-black text-indigo-600 dark:text-indigo-400 font-mono tracking-tight">
-                                        {overallFinancials.formattedReadyForMrpInr}
+                                <div className="pt-2 border-t border-slate-100 dark:border-slate-800 grid grid-cols-2 gap-1.5 text-[10.5px]">
+                                    <div className="bg-slate-50 dark:bg-slate-800/60 px-2 py-1 rounded-lg">
+                                        <span className="text-slate-400 font-semibold block text-[9.5px] uppercase">Taxes (GST)</span>
+                                        <span className="font-mono font-bold text-slate-700 dark:text-slate-200">{overallFinancials.formattedReadyForMrpTaxInr}</span>
                                     </div>
-                                    <div className="flex items-center gap-1.5 mt-1 text-[11px] font-bold text-slate-500 dark:text-slate-400 flex-wrap">
-                                        <span className="text-indigo-600 dark:text-indigo-400 font-extrabold">{overallFinancials.readyForMrpCount} POs</span>
-                                        <span>•</span>
-                                        <span>Received & Accepted</span>
+                                    <div className="bg-indigo-50/70 dark:bg-indigo-950/40 px-2 py-1 rounded-lg">
+                                        <span className="text-indigo-600 dark:text-indigo-400 font-semibold block text-[9.5px] uppercase">With Taxes</span>
+                                        <span className="font-mono font-bold text-indigo-700 dark:text-indigo-300">{overallFinancials.formattedReadyForMrpInr}</span>
                                     </div>
                                 </div>
                             </div>
@@ -1162,23 +1222,33 @@ export default function CustomerPoTab({ token, onError, onSuccess }: CustomerPoT
                             {/* Card 3: MRP In Progress / Production */}
                             <div 
                                 onClick={() => setFilterStatus(filterStatus === 'MRP Done' ? 'All' : 'MRP Done')}
-                                className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs flex flex-col justify-between gap-2.5 hover:border-amber-400 dark:hover:border-amber-600 transition-colors cursor-pointer group"
+                                className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs flex flex-col justify-between gap-2 hover:border-amber-400 dark:hover:border-amber-600 transition-colors cursor-pointer group"
                                 title="Click to filter MRP Done POs"
                             >
-                                <div className="flex items-center justify-between">
-                                    <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">MRP In Progress</span>
-                                    <div className="w-8 h-8 rounded-xl bg-amber-50 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400 flex items-center justify-center font-bold group-hover:scale-105 transition-transform">
-                                        <Clock size={16} />
+                                <div>
+                                    <div className="flex items-center justify-between">
+                                        <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">MRP In Progress</span>
+                                        <div className="w-8 h-8 rounded-xl bg-amber-50 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400 flex items-center justify-center font-bold group-hover:scale-105 transition-transform">
+                                            <Clock size={16} />
+                                        </div>
+                                    </div>
+                                    <div className="text-xl sm:text-2xl font-black text-amber-600 dark:text-amber-400 font-mono tracking-tight mt-1">
+                                        {overallFinancials.formattedInProgressActualInr}
+                                    </div>
+                                    <div className="flex items-center gap-1.5 mt-0.5 text-[10.5px] font-medium text-slate-400 flex-wrap">
+                                        <span>Actual (Excl. Tax)</span>
+                                        <span>•</span>
+                                        <span className="text-amber-600 dark:text-amber-400 font-bold">{overallFinancials.inProgressCount} POs</span>
                                     </div>
                                 </div>
-                                <div>
-                                    <div className="text-xl sm:text-2xl font-black text-amber-600 dark:text-amber-400 font-mono tracking-tight">
-                                        {overallFinancials.formattedInProgressInr}
+                                <div className="pt-2 border-t border-slate-100 dark:border-slate-800 grid grid-cols-2 gap-1.5 text-[10.5px]">
+                                    <div className="bg-slate-50 dark:bg-slate-800/60 px-2 py-1 rounded-lg">
+                                        <span className="text-slate-400 font-semibold block text-[9.5px] uppercase">Taxes (GST)</span>
+                                        <span className="font-mono font-bold text-slate-700 dark:text-slate-200">{overallFinancials.formattedInProgressTaxInr}</span>
                                     </div>
-                                    <div className="flex items-center gap-1.5 mt-1 text-[11px] font-bold text-slate-500 dark:text-slate-400 flex-wrap">
-                                        <span className="text-amber-600 dark:text-amber-400 font-extrabold">{overallFinancials.inProgressCount} POs</span>
-                                        <span>•</span>
-                                        <span>MRP Planned / Dispatched</span>
+                                    <div className="bg-amber-50/70 dark:bg-amber-950/40 px-2 py-1 rounded-lg">
+                                        <span className="text-amber-600 dark:text-amber-400 font-semibold block text-[9.5px] uppercase">With Taxes</span>
+                                        <span className="font-mono font-bold text-amber-700 dark:text-amber-300">{overallFinancials.formattedInProgressInr}</span>
                                     </div>
                                 </div>
                             </div>
@@ -1186,23 +1256,33 @@ export default function CustomerPoTab({ token, onError, onSuccess }: CustomerPoT
                             {/* Card 4: Completed / Fulfilled */}
                             <div 
                                 onClick={() => setFilterStatus(filterStatus === 'Completed' ? 'All' : 'Completed')}
-                                className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs flex flex-col justify-between gap-2.5 hover:border-emerald-400 dark:hover:border-emerald-600 transition-colors cursor-pointer group"
+                                className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs flex flex-col justify-between gap-2 hover:border-emerald-400 dark:hover:border-emerald-600 transition-colors cursor-pointer group"
                                 title="Click to filter Completed POs"
                             >
-                                <div className="flex items-center justify-between">
-                                    <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">Completed & Invoiced</span>
-                                    <div className="w-8 h-8 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 flex items-center justify-center font-bold group-hover:scale-105 transition-transform">
-                                        <CheckCircle2 size={16} />
+                                <div>
+                                    <div className="flex items-center justify-between">
+                                        <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">Completed & Invoiced</span>
+                                        <div className="w-8 h-8 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 flex items-center justify-center font-bold group-hover:scale-105 transition-transform">
+                                            <CheckCircle2 size={16} />
+                                        </div>
+                                    </div>
+                                    <div className="text-xl sm:text-2xl font-black text-emerald-600 dark:text-emerald-400 font-mono tracking-tight mt-1">
+                                        {overallFinancials.formattedCompletedActualInr}
+                                    </div>
+                                    <div className="flex items-center gap-1.5 mt-0.5 text-[10.5px] font-medium text-slate-400 flex-wrap">
+                                        <span>Actual (Excl. Tax)</span>
+                                        <span>•</span>
+                                        <span className="text-emerald-600 dark:text-emerald-400 font-bold">{overallFinancials.completedCount} POs</span>
                                     </div>
                                 </div>
-                                <div>
-                                    <div className="text-xl sm:text-2xl font-black text-emerald-600 dark:text-emerald-400 font-mono tracking-tight">
-                                        {overallFinancials.formattedCompletedInr}
+                                <div className="pt-2 border-t border-slate-100 dark:border-slate-800 grid grid-cols-2 gap-1.5 text-[10.5px]">
+                                    <div className="bg-slate-50 dark:bg-slate-800/60 px-2 py-1 rounded-lg">
+                                        <span className="text-slate-400 font-semibold block text-[9.5px] uppercase">Taxes (GST)</span>
+                                        <span className="font-mono font-bold text-slate-700 dark:text-slate-200">{overallFinancials.formattedCompletedTaxInr}</span>
                                     </div>
-                                    <div className="flex items-center gap-1.5 mt-1 text-[11px] font-bold text-slate-500 dark:text-slate-400 flex-wrap">
-                                        <span className="text-emerald-600 dark:text-emerald-400 font-extrabold">{overallFinancials.completedCount} POs</span>
-                                        <span>•</span>
-                                        <span>100% Dispatched</span>
+                                    <div className="bg-emerald-50/70 dark:bg-emerald-950/40 px-2 py-1 rounded-lg">
+                                        <span className="text-emerald-600 dark:text-emerald-400 font-semibold block text-[9.5px] uppercase">With Taxes</span>
+                                        <span className="font-mono font-bold text-emerald-700 dark:text-emerald-300">{overallFinancials.formattedCompletedInr}</span>
                                     </div>
                                 </div>
                             </div>

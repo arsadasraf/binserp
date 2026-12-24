@@ -816,25 +816,45 @@ export default function JobWorkPOTable({
             <div className="text-[10px] text-emerald-500/70 mt-0.5">Fully returned</div>
           </div>
 
-          {/* Total Ordered Value (Actual + Tax + Total) */}
-          <div className="p-3.5 rounded-2xl bg-white dark:bg-slate-900 border border-indigo-100 dark:border-indigo-950/60 shadow-2xs">
-            <div className="text-[11px] font-bold text-indigo-600 dark:text-indigo-400">Total Value</div>
-            <div className="text-lg font-black text-indigo-700 dark:text-indigo-300 mt-1 font-mono">
-              ₹{metrics.totalOrderedValue.toLocaleString('en-IN', { maximumFractionDigits: 0 })}
+          {/* Total Ordered Value (Actual on Top + Taxes & With Taxes Below) */}
+          <div className="p-3.5 rounded-2xl bg-white dark:bg-slate-900 border border-indigo-100 dark:border-indigo-950/60 shadow-2xs flex flex-col justify-between gap-2">
+            <div>
+              <div className="text-[11px] font-bold text-indigo-600 dark:text-indigo-400">Total Value</div>
+              <div className="text-lg font-black text-indigo-700 dark:text-indigo-300 mt-1 font-mono">
+                ₹{metrics.totalActualValue.toLocaleString('en-IN', { maximumFractionDigits: 0 })}
+              </div>
+              <div className="text-[9.5px] text-slate-400 mt-0.5">Actual (Excl. Tax)</div>
             </div>
-            <div className="text-[9.5px] text-slate-500 dark:text-slate-400 mt-1 font-mono">
-              Act: ₹{metrics.totalActualValue.toLocaleString('en-IN', { maximumFractionDigits: 0 })} • Tax: ₹{metrics.totalTaxValue.toLocaleString('en-IN', { maximumFractionDigits: 0 })}
+            <div className="pt-1.5 border-t border-slate-100 dark:border-slate-800 grid grid-cols-2 gap-1 text-[9.5px]">
+              <div className="bg-slate-50 dark:bg-slate-800/60 px-1.5 py-0.5 rounded-md">
+                <span className="text-slate-400 font-semibold block text-[8.5px] uppercase">Taxes</span>
+                <span className="font-mono font-bold text-slate-700 dark:text-slate-200">₹{metrics.totalTaxValue.toLocaleString('en-IN', { maximumFractionDigits: 0 })}</span>
+              </div>
+              <div className="bg-indigo-50/70 dark:bg-indigo-950/40 px-1.5 py-0.5 rounded-md">
+                <span className="text-indigo-500 dark:text-indigo-400 font-semibold block text-[8.5px] uppercase">With Tax</span>
+                <span className="font-mono font-bold text-indigo-700 dark:text-indigo-300">₹{metrics.totalOrderedValue.toLocaleString('en-IN', { maximumFractionDigits: 0 })}</span>
+              </div>
             </div>
           </div>
 
-          {/* Pending Process Value (Actual + Tax + Total) */}
-          <div className="p-3.5 rounded-2xl bg-white dark:bg-slate-900 border border-purple-100 dark:border-purple-950/60 shadow-2xs">
-            <div className="text-[11px] font-bold text-purple-600 dark:text-purple-400">Pending Value</div>
-            <div className="text-lg font-black text-purple-700 dark:text-purple-300 mt-1 font-mono">
-              ₹{metrics.totalPendingValue.toLocaleString('en-IN', { maximumFractionDigits: 0 })}
+          {/* Pending Process Value (Actual on Top + Taxes & With Taxes Below) */}
+          <div className="p-3.5 rounded-2xl bg-white dark:bg-slate-900 border border-purple-100 dark:border-purple-950/60 shadow-2xs flex flex-col justify-between gap-2">
+            <div>
+              <div className="text-[11px] font-bold text-purple-600 dark:text-purple-400">Pending Value</div>
+              <div className="text-lg font-black text-purple-700 dark:text-purple-300 mt-1 font-mono">
+                ₹{metrics.pendingActualValue.toLocaleString('en-IN', { maximumFractionDigits: 0 })}
+              </div>
+              <div className="text-[9.5px] text-slate-400 mt-0.5">Actual (Excl. Tax)</div>
             </div>
-            <div className="text-[9.5px] text-slate-500 dark:text-slate-400 mt-1 font-mono">
-              Act: ₹{metrics.pendingActualValue.toLocaleString('en-IN', { maximumFractionDigits: 0 })} • Tax: ₹{metrics.pendingTaxValue.toLocaleString('en-IN', { maximumFractionDigits: 0 })}
+            <div className="pt-1.5 border-t border-slate-100 dark:border-slate-800 grid grid-cols-2 gap-1 text-[9.5px]">
+              <div className="bg-slate-50 dark:bg-slate-800/60 px-1.5 py-0.5 rounded-md">
+                <span className="text-slate-400 font-semibold block text-[8.5px] uppercase">Taxes</span>
+                <span className="font-mono font-bold text-slate-700 dark:text-slate-200">₹{metrics.pendingTaxValue.toLocaleString('en-IN', { maximumFractionDigits: 0 })}</span>
+              </div>
+              <div className="bg-purple-50/70 dark:bg-purple-950/40 px-1.5 py-0.5 rounded-md">
+                <span className="text-purple-500 dark:text-purple-400 font-semibold block text-[8.5px] uppercase">With Tax</span>
+                <span className="font-mono font-bold text-purple-700 dark:text-purple-300">₹{metrics.totalPendingValue.toLocaleString('en-IN', { maximumFractionDigits: 0 })}</span>
+              </div>
             </div>
           </div>
 

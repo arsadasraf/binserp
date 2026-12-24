@@ -537,50 +537,60 @@ export default function BillingTable({ data = [], companyInfo, onEdit, onDelete,
                         </div>
 
                         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
-                            {/* Card 1: Total Invoiced Value (With Tax & Without Tax Breakdown) */}
-                            <div className="bg-gradient-to-br from-emerald-50/90 via-white to-slate-50 dark:from-emerald-950/30 dark:via-slate-900 dark:to-slate-900 p-4 rounded-2xl border border-emerald-100 dark:border-emerald-900/40 shadow-xs relative overflow-hidden">
-                                <div className="flex items-center justify-between text-emerald-600 dark:text-emerald-400 mb-1.5">
-                                    <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                                        {isPurchase ? "Total Bill Value (With Tax)" : "Total Invoiced (With Tax)"}
+                            {/* Card 1: Total Invoiced Value (Actual on Top + Taxes & With Taxes Below) */}
+                            <div className="bg-gradient-to-br from-emerald-50/90 via-white to-slate-50 dark:from-emerald-950/30 dark:via-slate-900 dark:to-slate-900 p-4 rounded-2xl border border-emerald-100 dark:border-emerald-900/40 shadow-xs relative overflow-hidden flex flex-col justify-between gap-2">
+                                <div>
+                                    <div className="flex items-center justify-between text-emerald-600 dark:text-emerald-400 mb-1.5">
+                                        <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                                            {isPurchase ? "Total Bill Value" : "Total Invoiced"}
+                                        </span>
+                                        <div className="w-8 h-8 rounded-xl bg-emerald-100 dark:bg-emerald-900/50 flex items-center justify-center shrink-0">
+                                            <IndianRupee size={16} />
+                                        </div>
+                                    </div>
+                                    <div className="text-xl sm:text-2xl font-black text-emerald-600 dark:text-emerald-400 font-mono tracking-tight truncate">
+                                        {billingKPIs.formattedTotalWithoutTaxInr}
+                                    </div>
+                                    <span className="text-[10px] text-slate-400 dark:text-slate-500 block mt-0.5 font-medium">
+                                        Actual (Excl. Tax) • {billingKPIs.totalCount} Docs
                                     </span>
-                                    <div className="w-8 h-8 rounded-xl bg-emerald-100 dark:bg-emerald-900/50 flex items-center justify-center shrink-0">
-                                        <IndianRupee size={16} />
-                                    </div>
                                 </div>
-                                <div className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white font-mono tracking-tight truncate">
-                                    {billingKPIs.formattedTotalInvoicedInr}
-                                </div>
-                                <div className="mt-2 pt-2 border-t border-emerald-100/80 dark:border-emerald-900/40 space-y-1 text-[11px]">
-                                    <div className="flex items-center justify-between text-slate-600 dark:text-slate-300">
-                                        <span className="font-semibold">Without Tax:</span>
-                                        <span className="font-mono font-bold text-slate-800 dark:text-slate-100">{billingKPIs.formattedTotalWithoutTaxInr}</span>
+                                <div className="pt-2 border-t border-emerald-100/80 dark:border-emerald-900/40 grid grid-cols-2 gap-1.5 text-[10.5px]">
+                                    <div className="bg-slate-50 dark:bg-slate-800/60 px-2 py-1 rounded-lg">
+                                        <span className="text-slate-400 font-semibold block text-[9.5px] uppercase">Taxes (GST)</span>
+                                        <span className="font-mono font-bold text-slate-700 dark:text-slate-200">{billingKPIs.formattedTotalTaxInr}</span>
                                     </div>
-                                    <div className="flex items-center justify-between text-slate-500 dark:text-slate-400">
-                                        <span>Tax (GST): <span className="font-mono font-bold text-indigo-600 dark:text-indigo-400">{billingKPIs.formattedTotalTaxInr}</span></span>
-                                        <span className="font-bold text-emerald-600 dark:text-emerald-400">{billingKPIs.totalCount} Docs</span>
+                                    <div className="bg-emerald-50/70 dark:bg-emerald-950/40 px-2 py-1 rounded-lg">
+                                        <span className="text-emerald-600 dark:text-emerald-400 font-semibold block text-[9.5px] uppercase">With Taxes</span>
+                                        <span className="font-mono font-bold text-emerald-700 dark:text-emerald-300">{billingKPIs.formattedTotalInvoicedInr}</span>
                                     </div>
                                 </div>
                             </div>
 
-                            {/* Card 2: Current Month Invoiced (With Tax & Without Tax Breakdown) */}
-                            <div className="bg-gradient-to-br from-purple-50/90 via-white to-slate-50 dark:from-purple-950/30 dark:via-slate-900 dark:to-slate-900 p-4 rounded-2xl border border-purple-100 dark:border-purple-900/40 shadow-xs relative overflow-hidden">
-                                <div className="flex items-center justify-between text-purple-600 dark:text-purple-400 mb-1.5">
-                                    <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">This Month (With Tax)</span>
-                                    <div className="w-8 h-8 rounded-xl bg-purple-100 dark:bg-purple-900/50 flex items-center justify-center shrink-0">
-                                        <Calendar size={16} />
+                            {/* Card 2: Current Month Invoiced (Actual on Top + Taxes & With Taxes Below) */}
+                            <div className="bg-gradient-to-br from-purple-50/90 via-white to-slate-50 dark:from-purple-950/30 dark:via-slate-900 dark:to-slate-900 p-4 rounded-2xl border border-purple-100 dark:border-purple-900/40 shadow-xs relative overflow-hidden flex flex-col justify-between gap-2">
+                                <div>
+                                    <div className="flex items-center justify-between text-purple-600 dark:text-purple-400 mb-1.5">
+                                        <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">This Month</span>
+                                        <div className="w-8 h-8 rounded-xl bg-purple-100 dark:bg-purple-900/50 flex items-center justify-center shrink-0">
+                                            <Calendar size={16} />
+                                        </div>
                                     </div>
-                                </div>
-                                <div className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white font-mono tracking-tight truncate">
-                                    {billingKPIs.formattedCurrentMonthInr}
-                                </div>
-                                <div className="mt-2 pt-2 border-t border-purple-100/80 dark:border-purple-900/40 space-y-1 text-[11px]">
-                                    <div className="flex items-center justify-between text-slate-600 dark:text-slate-300">
-                                        <span className="font-semibold">Without Tax:</span>
-                                        <span className="font-mono font-bold text-slate-800 dark:text-slate-100">{billingKPIs.formattedCurrentMonthWithoutTaxInr}</span>
+                                    <div className="text-xl sm:text-2xl font-black text-purple-600 dark:text-purple-400 font-mono tracking-tight truncate">
+                                        {billingKPIs.formattedCurrentMonthWithoutTaxInr}
                                     </div>
-                                    <div className="flex items-center justify-between text-slate-500 dark:text-slate-400">
-                                        <span>Tax (GST): <span className="font-mono font-bold text-indigo-600 dark:text-indigo-400">{billingKPIs.formattedCurrentMonthTaxInr}</span></span>
-                                        <span className="font-bold text-purple-600 dark:text-purple-400">{billingKPIs.currentMonthCount} Inv</span>
+                                    <span className="text-[10px] text-slate-400 dark:text-slate-500 block mt-0.5 font-medium">
+                                        Actual (Excl. Tax) • {billingKPIs.currentMonthCount} Inv
+                                    </span>
+                                </div>
+                                <div className="pt-2 border-t border-purple-100/80 dark:border-purple-900/40 grid grid-cols-2 gap-1.5 text-[10.5px]">
+                                    <div className="bg-slate-50 dark:bg-slate-800/60 px-2 py-1 rounded-lg">
+                                        <span className="text-slate-400 font-semibold block text-[9.5px] uppercase">Taxes (GST)</span>
+                                        <span className="font-mono font-bold text-slate-700 dark:text-slate-200">{billingKPIs.formattedCurrentMonthTaxInr}</span>
+                                    </div>
+                                    <div className="bg-purple-50/70 dark:bg-purple-950/40 px-2 py-1 rounded-lg">
+                                        <span className="text-purple-600 dark:text-purple-400 font-semibold block text-[9.5px] uppercase">With Taxes</span>
+                                        <span className="font-mono font-bold text-purple-700 dark:text-purple-300">{billingKPIs.formattedCurrentMonthInr}</span>
                                     </div>
                                 </div>
                             </div>

@@ -266,51 +266,103 @@ export default function JobWorkBillTable({
       {showDashboard && calculatedMetrics && (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 animate-in fade-in slide-in-from-top-2 duration-200">
           
-          {/* Total Billed (Actual + Tax + Total) */}
-          <div className="p-3.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xs">
-            <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400">Total Billed</div>
-            <div className="text-xl font-black text-slate-900 dark:text-white mt-1 font-mono">
-              ₹{calculatedMetrics.totalBilled.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+          {/* Total Billed (Actual on Top + Taxes & With Taxes Below) */}
+          <div className="p-3.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xs flex flex-col justify-between gap-2">
+            <div>
+              <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400">Total Billed</div>
+              <div className="text-xl font-black text-slate-900 dark:text-white mt-1 font-mono">
+                ₹{calculatedMetrics.totalActual.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              </div>
+              <div className="text-[10px] text-slate-400 mt-0.5">Actual (Excl. Tax) • {calculatedMetrics.totalBills} Invoices</div>
             </div>
-            <div className="text-[10px] text-slate-400 mt-0.5">{calculatedMetrics.totalBills} Job Work Invoices</div>
-            <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-1.5 pt-1.5 border-t border-slate-100 dark:border-slate-800 font-mono">
-              Act: ₹{calculatedMetrics.totalActual.toLocaleString('en-IN', { maximumFractionDigits: 2 })} • Tax: ₹{calculatedMetrics.totalTax.toLocaleString('en-IN', { maximumFractionDigits: 2 })}
-            </div>
-          </div>
-
-          {/* Paid Amount (Actual + Tax + Total) */}
-          <div className="p-3.5 rounded-2xl bg-white dark:bg-slate-900 border border-emerald-100 dark:border-emerald-950/60 shadow-2xs">
-            <div className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400">Paid Amount</div>
-            <div className="text-xl font-black text-emerald-700 dark:text-emerald-300 mt-1 font-mono">
-              ₹{calculatedMetrics.totalPaid.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-            </div>
-            <div className="text-[10px] text-emerald-500/70 mt-0.5">{calculatedMetrics.paidCount} Fully Paid</div>
-            <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-1.5 pt-1.5 border-t border-slate-100 dark:border-slate-800 font-mono">
-              Act: ₹{calculatedMetrics.paidActual.toLocaleString('en-IN', { maximumFractionDigits: 2 })} • Tax: ₹{calculatedMetrics.paidTax.toLocaleString('en-IN', { maximumFractionDigits: 2 })}
-            </div>
-          </div>
-
-          {/* Outstanding Balance (Actual + Tax + Total) */}
-          <div className="p-3.5 rounded-2xl bg-white dark:bg-slate-900 border border-amber-100 dark:border-amber-950/60 shadow-2xs">
-            <div className="text-[11px] font-bold text-amber-600 dark:text-amber-400">Balance Payable</div>
-            <div className="text-xl font-black text-amber-700 dark:text-amber-300 mt-1 font-mono">
-              ₹{calculatedMetrics.totalOutstanding.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-            </div>
-            <div className="text-[10px] text-amber-500/70 mt-0.5">{calculatedMetrics.unpaidCount} Pending Payments</div>
-            <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-1.5 pt-1.5 border-t border-slate-100 dark:border-slate-800 font-mono">
-              Act: ₹{calculatedMetrics.balanceActual.toLocaleString('en-IN', { maximumFractionDigits: 2 })} • Tax: ₹{calculatedMetrics.balanceTax.toLocaleString('en-IN', { maximumFractionDigits: 2 })}
+            <div className="pt-2 border-t border-slate-100 dark:border-slate-800 grid grid-cols-2 gap-1.5 text-[10.5px]">
+              <div className="bg-slate-50 dark:bg-slate-800/60 px-2 py-1 rounded-lg">
+                <span className="text-slate-400 font-semibold block text-[9.5px] uppercase">Taxes (GST)</span>
+                <span className="font-mono font-bold text-slate-700 dark:text-slate-200">
+                  ₹{calculatedMetrics.totalTax.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                </span>
+              </div>
+              <div className="bg-indigo-50/60 dark:bg-indigo-950/40 px-2 py-1 rounded-lg">
+                <span className="text-indigo-500 dark:text-indigo-400 font-semibold block text-[9.5px] uppercase">With Taxes</span>
+                <span className="font-mono font-bold text-indigo-700 dark:text-indigo-300">
+                  ₹{calculatedMetrics.totalBilled.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                </span>
+              </div>
             </div>
           </div>
 
-          {/* Overdue Amount (Actual + Tax + Total) */}
-          <div className="p-3.5 rounded-2xl bg-white dark:bg-slate-900 border border-rose-100 dark:border-rose-950/60 shadow-2xs">
-            <div className="text-[11px] font-bold text-rose-600 dark:text-rose-400">Overdue Liabilities</div>
-            <div className="text-xl font-black text-rose-700 dark:text-rose-300 mt-1 font-mono">
-              ₹{calculatedMetrics.overdueAmount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+          {/* Paid Amount (Actual on Top + Taxes & With Taxes Below) */}
+          <div className="p-3.5 rounded-2xl bg-white dark:bg-slate-900 border border-emerald-100 dark:border-emerald-950/60 shadow-2xs flex flex-col justify-between gap-2">
+            <div>
+              <div className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400">Paid Amount</div>
+              <div className="text-xl font-black text-emerald-700 dark:text-emerald-300 mt-1 font-mono">
+                ₹{calculatedMetrics.paidActual.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              </div>
+              <div className="text-[10px] text-emerald-500/70 mt-0.5">Actual (Excl. Tax) • {calculatedMetrics.paidCount} Fully Paid</div>
             </div>
-            <div className="text-[10px] text-rose-500/70 mt-0.5">{calculatedMetrics.overdueCount} Overdue Bills</div>
-            <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-1.5 pt-1.5 border-t border-slate-100 dark:border-slate-800 font-mono">
-              Act: ₹{calculatedMetrics.overdueActual.toLocaleString('en-IN', { maximumFractionDigits: 2 })} • Tax: ₹{calculatedMetrics.overdueTax.toLocaleString('en-IN', { maximumFractionDigits: 2 })}
+            <div className="pt-2 border-t border-slate-100 dark:border-slate-800 grid grid-cols-2 gap-1.5 text-[10.5px]">
+              <div className="bg-slate-50 dark:bg-slate-800/60 px-2 py-1 rounded-lg">
+                <span className="text-slate-400 font-semibold block text-[9.5px] uppercase">Taxes (GST)</span>
+                <span className="font-mono font-bold text-slate-700 dark:text-slate-200">
+                  ₹{calculatedMetrics.paidTax.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                </span>
+              </div>
+              <div className="bg-emerald-50/60 dark:bg-emerald-950/40 px-2 py-1 rounded-lg">
+                <span className="text-emerald-600 dark:text-emerald-400 font-semibold block text-[9.5px] uppercase">With Taxes</span>
+                <span className="font-mono font-bold text-emerald-700 dark:text-emerald-300">
+                  ₹{calculatedMetrics.totalPaid.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {/* Outstanding Balance (Actual on Top + Taxes & With Taxes Below) */}
+          <div className="p-3.5 rounded-2xl bg-white dark:bg-slate-900 border border-amber-100 dark:border-amber-950/60 shadow-2xs flex flex-col justify-between gap-2">
+            <div>
+              <div className="text-[11px] font-bold text-amber-600 dark:text-amber-400">Balance Payable</div>
+              <div className="text-xl font-black text-amber-700 dark:text-amber-300 mt-1 font-mono">
+                ₹{calculatedMetrics.balanceActual.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              </div>
+              <div className="text-[10px] text-amber-500/70 mt-0.5">Actual (Excl. Tax) • {calculatedMetrics.unpaidCount} Pending</div>
+            </div>
+            <div className="pt-2 border-t border-slate-100 dark:border-slate-800 grid grid-cols-2 gap-1.5 text-[10.5px]">
+              <div className="bg-slate-50 dark:bg-slate-800/60 px-2 py-1 rounded-lg">
+                <span className="text-slate-400 font-semibold block text-[9.5px] uppercase">Taxes (GST)</span>
+                <span className="font-mono font-bold text-slate-700 dark:text-slate-200">
+                  ₹{calculatedMetrics.balanceTax.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                </span>
+              </div>
+              <div className="bg-amber-50/70 dark:bg-amber-950/40 px-2 py-1 rounded-lg">
+                <span className="text-amber-600 dark:text-amber-400 font-semibold block text-[9.5px] uppercase">With Taxes</span>
+                <span className="font-mono font-bold text-amber-700 dark:text-amber-300">
+                  ₹{calculatedMetrics.totalOutstanding.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {/* Overdue Amount (Actual on Top + Taxes & With Taxes Below) */}
+          <div className="p-3.5 rounded-2xl bg-white dark:bg-slate-900 border border-rose-100 dark:border-rose-950/60 shadow-2xs flex flex-col justify-between gap-2">
+            <div>
+              <div className="text-[11px] font-bold text-rose-600 dark:text-rose-400">Overdue Liabilities</div>
+              <div className="text-xl font-black text-rose-700 dark:text-rose-300 mt-1 font-mono">
+                ₹{calculatedMetrics.overdueActual.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              </div>
+              <div className="text-[10px] text-rose-500/70 mt-0.5">Actual (Excl. Tax) • {calculatedMetrics.overdueCount} Overdue</div>
+            </div>
+            <div className="pt-2 border-t border-slate-100 dark:border-slate-800 grid grid-cols-2 gap-1.5 text-[10.5px]">
+              <div className="bg-slate-50 dark:bg-slate-800/60 px-2 py-1 rounded-lg">
+                <span className="text-slate-400 font-semibold block text-[9.5px] uppercase">Taxes (GST)</span>
+                <span className="font-mono font-bold text-slate-700 dark:text-slate-200">
+                  ₹{calculatedMetrics.overdueTax.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                </span>
+              </div>
+              <div className="bg-rose-50/70 dark:bg-rose-950/40 px-2 py-1 rounded-lg">
+                <span className="text-rose-600 dark:text-rose-400 font-semibold block text-[9.5px] uppercase">With Taxes</span>
+                <span className="font-mono font-bold text-rose-700 dark:text-rose-300">
+                  ₹{calculatedMetrics.overdueAmount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                </span>
+              </div>
             </div>
           </div>
 

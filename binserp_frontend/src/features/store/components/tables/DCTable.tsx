@@ -403,9 +403,13 @@ export default function DCTable({ data = [], companyInfo, onEdit, onDelete, onCr
         const totalDCCount = (filteredData || []).length;
         let totalQty = 0;
         let totalValueInr = 0;
+        let totalActualInr = 0;
+        let totalTaxInr = 0;
         let currentMonthDCCount = 0;
         let currentMonthQty = 0;
         let currentMonthValueInr = 0;
+        let currentMonthActualInr = 0;
+        let currentMonthTaxInr = 0;
         let within24hCount = 0;
         const customerSet = new Set<string>();
         const currencyTotals: Record<string, number> = {};
@@ -414,17 +418,29 @@ export default function DCTable({ data = [], companyInfo, onEdit, onDelete, onCr
         const now = Date.now();
         (filteredData || []).forEach((dc: any) => {
             let dcQty = 0;
+            let itemsTaxSum = 0;
             if (Array.isArray(dc.items)) {
                 dc.items.forEach((it: any) => {
                     dcQty += Number(it.dispatchQuantity || it.quantity || 0);
+                    itemsTaxSum += Number(it.taxAmount || 0);
                 });
             }
             totalQty += dcQty;
 
-            const amt = Number(dc.totalAmount ?? dc.subtotal ?? 0);
+            const amt = Number(dc.totalAmount ?? dc.grandTotal ?? dc.subtotal ?? 0);
+            const taxRaw = Number(dc.taxAmount ?? dc.totalTax ?? itemsTaxSum ?? 0) || 0;
+            const actualRaw = dc.subtotal != null && Number(dc.subtotal) > 0
+                ? Number(dc.subtotal)
+                : Math.max(0, amt - taxRaw);
+
             const curr = normalizeCurrencyCode(dc.currency || 'INR');
             const inrVal = convertToINR(amt, curr).inrAmount;
+            const inrActualVal = convertToINR(actualRaw, curr).inrAmount;
+            const inrTaxVal = convertToINR(taxRaw, curr).inrAmount;
+
             totalValueInr += inrVal;
+            totalActualInr += inrActualVal;
+            totalTaxInr += inrTaxVal;
             currencyTotals[curr] = (currencyTotals[curr] || 0) + amt;
             currencyInrTotals[curr] = (currencyInrTotals[curr] || 0) + inrVal;
 
@@ -441,6 +457,8 @@ export default function DCTable({ data = [], companyInfo, onEdit, onDelete, onCr
                         currentMonthDCCount += 1;
                         currentMonthQty += dcQty;
                         currentMonthValueInr += inrVal;
+                        currentMonthActualInr += inrActualVal;
+                        currentMonthTaxInr += inrTaxVal;
                     }
                     const createdTs = new Date(dc.createdAt || dc.date).getTime();
                     const policyHours = getPolicyHours('deliveryChallan');
@@ -463,10 +481,14 @@ export default function DCTable({ data = [], companyInfo, onEdit, onDelete, onCr
             totalQty,
             totalValueInr,
             formattedTotalValueInr: fmtInr(totalValueInr),
+            formattedTotalActualInr: fmtInr(totalActualInr),
+            formattedTotalTaxInr: fmtInr(totalTaxInr),
             currentMonthDCCount,
             currentMonthQty,
             currentMonthValueInr,
             formattedCurrentMonthValueInr: fmtInr(currentMonthValueInr),
+            formattedCurrentMonthActualInr: fmtInr(currentMonthActualInr),
+            formattedCurrentMonthTaxInr: fmtInr(currentMonthTaxInr),
             within24hCount,
             customerCount: customerSet.size,
             currencyTotals,
@@ -502,37 +524,61 @@ export default function DCTable({ data = [], companyInfo, onEdit, onDelete, onCr
                     </div>
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
-                        {/* Card 1: Total Dispatched Value (INR) */}
-                        <div className="bg-gradient-to-br from-emerald-50/90 via-white to-slate-50 dark:from-emerald-950/30 dark:via-slate-900 dark:to-slate-900 p-4 rounded-2xl border border-emerald-100 dark:border-emerald-900/40 shadow-xs relative overflow-hidden">
-                            <div className="flex items-center justify-between text-emerald-600 dark:text-emerald-400 mb-1.5">
-                                <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">Total Dispatched Value</span>
-                                <div className="w-8 h-8 rounded-xl bg-emerald-100 dark:bg-emerald-900/50 flex items-center justify-center shrink-0">
-                                    <IndianRupee size={16} />
+                        {/* Card 1: Total Dispatched Value (Actual on Top + Taxes & With Taxes Below) */}
+                        <div className="bg-gradient-to-br from-emerald-50/90 via-white to-slate-50 dark:from-emerald-950/30 dark:via-slate-900 dark:to-slate-900 p-4 rounded-2xl border border-emerald-100 dark:border-emerald-900/40 shadow-xs relative overflow-hidden flex flex-col justify-between gap-2">
+                            <div>
+                                <div className="flex items-center justify-between text-emerald-600 dark:text-emerald-400 mb-1.5">
+                                    <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">Total Dispatched Value</span>
+                                    <div className="w-8 h-8 rounded-xl bg-emerald-100 dark:bg-emerald-900/50 flex items-center justify-center shrink-0">
+                                        <IndianRupee size={16} />
+                                    </div>
+                                </div>
+                                <div className="text-xl sm:text-2xl font-black text-emerald-600 dark:text-emerald-400 font-mono tracking-tight truncate">
+                                    {dcKPIs.formattedTotalActualInr}
+                                </div>
+                                <div className="mt-0.5 flex items-center justify-between text-[10.5px] text-slate-400">
+                                    <span>Actual (Excl. Tax) • Qty: <strong className="text-slate-700 dark:text-slate-200 font-mono">{dcKPIs.totalQty.toLocaleString('en-IN')}</strong></span>
+                                    <span className="font-bold text-emerald-600 dark:text-emerald-400">{dcKPIs.totalDCCount} DCs</span>
                                 </div>
                             </div>
-                            <div className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white font-mono tracking-tight truncate">
-                                {dcKPIs.formattedTotalValueInr}
-                            </div>
-                            <div className="mt-2 pt-2 border-t border-emerald-100/80 dark:border-emerald-900/40 flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
-                                <span>Qty: <strong className="text-slate-800 dark:text-slate-200 font-mono">{dcKPIs.totalQty.toLocaleString('en-IN')}</strong></span>
-                                <span className="font-bold text-emerald-600 dark:text-emerald-400">{dcKPIs.totalDCCount} Challans</span>
+                            <div className="pt-2 border-t border-emerald-100/80 dark:border-emerald-900/40 grid grid-cols-2 gap-1.5 text-[10.5px]">
+                                <div className="bg-slate-50 dark:bg-slate-800/60 px-2 py-1 rounded-lg">
+                                    <span className="text-slate-400 font-semibold block text-[9.5px] uppercase">Taxes (GST)</span>
+                                    <span className="font-mono font-bold text-slate-700 dark:text-slate-200">{dcKPIs.formattedTotalTaxInr}</span>
+                                </div>
+                                <div className="bg-emerald-50/70 dark:bg-emerald-950/40 px-2 py-1 rounded-lg">
+                                    <span className="text-emerald-600 dark:text-emerald-400 font-semibold block text-[9.5px] uppercase">With Taxes</span>
+                                    <span className="font-mono font-bold text-emerald-700 dark:text-emerald-300">{dcKPIs.formattedTotalValueInr}</span>
+                                </div>
                             </div>
                         </div>
 
-                        {/* Card 2: Current Month Dispatches */}
-                        <div className="bg-gradient-to-br from-purple-50/90 via-white to-slate-50 dark:from-purple-950/30 dark:via-slate-900 dark:to-slate-900 p-4 rounded-2xl border border-purple-100 dark:border-purple-900/40 shadow-xs relative overflow-hidden">
-                            <div className="flex items-center justify-between text-purple-600 dark:text-purple-400 mb-1.5">
-                                <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">This Month Dispatched</span>
-                                <div className="w-8 h-8 rounded-xl bg-purple-100 dark:bg-purple-900/50 flex items-center justify-center shrink-0">
-                                    <Calendar size={16} />
+                        {/* Card 2: Current Month Dispatches (Actual on Top + Taxes & With Taxes Below) */}
+                        <div className="bg-gradient-to-br from-purple-50/90 via-white to-slate-50 dark:from-purple-950/30 dark:via-slate-900 dark:to-slate-900 p-4 rounded-2xl border border-purple-100 dark:border-purple-900/40 shadow-xs relative overflow-hidden flex flex-col justify-between gap-2">
+                            <div>
+                                <div className="flex items-center justify-between text-purple-600 dark:text-purple-400 mb-1.5">
+                                    <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">This Month Dispatched</span>
+                                    <div className="w-8 h-8 rounded-xl bg-purple-100 dark:bg-purple-900/50 flex items-center justify-center shrink-0">
+                                        <Calendar size={16} />
+                                    </div>
+                                </div>
+                                <div className="text-xl sm:text-2xl font-black text-purple-600 dark:text-purple-400 font-mono tracking-tight truncate">
+                                    {dcKPIs.formattedCurrentMonthActualInr}
+                                </div>
+                                <div className="mt-0.5 flex items-center justify-between text-[10.5px] text-slate-400">
+                                    <span>Actual (Excl. Tax) • Qty: <strong className="text-slate-700 dark:text-slate-200 font-mono">{dcKPIs.currentMonthQty.toLocaleString('en-IN')}</strong></span>
+                                    <span className="font-bold text-purple-600 dark:text-purple-400">{dcKPIs.currentMonthDCCount} DCs</span>
                                 </div>
                             </div>
-                            <div className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white font-mono tracking-tight truncate">
-                                {dcKPIs.formattedCurrentMonthValueInr}
-                            </div>
-                            <div className="mt-2 pt-2 border-t border-purple-100/80 dark:border-purple-900/40 flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
-                                <span>Qty: <strong className="text-slate-800 dark:text-slate-200 font-mono">{dcKPIs.currentMonthQty.toLocaleString('en-IN')}</strong></span>
-                                <span className="font-bold text-purple-600 dark:text-purple-400">{dcKPIs.currentMonthDCCount} Challans</span>
+                            <div className="pt-2 border-t border-purple-100/80 dark:border-purple-900/40 grid grid-cols-2 gap-1.5 text-[10.5px]">
+                                <div className="bg-slate-50 dark:bg-slate-800/60 px-2 py-1 rounded-lg">
+                                    <span className="text-slate-400 font-semibold block text-[9.5px] uppercase">Taxes (GST)</span>
+                                    <span className="font-mono font-bold text-slate-700 dark:text-slate-200">{dcKPIs.formattedCurrentMonthTaxInr}</span>
+                                </div>
+                                <div className="bg-purple-50/70 dark:bg-purple-950/40 px-2 py-1 rounded-lg">
+                                    <span className="text-purple-600 dark:text-purple-400 font-semibold block text-[9.5px] uppercase">With Taxes</span>
+                                    <span className="font-mono font-bold text-purple-700 dark:text-purple-300">{dcKPIs.formattedCurrentMonthValueInr}</span>
+                                </div>
                             </div>
                         </div>
 

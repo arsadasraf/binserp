@@ -1637,20 +1637,22 @@ export const getAllMRPPlans = async (req, res) => {
       poOrClauses.push({ poNumber: { $in: Array.from(allReqPoNumbers) } });
     }
 
-    // Batch query linked POs for all plans
+    // Batch query linked POs for all plans (include subtotal/taxAmount/totalTax for Actual vs Tax vs With-Tax KPIs)
     const linkedPOs = await PurchaseOrder.find({
       company: companyId,
       $or: poOrClauses,
       status: { $nin: ["Cancelled"] }
-    }).select("mrpPlanId mrpNumber poNumber status grandTotal totalAmount").lean().catch(() => []);
+    }).select("mrpPlanId mrpNumber poNumber status grandTotal totalAmount subtotal taxAmount totalTax").lean().catch(() => []);
 
-    // Map from plan ID string -> Map<poId, amount> to strictly deduplicate POs per plan
+    // Map from plan ID string -> Map<poId, { total, tax, actual }> to strictly deduplicate POs per plan
     const planUniquePOsMap = new Map();
     const planNumToId = new Map(mrpPlans.map(p => [p.mrpNumber, String(p._id)]));
 
     (linkedPOs || []).forEach(po => {
       const poIdStr = String(po._id);
-      const amt = Number(po.grandTotal != null ? po.grandTotal : (po.totalAmount != null ? po.totalAmount : 0)) || 0;
+      const total = Number(po.grandTotal != null ? po.grandTotal : (po.totalAmount != null ? po.totalAmount : 0)) || 0;
+      const tax = Number(po.taxAmount != null ? po.taxAmount : (po.totalTax != null ? po.totalTax : 0)) || 0;
+      const actual = po.subtotal != null && Number(po.subtotal) > 0 ? Number(po.subtotal) : Math.max(0, total - tax);
       
       const targetPlanIds = new Set();
       if (po.mrpPlanId) targetPlanIds.add(String(po.mrpPlanId));
@@ -1665,7 +1667,7 @@ export const getAllMRPPlans = async (req, res) => {
 
       targetPlanIds.forEach(pId => {
         if (!planUniquePOsMap.has(pId)) planUniquePOsMap.set(pId, new Map());
-        planUniquePOsMap.get(pId).set(poIdStr, amt);
+        planUniquePOsMap.get(pId).set(poIdStr, { total, tax, actual });
       });
     });
 
@@ -1718,7 +1720,7 @@ export const getAllMRPPlans = async (req, res) => {
         $or: billOrClauses,
         status: { $ne: "Cancelled" }
       })
-        .select("_id billNumber supplierInvoiceNumber date vendorName poReference poNumber poReferences poNumbers grnNumber grandTotal paidAmount balanceAmount paymentStatus billType mrpPlanId mrpNumber")
+        .select("_id billNumber supplierInvoiceNumber date vendorName poReference poNumber poReferences poNumbers grnNumber subtotal taxAmount totalTax grandTotal paidAmount balanceAmount paymentStatus billType mrpPlanId mrpNumber")
         .sort({ date: -1 })
         .lean()
         .catch(() => []);
@@ -1875,14 +1877,20 @@ export const getAllMRPPlans = async (req, res) => {
       const planLinkedMap = planUniquePOsMap.get(String(p._id));
       const poCount = planLinkedMap ? planLinkedMap.size : 0;
       let sumAmt = 0;
+      let sumPoActual = 0;
+      let sumPoTax = 0;
       const planPoIdSet = new Set();
       if (planLinkedMap) {
-        for (const [poIdKey, amt] of planLinkedMap.entries()) {
+        for (const [poIdKey, poFin] of planLinkedMap.entries()) {
           planPoIdSet.add(String(poIdKey));
-          sumAmt += amt;
+          sumAmt += Number(poFin?.total || 0);
+          sumPoActual += Number(poFin?.actual || 0);
+          sumPoTax += Number(poFin?.tax || 0);
         }
       }
       const poCommittedExpense = Math.round(sumAmt * 100) / 100;
+      const poActualExpense = Math.round(sumPoActual * 100) / 100;
+      const poTaxAmount = Math.round(sumPoTax * 100) / 100;
 
       // Build set of PO numbers belonging to this plan so bills already covered by a linked PO are not double-counted
       const planPoNumSet = new Set(extractPlanPoNumbers(p).map(s => String(s).trim().toLowerCase()));
@@ -1898,29 +1906,51 @@ export const getAllMRPPlans = async (req, res) => {
       const totalBilledAmount = Math.round(
         planLinkedBills.reduce((s, b) => s + (Number(b.grandTotal) || 0), 0) * 100
       ) / 100;
+      const billedTaxAmount = Math.round(
+        planLinkedBills.reduce((s, b) => s + (Number(b.taxAmount ?? b.totalTax ?? 0) || 0), 0) * 100
+      ) / 100;
+      const billedActualAmount = Math.round(
+        planLinkedBills.reduce((s, b) => {
+          const gt = Number(b.grandTotal) || 0;
+          const tx = Number(b.taxAmount ?? b.totalTax ?? 0) || 0;
+          const sub = b.subtotal != null && Number(b.subtotal) > 0 ? Number(b.subtotal) : Math.max(0, gt - tx);
+          return s + sub;
+        }, 0) * 100
+      ) / 100;
       const totalBillPaidAmount = Math.round(
         planLinkedBills.reduce((s, b) => s + (Number(b.paidAmount) || 0), 0) * 100
       ) / 100;
 
       // Direct bills not already tied to a counted PO in this MRP (prevents double-counting PO + its Bill)
-      const directBillsAmount = Math.round(
-        planLinkedBills.reduce((s, b) => {
-          const refs = [
-            ...(b.poReference ? [String(b.poReference)] : []),
-            ...(Array.isArray(b.poReferences) ? b.poReferences.map(String) : []),
-          ];
-          const nums = [
-            ...(b.poNumber ? String(b.poNumber).split(',').map(x => x.trim().toLowerCase()).filter(Boolean) : []),
-            ...(Array.isArray(b.poNumbers) ? b.poNumbers.map(x => String(x || '').trim().toLowerCase()).filter(Boolean) : []),
-          ];
-          const coveredByPlanPo =
-            refs.some(r => planPoIdSet.has(r)) ||
-            nums.some(n => planPoNumSet.has(n));
-          return coveredByPlanPo ? s : s + (Number(b.grandTotal) || 0);
-        }, 0) * 100
-      ) / 100;
+      let directBillsAmtRaw = 0;
+      let directBillsActualRaw = 0;
+      let directBillsTaxRaw = 0;
+      planLinkedBills.forEach(b => {
+        const refs = [
+          ...(b.poReference ? [String(b.poReference)] : []),
+          ...(Array.isArray(b.poReferences) ? b.poReferences.map(String) : []),
+        ];
+        const nums = [
+          ...(b.poNumber ? String(b.poNumber).split(',').map(x => x.trim().toLowerCase()).filter(Boolean) : []),
+          ...(Array.isArray(b.poNumbers) ? b.poNumbers.map(x => String(x || '').trim().toLowerCase()).filter(Boolean) : []),
+        ];
+        const coveredByPlanPo =
+          refs.some(r => planPoIdSet.has(r)) ||
+          nums.some(n => planPoNumSet.has(n));
+        if (!coveredByPlanPo) {
+          const gt = Number(b.grandTotal) || 0;
+          const tx = Number(b.taxAmount ?? b.totalTax ?? 0) || 0;
+          const sub = b.subtotal != null && Number(b.subtotal) > 0 ? Number(b.subtotal) : Math.max(0, gt - tx);
+          directBillsAmtRaw += gt;
+          directBillsActualRaw += sub;
+          directBillsTaxRaw += tx;
+        }
+      });
+      const directBillsAmount = Math.round(directBillsAmtRaw * 100) / 100;
 
       const liveCommitted = Math.round((poCommittedExpense + directBillsAmount) * 100) / 100;
+      const committedActualExpense = Math.round((poActualExpense + directBillsActualRaw) * 100) / 100;
+      const committedTaxAmount = Math.round((poTaxAmount + directBillsTaxRaw) * 100) / 100;
       const targetExpense = Number(p.targetExpense || 0);
       const estimatedExp = Number(p.totalEstimatedExpense || 0);
 
@@ -1956,12 +1986,18 @@ export const getAllMRPPlans = async (req, res) => {
       return {
         ...planObj,
         poCommittedExpense,
+        poActualExpense,
+        poTaxAmount,
         directBillsAmount,
         committedExpense: liveCommitted,
+        committedActualExpense,
+        committedTaxAmount,
         budgetStatus: dynamicBudgetStatus,
         linkedPOCount: poCount,
         linkedBillCount,
         totalBilledAmount,
+        billedActualAmount,
+        billedTaxAmount,
         totalBillPaidAmount,
         hasTransactions,
         policyHours,

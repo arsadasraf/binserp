@@ -707,9 +707,14 @@ export default function MRPTab({ token: propToken, onError, onSuccess }: MRPTabP
     let totalRevenue = 0;
     let totalEstimatedCost = 0;
     let totalCommittedExpense = 0;
+    let totalCommittedActual = 0;
+    let totalCommittedTax = 0;
     let totalBilledAmount = 0;
+    let totalBilledActual = 0;
+    let totalBilledTax = 0;
     let totalBillPaidAmount = 0;
     let totalLinkedBillsCount = 0;
+    let totalLinkedPOsCount = 0;
     let totalTargetBudget = 0;
     let overBudgetCount = 0;
 
@@ -728,10 +733,23 @@ export default function MRPTab({ token: propToken, onError, onSuccess }: MRPTabP
     (Array.isArray(dashboardSourcePlans) ? dashboardSourcePlans : []).forEach((plan: any) => {
       totalRevenue += Number(plan.totalIncome || 0);
       totalEstimatedCost += Number(plan.totalGrossMaterialCost || plan.totalEstimatedExpense || 0);
-      totalCommittedExpense += Number(plan.committedExpense || 0);
-      totalBilledAmount += Number(plan.totalBilledAmount || 0);
+      const cTotal = Number(plan.committedExpense || 0);
+      const cTax = Number(plan.committedTaxAmount || 0);
+      const cActual = plan.committedActualExpense != null ? Number(plan.committedActualExpense) : Math.max(0, cTotal - cTax);
+      totalCommittedExpense += cTotal;
+      totalCommittedActual += cActual;
+      totalCommittedTax += cTax;
+
+      const bTotal = Number(plan.totalBilledAmount || 0);
+      const bTax = Number(plan.billedTaxAmount || 0);
+      const bActual = plan.billedActualAmount != null ? Number(plan.billedActualAmount) : Math.max(0, bTotal - bTax);
+      totalBilledAmount += bTotal;
+      totalBilledActual += bActual;
+      totalBilledTax += bTax;
+
       totalBillPaidAmount += Number(plan.totalBillPaidAmount || 0);
       totalLinkedBillsCount += Number(plan.linkedBillCount || (Array.isArray(plan.linkedBills) ? plan.linkedBills.length : 0) || 0);
+      totalLinkedPOsCount += Number(plan.linkedPOCount || 0);
       totalTargetBudget += Number(plan.targetExpense || 0);
       if (plan.budgetStatus === 'Over Budget') {
         overBudgetCount++;
@@ -764,7 +782,12 @@ export default function MRPTab({ token: propToken, onError, onSuccess }: MRPTabP
       totalRevenue,
       totalEstimatedCost,
       totalCommittedExpense,
+      totalCommittedActual,
+      totalCommittedTax,
       totalBilledAmount,
+      totalBilledActual,
+      totalBilledTax,
+      totalLinkedPOsCount,
       totalBillPaidAmount,
       totalLinkedBillsCount,
       totalTargetBudget,
@@ -1163,86 +1186,130 @@ export default function MRPTab({ token: propToken, onError, onSuccess }: MRPTabP
                     </button>
                   </div>
 
-                  {/* Row 1: Financial KPIs */}
-                  <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-5 gap-2">
-                    <div className="bg-white dark:bg-slate-900 p-2.5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xs flex items-center gap-2.5">
+                  {/* Row 1: Financial KPIs (Actual on Top + Taxes & With Taxes Below for Committed POs & Purchase Bills) */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
+                    <div className="bg-white dark:bg-slate-900 p-3 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xs flex items-center gap-2.5">
                       <div className="w-8 h-8 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
                         <TrendingUp size={16} />
                       </div>
                       <div className="min-w-0 flex-1">
                         <span className="text-[10px] uppercase font-bold text-slate-400 block tracking-wider truncate">Projected Revenue</span>
-                        <span className="text-xs sm:text-sm font-black text-slate-900 dark:text-white font-mono truncate block">
-                          ₹{financialKPIs.totalRevenue.toLocaleString('en-IN')}
+                        <span className="text-sm sm:text-base font-black text-slate-900 dark:text-white font-mono truncate block">
+                          ₹{financialKPIs.totalRevenue.toLocaleString('en-IN', { maximumFractionDigits: 2 })}
                         </span>
+                        <span className="text-[9.5px] text-slate-400 font-medium block mt-0.5">Actual (Excl. Tax)</span>
                       </div>
                     </div>
 
-                    <div className="bg-white dark:bg-slate-900 p-2.5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xs flex items-center gap-2.5">
+                    <div className="bg-white dark:bg-slate-900 p-3 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xs flex items-center gap-2.5">
                       <div className="w-8 h-8 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
                         <ShoppingCart size={16} />
                       </div>
                       <div className="min-w-0 flex-1">
                         <span className="text-[10px] uppercase font-bold text-slate-400 block tracking-wider truncate">Estimated Materials</span>
-                        <span className="text-xs sm:text-sm font-black text-indigo-600 dark:text-indigo-400 font-mono truncate block">
-                          ₹{financialKPIs.totalEstimatedCost.toLocaleString('en-IN')}
+                        <span className="text-sm sm:text-base font-black text-indigo-600 dark:text-indigo-400 font-mono truncate block">
+                          ₹{financialKPIs.totalEstimatedCost.toLocaleString('en-IN', { maximumFractionDigits: 2 })}
                         </span>
+                        <span className="text-[9.5px] text-slate-400 font-medium block mt-0.5">BOM Est. (Excl. Tax)</span>
                       </div>
                     </div>
 
-                    <div className="bg-white dark:bg-slate-900 p-2.5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xs flex items-center gap-2.5">
-                      <div className="w-8 h-8 rounded-xl bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
-                        <FileText size={16} />
-                      </div>
-                      <div className="min-w-0 flex-1">
-                        <span className="text-[10px] uppercase font-bold text-slate-400 block tracking-wider truncate">Committed POs</span>
-                        <span className="text-xs sm:text-sm font-black text-blue-600 dark:text-blue-400 font-mono truncate block">
-                          ₹{financialKPIs.totalCommittedExpense.toLocaleString('en-IN')}
-                        </span>
-                        <span className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400 font-mono truncate flex items-center gap-1 mt-0.5">
-                          <ReceiptIndianRupee size={10} className="shrink-0" />
-                          <span>Bills ({financialKPIs.totalLinkedBillsCount}): ₹{Math.round(financialKPIs.totalBilledAmount).toLocaleString('en-IN')}</span>
-                        </span>
-                      </div>
-                    </div>
-
-                    <div className="bg-white dark:bg-slate-900 p-2.5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xs flex items-center gap-2.5">
-                      <div className="w-8 h-8 rounded-xl bg-purple-50 dark:bg-purple-950/60 text-purple-600 dark:text-purple-400 flex items-center justify-center shrink-0">
-                        <Target size={16} />
-                      </div>
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center justify-between gap-1">
-                          <span className="text-[10px] uppercase font-bold text-slate-400 tracking-wider truncate">Target Budget</span>
-                          {financialKPIs.totalTargetBudget > 0 && (
-                            <span className={`text-[9.5px] font-black font-mono ${financialKPIs.budgetUtilizationPct > 100 ? 'text-rose-600' : 'text-purple-600 dark:text-purple-400'}`}>
-                              {financialKPIs.budgetUtilizationPct}%
-                            </span>
-                          )}
+                    {/* Committed POs (Actual on Top + Taxes & With Taxes Below) */}
+                    <div className="bg-white dark:bg-slate-900 p-3 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xs flex flex-col justify-between gap-2">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0 flex-1">
+                          <span className="text-[10px] uppercase font-bold text-slate-400 block tracking-wider truncate">Committed POs</span>
+                          <span className="text-sm sm:text-base font-black text-blue-600 dark:text-blue-400 font-mono truncate block">
+                            ₹{financialKPIs.totalCommittedActual.toLocaleString('en-IN', { maximumFractionDigits: 2 })}
+                          </span>
+                          <span className="text-[9.5px] text-slate-400 font-medium block">
+                            Actual (Excl. Tax) • {financialKPIs.totalLinkedPOsCount} PO(s)
+                          </span>
                         </div>
-                        <span className="text-xs sm:text-sm font-black text-purple-600 dark:text-purple-400 font-mono truncate block">
-                          {financialKPIs.totalTargetBudget > 0 ? `₹${financialKPIs.totalTargetBudget.toLocaleString('en-IN')}` : 'Unset'}
-                        </span>
+                        <div className="w-8 h-8 rounded-xl bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
+                          <FileText size={15} />
+                        </div>
+                      </div>
+                      <div className="pt-1.5 border-t border-slate-100 dark:border-slate-800 grid grid-cols-2 gap-1 text-[10px]">
+                        <div className="bg-slate-50 dark:bg-slate-800/60 px-1.5 py-0.5 rounded-md">
+                          <span className="text-slate-400 font-semibold block text-[8.5px] uppercase">Taxes (GST)</span>
+                          <span className="font-mono font-bold text-slate-700 dark:text-slate-200">
+                            ₹{Math.round(financialKPIs.totalCommittedTax).toLocaleString('en-IN')}
+                          </span>
+                        </div>
+                        <div className="bg-blue-50/70 dark:bg-blue-950/40 px-1.5 py-0.5 rounded-md">
+                          <span className="text-blue-600 dark:text-blue-400 font-semibold block text-[8.5px] uppercase">With Taxes</span>
+                          <span className="font-mono font-bold text-blue-700 dark:text-blue-300">
+                            ₹{Math.round(financialKPIs.totalCommittedExpense).toLocaleString('en-IN')}
+                          </span>
+                        </div>
                       </div>
                     </div>
 
-                    <div className={`col-span-2 sm:col-span-4 lg:col-span-1 p-2.5 rounded-2xl border shadow-2xs flex items-center gap-2.5 ${
+                    {/* Purchase Bills (Actual on Top + Taxes & With Taxes Below) */}
+                    <div className="bg-white dark:bg-slate-900 p-3 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xs flex flex-col justify-between gap-2">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0 flex-1">
+                          <span className="text-[10px] uppercase font-bold text-slate-400 block tracking-wider truncate">Purchase Bills</span>
+                          <span className="text-sm sm:text-base font-black text-emerald-600 dark:text-emerald-400 font-mono truncate block">
+                            ₹{financialKPIs.totalBilledActual.toLocaleString('en-IN', { maximumFractionDigits: 2 })}
+                          </span>
+                          <span className="text-[9.5px] text-slate-400 font-medium block">
+                            Actual (Excl. Tax) • {financialKPIs.totalLinkedBillsCount} Bill(s)
+                          </span>
+                        </div>
+                        <div className="w-8 h-8 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                          <ReceiptIndianRupee size={15} />
+                        </div>
+                      </div>
+                      <div className="pt-1.5 border-t border-slate-100 dark:border-slate-800 grid grid-cols-2 gap-1 text-[10px]">
+                        <div className="bg-slate-50 dark:bg-slate-800/60 px-1.5 py-0.5 rounded-md">
+                          <span className="text-slate-400 font-semibold block text-[8.5px] uppercase">Taxes (GST)</span>
+                          <span className="font-mono font-bold text-slate-700 dark:text-slate-200">
+                            ₹{Math.round(financialKPIs.totalBilledTax).toLocaleString('en-IN')}
+                          </span>
+                        </div>
+                        <div className="bg-emerald-50/70 dark:bg-emerald-950/40 px-1.5 py-0.5 rounded-md">
+                          <span className="text-emerald-600 dark:text-emerald-400 font-semibold block text-[8.5px] uppercase">With Taxes</span>
+                          <span className="font-mono font-bold text-emerald-700 dark:text-emerald-300">
+                            ₹{Math.round(financialKPIs.totalBilledAmount).toLocaleString('en-IN')}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Target Budget & Health */}
+                    <div className={`p-3 rounded-2xl border shadow-2xs flex flex-col justify-between gap-1.5 ${
                       financialKPIs.overBudgetCount > 0 
                         ? 'bg-rose-50/80 dark:bg-rose-950/40 border-rose-300 dark:border-rose-800 text-rose-800 dark:text-rose-300' 
                         : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300'
                     }`}>
-                      <div className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
-                        financialKPIs.overBudgetCount > 0 
-                          ? 'bg-rose-100 dark:bg-rose-900/60 text-rose-600' 
-                          : 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600'
-                      }`}>
-                        {financialKPIs.overBudgetCount > 0 ? <AlertTriangle size={16} /> : <CheckCircle2 size={16} />}
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="text-[10px] uppercase font-bold text-slate-400 tracking-wider truncate">Target Budget</span>
+                            {financialKPIs.totalTargetBudget > 0 && (
+                              <span className={`text-[9.5px] font-black font-mono ${financialKPIs.budgetUtilizationPct > 100 ? 'text-rose-600' : 'text-purple-600 dark:text-purple-400'}`}>
+                                {financialKPIs.budgetUtilizationPct}%
+                              </span>
+                            )}
+                          </div>
+                          <span className="text-sm sm:text-base font-black text-purple-600 dark:text-purple-400 font-mono truncate block">
+                            {financialKPIs.totalTargetBudget > 0 ? `₹${financialKPIs.totalTargetBudget.toLocaleString('en-IN')}` : 'Unset'}
+                          </span>
+                        </div>
+                        <div className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
+                          financialKPIs.overBudgetCount > 0 
+                            ? 'bg-rose-100 dark:bg-rose-900/60 text-rose-600' 
+                            : 'bg-purple-50 dark:bg-purple-950/60 text-purple-600 dark:text-purple-400'
+                        }`}>
+                          {financialKPIs.overBudgetCount > 0 ? <AlertTriangle size={15} /> : <Target size={15} />}
+                        </div>
                       </div>
-                      <div className="min-w-0 flex-1">
-                        <span className="text-[10px] uppercase font-bold text-slate-400 block tracking-wider truncate">Budget Health</span>
-                        <span className="text-xs font-black truncate block">
-                          {financialKPIs.overBudgetCount > 0 
-                            ? `🚨 ${financialKPIs.overBudgetCount} Over Budget` 
-                            : '✅ All In Budget'}
-                        </span>
+                      <div className="pt-1 border-t border-slate-100 dark:border-slate-800 text-[10.5px] font-black truncate">
+                        {financialKPIs.overBudgetCount > 0 
+                          ? `🚨 ${financialKPIs.overBudgetCount} Over Budget` 
+                          : '✅ All In Budget'}
                       </div>
                     </div>
                   </div>
