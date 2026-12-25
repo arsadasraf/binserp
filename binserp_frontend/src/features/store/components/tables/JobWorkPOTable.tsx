@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { ItemNameAndDescription } from '@/src/utils/itemDisplayHelper';
 import { isSpaceFreeMatch } from '@/src/utils/spaceFreeSearchHelper';
+import { getFinancialYearOptions, getFinancialYearYmdRange } from '@/src/utils/financialYearHelper';
 import { generateDocument } from '@/src/utils/documentHelper';
 import { API_BASE_URL } from '@/src/utils/config';
 import JobWorkPOModal from '../modals/JobWorkPOModal';
@@ -113,7 +114,8 @@ export default function JobWorkPOTable({
   const [debouncedSearch, setDebouncedSearch] = useState<string>('');
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [vendorFilter, setVendorFilter] = useState<string>('all');
-  const [datePreset, setDatePreset] = useState<'last_2_months' | 'this_month' | 'last_month' | 'all' | 'custom'>('last_2_months');
+  const [datePreset, setDatePreset] = useState<string>('last_2_months');
+  const financialYearOptions = useMemo(() => getFinancialYearOptions(5, true), []);
   const [startDate, setStartDate] = useState<string>(() => getLastTwoMonthsRange().start);
   const [endDate, setEndDate] = useState<string>(() => getLastTwoMonthsRange().end);
   const [showDashboard, setShowDashboard] = useState<boolean>(false);
@@ -125,9 +127,17 @@ export default function JobWorkPOTable({
     return () => clearTimeout(t);
   }, [searchTerm]);
 
-  const handleDatePresetChange = (preset: 'last_2_months' | 'this_month' | 'last_month' | 'all' | 'custom') => {
+  const handleDatePresetChange = (preset: string) => {
     setDatePreset(preset);
     const now = new Date();
+    if (preset.startsWith('FY-')) {
+      const r = getFinancialYearYmdRange(preset);
+      if (r) {
+        setStartDate(r.start);
+        setEndDate(r.end);
+      }
+      return;
+    }
     if (preset === 'all') {
       setStartDate('');
       setEndDate('');
@@ -919,6 +929,11 @@ export default function JobWorkPOTable({
               <option value="this_month">This Month</option>
               <option value="last_month">Last Month</option>
               <option value="all">All Time</option>
+              <optgroup label="Financial Year (Apr - Mar)">
+                {financialYearOptions.map((opt) => (
+                  <option key={opt.value} value={opt.value}>{opt.label}</option>
+                ))}
+              </optgroup>
               <option value="custom">Custom Range...</option>
             </select>
             {datePreset === 'custom' && (

@@ -52,13 +52,14 @@ interface UnifiedGrnHistoryTableProps {
   initialTypeFilter?: string;
 }
 
-type DateFilterMode = "preset" | "day" | "month" | "range";
+type DateFilterMode = "preset" | "day" | "month" | "fy" | "range";
 
 import { generateFrontendGrnPDF } from "@/src/utils/frontendPdfHelper";
 import { ItemNameAndDescription, getItemDescription } from "@/src/utils/itemDisplayHelper";
 import { API_BASE_URL } from "@/src/utils/config";
 import { apiPost } from "@/src/lib/api";
 import { isSpaceFreeMatch } from "@/src/utils/spaceFreeSearchHelper";
+import { getCurrentFinancialYear, getFinancialYearOptions, isDateInFinancialYear } from "@/src/utils/financialYearHelper";
 import { showErrorDialog } from "@/src/features/store/utils/storeDialogHelper";
 
 const downloadGRNAsPDF = (grn: any, companyInfo?: any) => {
@@ -370,6 +371,8 @@ export default function UnifiedGrnHistoryTable({ onEdit, onDelete, initialTypeFi
 
   // Date Filter State
   const [dateMode, setDateMode] = useState<DateFilterMode>("preset");
+  const [selectedFy, setSelectedFy] = useState<string>(() => getCurrentFinancialYear());
+  const financialYearOptions = useMemo(() => getFinancialYearOptions(5, true), []);
   const [activePreset, setActivePreset] = useState<string>("all");
   const [singleDate, setSingleDate] = useState<string>("");
   const [selectedMonth, setSelectedMonth] = useState<string>("");
@@ -629,6 +632,8 @@ export default function UnifiedGrnHistoryTable({ onEdit, onDelete, initialTypeFi
       } else if (dateMode === "range") {
         if (startDate && itemDateStr < startDate) return false;
         if (endDate && itemDateStr > endDate) return false;
+      } else if (dateMode === "fy" && selectedFy) {
+        if (!isDateInFinancialYear(grn.displayDate, selectedFy)) return false;
       } else if (dateMode === "preset" && activePreset !== "all") {
         const today = new Date();
         const todayStr = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
@@ -1040,6 +1045,7 @@ export default function UnifiedGrnHistoryTable({ onEdit, onDelete, initialTypeFi
               <option value="preset">⚡ Quick Presets</option>
               <option value="day">📅 Single Day</option>
               <option value="month">🗓️ Month-wise</option>
+              <option value="fy">📊 Financial Year</option>
               <option value="range">📆 Custom Range</option>
             </select>
 
@@ -1128,6 +1134,22 @@ export default function UnifiedGrnHistoryTable({ onEdit, onDelete, initialTypeFi
                   Clear
                 </button>
               )}
+            </div>
+          )}
+
+          {dateMode === "fy" && (
+            <div className="flex items-center gap-2">
+              <span className="text-gray-500 font-medium">Financial Year (Apr - Mar):</span>
+              <select
+                value={selectedFy}
+                onChange={(e) => { setSelectedFy(e.target.value); setCurrentPage(1); }}
+                className="px-3 py-1.5 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl text-xs font-semibold text-gray-800 dark:text-gray-200 cursor-pointer"
+              >
+                <option value="">All Financial Years</option>
+                {financialYearOptions.map((opt) => (
+                  <option key={opt.value} value={opt.value}>{opt.label}</option>
+                ))}
+              </select>
             </div>
           )}
 

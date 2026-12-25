@@ -507,7 +507,7 @@ const SearchableSelect: React.FC<SearchableSelectProps> = ({
                                                             ? 'bg-purple-100 dark:bg-purple-950/70 text-purple-700 dark:text-purple-300 border-purple-200 dark:border-purple-800' 
                                                             : o.badge === 'Sub Assembly'
                                                             ? 'bg-indigo-100 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800'
-                                                            : o.badge === 'Bought Out'
+                                                            : o.badge === 'Bought Out' || o.badge === 'Vendor'
                                                             ? 'bg-amber-100 dark:bg-amber-950/70 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800'
                                                             : o.badge === 'Consumable'
                                                             ? 'bg-teal-100 dark:bg-teal-950/70 text-teal-700 dark:text-teal-300 border-teal-200 dark:border-teal-800'

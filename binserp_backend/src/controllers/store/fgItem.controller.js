@@ -1,5 +1,5 @@
 import mongoose from "mongoose";
-import { fgItemSchema, fgInventoryMonthlySchema, categorySchema, locationSchema, customerSchema, rmBoItemSchema, rawMaterialSchema, boughtOutSchema, storeOrderFulfillmentSchema, storePrefixSchema, stockTransactionSchema, inventorySchema } from "../../models/store/index.js";
+import { fgItemSchema, fgGRNSchema, fgInventoryMonthlySchema, categorySchema, locationSchema, customerSchema, rmBoItemSchema, rawMaterialSchema, boughtOutSchema, storeOrderFulfillmentSchema, storePrefixSchema, stockTransactionSchema, inventorySchema } from "../../models/store/index.js";
 import { salesOrderSchema, priceListSchema, deliveryChallanSchema, invoiceSchema } from "../../models/sales/index.js";
 import { mrpPlanSchema } from "../../models/purchase/index.js";
 import { componentSchema } from "../../models/ppc/index.js";
@@ -261,17 +261,36 @@ export const getAllFGItems = async (req, res) => {
     if (req.query?.lite === 'true' || req.query?.lite === '1') {
       const liteCompanyId = getCompanyId(req);
       const PriceListLite = req.getModel('PriceList', priceListSchema);
-      const [liteFgItems, litePriceLists] = await Promise.all([
+      const FGGRNLite = req.getModel('FGGRN', fgGRNSchema);
+      const [liteFgItems, litePriceLists, litePendingFgGrns] = await Promise.all([
         FGItem.find({ company: liteCompanyId })
           .select('name code type description descriptions unit hasSecondaryUnit secondaryUnit conversionFactor primaryRatio secondaryRatio hsnCode sellingPrice taxRate currency quantity allocatedQuantity status isActive revisionNumber bom')
           .sort({ createdAt: -1 })
           .lean(),
-        PriceListLite.find({ company: liteCompanyId }).select('fgItem price taxRate currency').lean().catch(() => [])
+        PriceListLite.find({ company: liteCompanyId }).select('fgItem price taxRate currency').lean().catch(() => []),
+        FGGRNLite.find({ company: liteCompanyId, qcRequired: true, qcStatus: { $in: ['Pending', 'Partial'] } })
+          .select('items.fgItem items.quantity items.receivedQuantity items.acceptedQuantity items.rejectedQuantity')
+          .lean()
+          .catch(() => [])
       ]);
 
       const plMap = new Map();
       litePriceLists.forEach(pl => {
         if (pl.fgItem) plMap.set(pl.fgItem.toString(), pl);
+      });
+
+      const liteQcPendingMap = new Map();
+      litePendingFgGrns.forEach(grn => {
+        (grn.items || []).forEach(it => {
+          if (!it?.fgItem) return;
+          const target = Number(it.receivedQuantity || it.quantity || 0);
+          const processed = (Number(it.acceptedQuantity) || 0) + (Number(it.rejectedQuantity) || 0);
+          const pending = Math.max(0, target - processed);
+          if (pending > 0) {
+            const idStr = it.fgItem.toString();
+            liteQcPendingMap.set(idStr, (liteQcPendingMap.get(idStr) || 0) + pending);
+          }
+        });
       });
 
       const liteItems = liteFgItems.map(item => {
@@ -286,6 +305,7 @@ export const getAllFGItems = async (req, res) => {
           ...item,
           quantity: stock,
           currentStock: stock,
+          qcPendingStock: liteQcPendingMap.get(itemIdStr) || 0,
           sellingPrice: resolvedSellingPrice,
           taxRate: resolvedTaxRate,
           currency: resolvedCurrency,
@@ -365,12 +385,13 @@ export const getAllFGItems = async (req, res) => {
         }
     }
 
-    // Fetch FG Stock Transactions for the current month (excluding deleted/cancelled DCs & Invoices)
+    // Fetch FG Stock Transactions for the current month (excluding deleted/cancelled DCs & Invoices) + Pending FG GRN QC stock
     const StockTransaction = req.getModel('StockTransaction', stockTransactionSchema);
     const DeliveryChallan = req.getModel('DeliveryChallan', deliveryChallanSchema);
     const Invoice = req.getModel('Invoice', invoiceSchema);
+    const FGGRN = req.getModel('FGGRN', fgGRNSchema);
 
-    const [rawFgMonthTx, activeDCs, activeInvoices] = await Promise.all([
+    const [rawFgMonthTx, activeDCs, activeInvoices, pendingFgGrns] = await Promise.all([
       StockTransaction.find({
         company: companyId,
         timestamp: { $gte: startOfMonth, $lte: endOfMonth },
@@ -378,7 +399,25 @@ export const getAllFGItems = async (req, res) => {
       }).lean(),
       DeliveryChallan.find({ company: companyId, status: { $ne: "Cancelled" } }).select("_id dcNumber").lean(),
       Invoice.find({ company: companyId, status: { $ne: "Cancelled" } }).select("_id invoiceNumber").lean(),
+      FGGRN.find({ company: companyId, qcRequired: true, qcStatus: { $in: ["Pending", "Partial"] } })
+        .select("items.fgItem items.quantity items.receivedQuantity items.acceptedQuantity items.rejectedQuantity")
+        .lean()
+        .catch(() => []),
     ]);
+
+    const fgQcPendingMap = new Map();
+    for (const grn of pendingFgGrns) {
+      for (const it of (grn.items || [])) {
+        if (!it?.fgItem) continue;
+        const target = Number(it.receivedQuantity || it.quantity || 0);
+        const processed = (Number(it.acceptedQuantity) || 0) + (Number(it.rejectedQuantity) || 0);
+        const pending = Math.max(0, target - processed);
+        if (pending > 0) {
+          const idStr = it.fgItem.toString();
+          fgQcPendingMap.set(idStr, (fgQcPendingMap.get(idStr) || 0) + pending);
+        }
+      }
+    }
 
     const activeDcIds = new Set(activeDCs.map(d => String(d._id)));
     const activeDcNums = new Set(activeDCs.map(d => String(d.dcNumber || "")));
@@ -472,6 +511,7 @@ export const getAllFGItems = async (req, res) => {
             bom: sanitizedBom,
             quantity: stock,
             currentStock: stock,
+            qcPendingStock: fgQcPendingMap.get(itemIdStr) || 0,
             sellingPrice: resolvedSellingPrice,
             taxRate: resolvedTaxRate,
             currency: resolvedCurrency,

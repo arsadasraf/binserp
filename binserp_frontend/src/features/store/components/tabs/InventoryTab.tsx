@@ -258,6 +258,7 @@ export default function InventoryTab({ storeData, token, masterTab, setMasterTab
                 descriptions: m.descriptions || m.description || invItem?.description || '-',
                 currentStock: invItem ? (invItem.currentStock !== undefined ? invItem.currentStock : (invItem.quantity || 0)) : (m.quantity !== undefined ? m.quantity : (m.currentStock || 0)),
                 qcPendingStock: invItem ? invItem.qcPendingStock || 0 : 0,
+                rejectedStock: invItem ? invItem.rejectedStock || 0 : 0,
                 wipStock,
                 shopfloorWip,
                 jobWorkWip,
@@ -308,6 +309,7 @@ export default function InventoryTab({ storeData, token, masterTab, setMasterTab
                 descriptions: m.descriptions || m.description || invItem?.description || '-',
                 currentStock: invItem ? (invItem.currentStock !== undefined ? invItem.currentStock : (invItem.quantity || 0)) : (m.quantity !== undefined ? m.quantity : (m.currentStock || 0)),
                 qcPendingStock: invItem ? invItem.qcPendingStock || 0 : 0,
+                rejectedStock: invItem ? invItem.rejectedStock || 0 : 0,
                 wipStock,
                 shopfloorWip,
                 jobWorkWip,
@@ -360,6 +362,7 @@ export default function InventoryTab({ storeData, token, masterTab, setMasterTab
                     : (c.currentStock !== undefined ? c.currentStock : (c.quantity || 0));
 
                 const qcPending = invItem?.qcPendingStock || 0;
+                const qcRejected = invItem?.rejectedStock || 0;
 
                 list.push({
                     ...c,
@@ -372,6 +375,7 @@ export default function InventoryTab({ storeData, token, masterTab, setMasterTab
                     descriptions: c.descriptions || c.description || invItem?.description || '-',
                     currentStock,
                     qcPendingStock: qcPending,
+                    rejectedStock: qcRejected,
                     wipStock,
                     shopfloorWip,
                     jobWorkWip,
@@ -427,6 +431,7 @@ export default function InventoryTab({ storeData, token, masterTab, setMasterTab
                             descriptions: inv.descriptions || inv.description || '-',
                             currentStock: inv.currentStock !== undefined ? inv.currentStock : (inv.quantity || 0),
                             qcPendingStock: inv.qcPendingStock || 0,
+                            rejectedStock: inv.rejectedStock || 0,
                             wipStock,
                             shopfloorWip,
                             jobWorkWip,
@@ -462,6 +467,8 @@ export default function InventoryTab({ storeData, token, masterTab, setMasterTab
 
             return {
                 ...item,
+                qcPendingStock: Number(item.qcPendingStock || 0),
+                rejectedStock: Number(item.rejectedStock || 0),
                 wipStock,
                 shopfloorWip,
                 jobWorkWip,
@@ -501,6 +508,8 @@ export default function InventoryTab({ storeData, token, masterTab, setMasterTab
                 description: it.description || it.descriptions || '-',
                 descriptions: it.descriptions || it.description || '-',
                 currentStock: it.currentStock !== undefined ? Number(it.currentStock) : Number(it.quantity || 0),
+                qcPendingStock: Number(it.qcPendingStock || 0),
+                rejectedStock: Number(it.rejectedStock || 0),
                 reorderLevel: it.minimumStock !== undefined ? Number(it.minimumStock) : Number(it.reorderLevel || 0),
                 unit: it.unit || 'Nos',
                 category: it.categoryId || it.category || 'Finished Good',

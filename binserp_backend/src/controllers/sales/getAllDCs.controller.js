@@ -51,6 +51,7 @@ export const getAllDCs = async (req, res) => {
     req.getModel('BoughtOut', boughtOutSchema);
     req.getModel('ConsumableItem', consumableItemSchema);
     req.getModel('Customer', customerSchema);
+    req.getModel('Vendor', vendorSchema);
     const DeliveryChallan = req.getModel('DeliveryChallan', deliveryChallanSchema);
 
     const companyId = getCompanyId(req);
@@ -63,6 +64,7 @@ export const getAllDCs = async (req, res) => {
       .populate('items.boughtOut', 'name code unit descriptions description specification hsnCode')
       .populate('items.consumableItem', 'name code unit descriptions description specification hsnCode')
       .populate('customer')
+      .populate('vendor')
       .populate('createdBy', 'name email username')
       .populate('updatedBy', 'name email username')
       .populate('preparedBy', 'name email username')

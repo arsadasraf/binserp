@@ -13,6 +13,7 @@ import { showDestructiveConfirm, showWarningDialog, showInfoDialog, showSuccessT
 import { isSpaceFreeMatch } from '@/src/utils/spaceFreeSearchHelper';
 import { exportSalesInvoicesToExcel } from '@/src/utils/salesTabsExcelHelper';
 import ColumnFilter from './ColumnFilter';
+import { getFinancialYearOptions, isDateInFinancialYear } from '@/src/utils/financialYearHelper';
 
 interface BillingTableProps {
     data: any[];
@@ -68,7 +69,7 @@ const getLastMonthRange = () => {
     return { from: formatLocalYMD(start), to: formatLocalYMD(end) };
 };
 
-type DateFilterPreset = 'last2months' | 'thisMonth' | 'lastMonth' | 'all' | 'specificMonth' | 'specificDay' | 'custom';
+type DateFilterPreset = 'last2months' | 'thisMonth' | 'lastMonth' | 'all' | 'specificMonth' | 'specificDay' | 'custom' | string;
 
 export default function BillingTable({ data = [], companyInfo, onEdit, onDelete, onAddBill, addLabel = "Add Invoice" }: BillingTableProps) {
     const { exchangeRates, convertToINR } = useExchangeRates();
@@ -125,6 +126,7 @@ export default function BillingTable({ data = [], companyInfo, onEdit, onDelete,
         }
     };
     const [dateFilterPreset, setDateFilterPreset] = useState<DateFilterPreset>('last2months');
+    const financialYearOptions = useMemo(() => getFinancialYearOptions(5, true), []);
     const [selectedMonth, setSelectedMonth] = useState(getCurrentMonth);
     const [selectedDay, setSelectedDay] = useState("");
     const [customStartDate, setCustomStartDate] = useState("");
@@ -306,6 +308,8 @@ export default function BillingTable({ data = [], companyInfo, onEdit, onDelete,
                             if (itemMonth !== selectedMonth) return false;
                         } else if (dateFilterPreset === 'specificDay' && selectedDay) {
                             if (itemYmd !== selectedDay) return false;
+                        } else if (dateFilterPreset.startsWith('FY-')) {
+                            if (!isDateInFinancialYear(d, dateFilterPreset)) return false;
                         } else if (activeRange) {
                             if (activeRange.from && itemYmd < activeRange.from) return false;
                             if (activeRange.to && itemYmd > activeRange.to) return false;
@@ -746,6 +750,11 @@ export default function BillingTable({ data = [], companyInfo, onEdit, onDelete,
                                     <option value="thisMonth" className="dark:bg-slate-900">This Month</option>
                                     <option value="lastMonth" className="dark:bg-slate-900">Last Month</option>
                                     <option value="all" className="dark:bg-slate-900">All Time</option>
+                                    <optgroup label="Financial Year (Apr - Mar)">
+                                        {financialYearOptions.map((opt) => (
+                                            <option key={opt.value} value={opt.value} className="dark:bg-slate-900">{opt.label}</option>
+                                        ))}
+                                    </optgroup>
                                     <option value="specificMonth" className="dark:bg-slate-900">Specific Month...</option>
                                     <option value="specificDay" className="dark:bg-slate-900">Specific Day...</option>
                                     <option value="custom" className="dark:bg-slate-900">Custom Range...</option>
@@ -947,6 +956,11 @@ export default function BillingTable({ data = [], companyInfo, onEdit, onDelete,
                                         <option value="thisMonth">This Month</option>
                                         <option value="lastMonth">Last Month</option>
                                         <option value="all">All Time</option>
+                                        <optgroup label="Financial Year (Apr - Mar)">
+                                            {financialYearOptions.map((opt) => (
+                                                <option key={opt.value} value={opt.value}>{opt.label}</option>
+                                            ))}
+                                        </optgroup>
                                         <option value="specificMonth">Specific Month...</option>
                                         <option value="specificDay">Specific Day...</option>
                                         <option value="custom">Custom Range...</option>
@@ -1126,7 +1140,14 @@ export default function BillingTable({ data = [], companyInfo, onEdit, onDelete,
                                             )}
                                         </td>
                                         <td className="px-6 py-4 text-sm font-bold text-slate-900 dark:text-white">
-                                            {item.vendorName || item.vendor?.name || item.customerName || item.customer?.name || item.customer?.companyName || "-"}
+                                            <div className="flex items-center gap-1.5 flex-wrap">
+                                                <span>{item.vendorName || item.vendor?.name || item.customerName || item.customer?.name || item.customer?.companyName || "-"}</span>
+                                                {!isPurchase && (item.partyType === 'vendor' || (!item.customer && item.vendor)) && (
+                                                    <span className="px-1.5 py-0.2 rounded text-[10px] font-bold bg-amber-100 text-amber-700 border border-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800">
+                                                        Vendor
+                                                    </span>
+                                                )}
+                                            </div>
                                         </td>
                                         <td className="px-6 py-4 text-sm text-slate-600 dark:text-slate-300">
                                             <div className="max-w-[240px]">
@@ -1263,7 +1284,14 @@ export default function BillingTable({ data = [], companyInfo, onEdit, onDelete,
                                 <div className="flex justify-between items-start border-b border-slate-100 dark:border-slate-800 pb-2">
                                     <div>
                                         <span onClick={() => setSelectedInvoicePreview(item)} className="text-xs font-mono text-indigo-600 dark:text-indigo-400 font-bold block mb-0.5 cursor-pointer hover:underline">INV #{item.invoiceNumber}</span>
-                                        <h4 className="font-bold text-slate-900 dark:text-white">{item.customerName || "Customer"}</h4>
+                                        <h4 className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5 flex-wrap">
+                                            <span>{item.customerName || item.vendor?.name || "Customer"}</span>
+                                            {!isPurchase && (item.partyType === 'vendor' || (!item.customer && item.vendor)) && (
+                                                <span className="px-1.5 py-0.2 rounded text-[10px] font-bold bg-amber-100 text-amber-700 border border-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800">
+                                                    Vendor
+                                                </span>
+                                            )}
+                                        </h4>
                                     </div>
                                     <div className="flex flex-col items-end gap-1">
                                         {!isPurchase && renderInvoiceTypeBadge(item)}

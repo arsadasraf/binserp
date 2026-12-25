@@ -24,7 +24,7 @@ import { DCModalProps, RmBoItem, CompanyInfo } from "@/src/features/store/types/
 import SearchableSelect, { SearchableOption } from "../SearchableSelect";
 import { getCurrencySymbol, CURRENCY_OPTIONS, convertToINR } from "@/src/utils/currencyHelper";
 import { computeProfessionalTotalWithRoundOff, RoundingMode } from "@/src/utils/roundingHelper";
-import { apiRequest } from "@/src/lib/api";
+import { apiGet, apiRequest } from "@/src/lib/api";
 import { showConfirmDialog } from "@/src/features/store/utils/storeDialogHelper";
 
 interface ExtendedDCModalProps extends DCModalProps {
@@ -73,6 +73,8 @@ export default function DCModal({
     const [dcType, setDcType] = useState<DCType>("sales");
     const [date, setDate] = useState(new Date().toISOString().split("T")[0]);
     const [customer, setCustomer] = useState("");
+    const [partyType, setPartyType] = useState<"customer" | "vendor">("customer");
+    const [vendorMasterList, setVendorMasterList] = useState<any[]>([]);
     const [customerName, setCustomerName] = useState("");
     const [customerAddress, setCustomerAddress] = useState("");
     const [customerPoReference, setCustomerPoReference] = useState("");
@@ -131,6 +133,20 @@ export default function DCModal({
         };
 
         fetchMasterCompany();
+
+        // Lazily fetch Vendor Master so Sales DC can also search & select Vendors
+        const fetchVendors = async () => {
+            try {
+                const token = typeof window !== 'undefined' ? getSessionAuthFlag() : null;
+                if (!token) return;
+                const data = await apiGet('/api/store/vendor', token);
+                const list = Array.isArray(data) ? data : (Array.isArray(data?.vendors) ? data.vendors : (Array.isArray(data?.data) ? data.data : []));
+                if (isMounted) setVendorMasterList(list);
+            } catch (err) {
+                console.warn("DCModal: Could not fetch vendors:", err);
+            }
+        };
+        fetchVendors();
 
         return () => {
             isMounted = false;
@@ -342,27 +358,74 @@ export default function DCModal({
         }
     }, []);
 
-    // Handle Customer Selection
-    const handleCustomerChange = (val: string) => {
-        setCustomer(val);
-        const cust: any = customers.find((c: any) => (c._id || c.id) === val);
-        if (cust) {
-            setCustomerName(cust.name || cust.customerName || cust.companyName || "");
-            setCustomerAddress(cust.address || cust.billingAddress || cust.shippingAddress || "");
-        } else {
+    const partyOptions = useMemo<SearchableOption[]>(() => {
+        const custOpts: SearchableOption[] = (customers || []).map((c: any) => ({
+            value: `customer:${c._id || c.id}`,
+            label: c.name || c.customerName || c.companyName || "Unnamed Customer",
+            code: c.customerCode || "",
+            badge: "Customer",
+            description: [c.city, c.phone, c.gstNumber || c.gstin].filter(Boolean).join(" • "),
+        }));
+        const vendOpts: SearchableOption[] = (vendorMasterList || []).map((v: any) => ({
+            value: `vendor:${v._id || v.id}`,
+            label: v.name || v.vendorName || v.companyName || "Unnamed Vendor",
+            code: v.code || "",
+            badge: "Vendor",
+            description: [v.city, v.phone, v.gstNumber || v.gstin || v.gst].filter(Boolean).join(" • "),
+        }));
+        return [...custOpts, ...vendOpts];
+    }, [customers, vendorMasterList]);
+
+    // Handle Customer / Vendor Selection
+    const handleCustomerChange = (rawVal: string) => {
+        if (!rawVal) {
+            setCustomer("");
+            setPartyType("customer");
             setCustomerName("");
             setCustomerAddress("");
+            setCustomerPoReference("");
+            setSelectedCustomerPoNumbers([]);
+            setShowPoItemsPreview(false);
+            setSelectedPoItemKeys([]);
+            setCustomerPOs([]);
+            clearError("customer");
+            return;
         }
+
+        const isVendor = rawVal.startsWith("vendor:");
+        const nextPartyType: "customer" | "vendor" = isVendor ? "vendor" : "customer";
+        const idVal = rawVal.replace(/^(customer|vendor):/, "");
+
+        setPartyType(nextPartyType);
+        setCustomer(idVal);
+
+        if (isVendor) {
+            const vend: any = vendorMasterList.find((v: any) => (v._id || v.id) === idVal);
+            if (vend) {
+                setCustomerName(vend.name || vend.vendorName || vend.companyName || "");
+                setCustomerAddress(vend.address || vend.billingAddress || "");
+            } else {
+                setCustomerName("");
+                setCustomerAddress("");
+            }
+            setCustomerPOs([]);
+        } else {
+            const cust: any = customers.find((c: any) => (c._id || c.id) === idVal);
+            if (cust) {
+                setCustomerName(cust.name || cust.customerName || cust.companyName || "");
+                setCustomerAddress(cust.address || cust.billingAddress || cust.shippingAddress || "");
+            } else {
+                setCustomerName("");
+                setCustomerAddress("");
+            }
+            fetchOpenCustomerPOs(idVal);
+        }
+
         setCustomerPoReference("");
         setSelectedCustomerPoNumbers([]);
         setShowPoItemsPreview(false);
         setSelectedPoItemKeys([]);
         clearError("customer");
-        if (val) {
-            fetchOpenCustomerPOs(val);
-        } else {
-            setCustomerPOs([]);
-        }
     };
 
     // Selected POs undispatched items memo (supports multiple linked Customer POs; on-demand Preview & Fetch)
@@ -523,10 +586,14 @@ export default function DCModal({
         if (initialData) {
             setDcNumber(initialData.dcNumber || "");
             setDate(initialData.date ? new Date(initialData.date).toISOString().split("T")[0] : new Date().toISOString().split("T")[0]);
+            const initIsVendor = (initialData as any).partyType === 'vendor' || Boolean((initialData as any).vendor && !initialData.customer);
+            const rawVendor = (initialData as any).vendor;
+            const vendId = typeof rawVendor === 'object' ? rawVendor?._id : rawVendor || "";
             const custId = typeof initialData.customer === 'object' ? (initialData.customer as any)?._id : initialData.customer || "";
-            setCustomer(custId);
-            setCustomerName(initialData.customerName || (initialData.customer as any)?.name || (initialData.customer as any)?.companyName || "");
-            setCustomerAddress(initialData.customerAddress || (initialData.customer as any)?.address || "");
+            setPartyType(initIsVendor ? 'vendor' : 'customer');
+            setCustomer(initIsVendor ? vendId : custId);
+            setCustomerName(initialData.customerName || (initIsVendor ? (rawVendor?.name || rawVendor?.vendorName) : ((initialData.customer as any)?.name || (initialData.customer as any)?.companyName)) || "");
+            setCustomerAddress(initialData.customerAddress || (initIsVendor ? rawVendor?.address : (initialData.customer as any)?.address) || "");
             const initDcType = (initialData as any).dcType;
             setDcType(initDcType === 'jobwork' || initDcType === 'service' ? initDcType : 'sales');
             const initPoRefs: string[] = Array.isArray((initialData as any).customerPoReferences) && (initialData as any).customerPoReferences.length > 0
@@ -634,6 +701,7 @@ export default function DCModal({
             setDcType("sales");
             setDate(new Date().toISOString().split("T")[0]);
             setCustomer("");
+            setPartyType("customer");
             setCustomerName("");
             setCustomerAddress("");
             setCustomerPoReference("");
@@ -905,7 +973,14 @@ export default function DCModal({
             termsAndConditions
         };
 
-        if (customer) payload.customer = customer;
+        payload.partyType = partyType;
+        if (customer) {
+            if (partyType === "vendor") {
+                payload.vendor = customer;
+            } else {
+                payload.customer = customer;
+            }
+        }
 
         try {
             setIsSubmitting(true);
@@ -1029,21 +1104,29 @@ export default function DCModal({
                             />
                         </div>
 
-                        {/* Customer Searchable Dropdown */}
+                        {/* Customer / Vendor Searchable Dropdown */}
                         <div className="space-y-1">
                             <label className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center justify-between">
-                                <span>Customer / Recipient <span className="text-red-500">*</span></span>
+                                <span className="flex items-center gap-1.5">
+                                    <span>Customer / Vendor <span className="text-red-500">*</span></span>
+                                    {customer && (
+                                        <span className={`px-1.5 py-0.2 rounded text-[9.5px] font-bold border ${
+                                            partyType === "vendor"
+                                                ? "bg-amber-100 text-amber-700 border-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800"
+                                                : "bg-sky-100 text-sky-700 border-sky-200 dark:bg-sky-950/60 dark:text-sky-300 dark:border-sky-800"
+                                        }`}>
+                                            {partyType === "vendor" ? "Vendor" : "Customer"}
+                                        </span>
+                                    )}
+                                </span>
                                 {formErrors.customer && <span className="text-[10px] text-rose-500">{formErrors.customer}</span>}
                             </label>
                             <SearchableSelect
-                                options={customers.map((c: any) => ({
-                                    value: c._id || c.id,
-                                    label: c.name || c.customerName || c.companyName || "Unnamed Customer",
-                                    code: c.customerCode || ""
-                                }))}
-                                value={customer}
+                                options={partyOptions}
+                                value={customer ? `${partyType}:${customer}` : ""}
+                                displayLabel={customerName || undefined}
                                 onChange={handleCustomerChange}
-                                placeholder="Search customer..."
+                                placeholder="Search customer or vendor..."
                                 hasError={!!formErrors.customer}
                             />
                         </div>

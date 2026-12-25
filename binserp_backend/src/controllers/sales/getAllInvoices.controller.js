@@ -47,6 +47,7 @@ export const getAllInvoices = async (req, res) => {
   try {
     req.getModel('RmBoItem', rmBoItemSchema);
     req.getModel('Customer', customerSchema);
+    req.getModel('Vendor', vendorSchema);
     const Invoice = req.getModel('Invoice', invoiceSchema);
 
     const companyId = getCompanyId(req);
@@ -63,6 +64,7 @@ export const getAllInvoices = async (req, res) => {
     const invoices = await Invoice.find(filter)
       .populate('items.material')
       .populate('customer')
+      .populate('vendor')
       .populate('createdBy', 'name email username')
       .populate('updatedBy', 'name email username')
       .populate('preparedBy', 'name email username')

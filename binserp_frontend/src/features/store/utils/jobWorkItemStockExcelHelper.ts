@@ -1,5 +1,20 @@
 import * as XLSX from 'xlsx';
 
+export interface VendorExpectedReturnSummary {
+    itemName: string;
+    itemDesc?: string;
+    unit: string;
+    selectedUnit?: string;
+    hasSecondaryUnit?: boolean;
+    secondaryUnit?: string;
+    expectedQty: number;
+    receivedQty: number;
+    pendingQty: number;
+    secondaryExpectedQty?: number;
+    secondaryReceivedQty?: number;
+    secondaryPendingQty?: number;
+}
+
 export interface VendorItemStockRow {
     vendorId: string;
     vendorName: string;
@@ -9,12 +24,20 @@ export interface VendorItemStockRow {
     itemDescription?: string;
     itemType?: string;
     unit: string;
+    selectedUnit?: string;
+    hasSecondaryUnit?: boolean;
+    secondaryUnit?: string;
     totalSentQty: number;
     totalReceivedQty: number;
     balanceQty: number;
+    totalSecondarySentQty?: number;
+    totalSecondaryReceivedQty?: number;
+    balanceSecondaryQty?: number;
     expectedReturnItemName?: string;
     expectedReturnItemDesc?: string;
+    expectedReturnUnit?: string;
     pendingReturnQty?: number;
+    expectedReturns?: VendorExpectedReturnSummary[];
     challanNumbers: string[];
     latestDate?: string;
     status: 'Pending' | 'Cleared';
@@ -27,6 +50,11 @@ interface ExportVendorItemStockOptions {
     onlyPending?: boolean;
 }
 
+const fmtQty = (n?: number) => {
+    const num = Number(n) || 0;
+    return Number.isInteger(num) ? num : parseFloat(num.toFixed(4));
+};
+
 export const exportVendorItemStockToExcel = ({
     items,
     vendorName,
@@ -37,7 +65,7 @@ export const exportVendorItemStockToExcel = ({
 
     // 1. Report Header Banner
     const companyName = companyInfo?.name || companyInfo?.companyName || 'BINS ERP';
-    const reportTitle = 'JOB WORK - VENDOR-WISE ITEM STOCK & BALANCE REGISTER';
+    const reportTitle = 'JOB WORK - VENDOR-WISE ITEM STOCK & BALANCE REGISTER (DUAL-UOM)';
     const dateGenerated = new Date().toLocaleString('en-IN', {
         day: '2-digit',
         month: 'short',
@@ -56,7 +84,7 @@ export const exportVendorItemStockToExcel = ({
         [] // Blank row separator
     ];
 
-    // 2. Table Column Headers
+    // 2. Table Column Headers (Primary + Secondary Sent & Expected Return UOMs)
     const headers = [
         'S.No',
         'Subcontractor / Vendor',
@@ -64,13 +92,22 @@ export const exportVendorItemStockToExcel = ({
         'Item Name',
         'Technical Description',
         'Category / Type',
-        'Unit',
+        'Primary Unit',
+        'Dispatched UOM',
         'Total Sent Qty',
         'Total Received Qty',
         'Balance at Vendor (Pending)',
-        'Expected Return Item',
+        'Secondary Unit',
+        'Total Sent Sec. Qty',
+        'Total Received Sec. Qty',
+        'Balance Sec. Qty',
+        'Expected Return Item(s)',
         'Return Item Description',
+        'Return Primary Unit',
+        'Expected Return Qty',
         'Pending Return Qty',
+        'Return Secondary Unit',
+        'Pending Return Sec. Qty',
         'Active Challan Numbers',
         'Latest Dispatch Date',
         'Stock Status'
@@ -78,19 +115,41 @@ export const exportVendorItemStockToExcel = ({
     sheetData.push(headers);
 
     // 3. Populate Rows
-    let grandSent = 0;
-    let grandReceived = 0;
-    let grandBalance = 0;
-    let grandPendingReturn = 0;
+    const sentUnitTotals = new Map<string, number>();
+    const recvUnitTotals = new Map<string, number>();
+    const balUnitTotals = new Map<string, number>();
 
     items.forEach((row, index) => {
-        grandSent += Number(row.totalSentQty) || 0;
-        grandReceived += Number(row.totalReceivedQty) || 0;
-        grandBalance += Number(row.balanceQty) || 0;
-        grandPendingReturn += Number(row.pendingReturnQty) || 0;
+        const u = (row.unit || 'PCS').toUpperCase();
+        sentUnitTotals.set(u, (sentUnitTotals.get(u) || 0) + (Number(row.totalSentQty) || 0));
+        recvUnitTotals.set(u, (recvUnitTotals.get(u) || 0) + (Number(row.totalReceivedQty) || 0));
+        balUnitTotals.set(u, (balUnitTotals.get(u) || 0) + (Number(row.balanceQty) || 0));
 
-        const dateStr = row.latestDate 
+        const dateStr = row.latestDate
             ? new Date(row.latestDate).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })
+            : '-';
+
+        const retList = row.expectedReturns && row.expectedReturns.length > 0 ? row.expectedReturns : [];
+        const retNames = retList.length > 0
+            ? retList.map(r => r.itemName).join(' | ')
+            : (row.expectedReturnItemName || '-');
+        const retDescs = retList.length > 0
+            ? retList.map(r => r.itemDesc || '-').join(' | ')
+            : (row.expectedReturnItemDesc || '-');
+        const retUnits = retList.length > 0
+            ? retList.map(r => r.unit || 'PCS').join(' | ')
+            : (row.expectedReturnUnit || '-');
+        const retExpQtys = retList.length > 0
+            ? retList.map(r => `${fmtQty(r.expectedQty)} ${r.unit}`).join(' | ')
+            : '-';
+        const retPendQtys = retList.length > 0
+            ? retList.map(r => `${fmtQty(r.pendingQty)} ${r.unit}`).join(' | ')
+            : (row.pendingReturnQty ? `${fmtQty(row.pendingReturnQty)} ${row.expectedReturnUnit || ''}`.trim() : '0');
+        const retSecUnits = retList.some(r => r.hasSecondaryUnit && r.secondaryUnit)
+            ? retList.map(r => (r.hasSecondaryUnit && r.secondaryUnit ? r.secondaryUnit : '-')).join(' | ')
+            : '-';
+        const retSecPendQtys = retList.some(r => r.hasSecondaryUnit && r.secondaryUnit)
+            ? retList.map(r => (r.hasSecondaryUnit && r.secondaryUnit ? `${fmtQty(r.secondaryPendingQty)} ${r.secondaryUnit}` : '-')).join(' | ')
             : '-';
 
         sheetData.push([
@@ -101,33 +160,56 @@ export const exportVendorItemStockToExcel = ({
             row.itemDescription || '-',
             (row.itemType || 'Material').toUpperCase(),
             row.unit || 'PCS',
-            Number(row.totalSentQty) || 0,
-            Number(row.totalReceivedQty) || 0,
-            Number(row.balanceQty) || 0,
-            row.expectedReturnItemName || '-',
-            row.expectedReturnItemDesc || '-',
-            Number(row.pendingReturnQty) || 0,
+            row.selectedUnit || row.unit || 'PCS',
+            fmtQty(row.totalSentQty),
+            fmtQty(row.totalReceivedQty),
+            fmtQty(row.balanceQty),
+            row.hasSecondaryUnit && row.secondaryUnit ? row.secondaryUnit : '-',
+            row.hasSecondaryUnit && row.secondaryUnit ? fmtQty(row.totalSecondarySentQty) : '-',
+            row.hasSecondaryUnit && row.secondaryUnit ? fmtQty(row.totalSecondaryReceivedQty) : '-',
+            row.hasSecondaryUnit && row.secondaryUnit ? fmtQty(row.balanceSecondaryQty) : '-',
+            retNames,
+            retDescs,
+            retUnits,
+            retExpQtys,
+            retPendQtys,
+            retSecUnits,
+            retSecPendQtys,
             row.challanNumbers.join(', ') || '-',
             dateStr,
             row.balanceQty > 0 ? 'Pending with Vendor' : 'Fully Received'
         ]);
     });
 
-    // 4. Summary Totals Row
+    const formatMapSummary = (m: Map<string, number>) =>
+        Array.from(m.entries())
+            .map(([unit, qty]) => `${fmtQty(qty)} ${unit}`)
+            .join(' | ') || '0';
+
+    // 4. Unit-Wise Summary Totals Row
     sheetData.push([
         '',
-        'TOTAL SUMMARY',
+        'TOTAL SUMMARY (UNIT-WISE)',
         '',
         `${items.length} Unique Item(s)`,
         '',
         '',
         '',
-        grandSent,
-        grandReceived,
-        grandBalance,
+        '',
+        formatMapSummary(sentUnitTotals),
+        formatMapSummary(recvUnitTotals),
+        formatMapSummary(balUnitTotals),
         '',
         '',
-        grandPendingReturn,
+        '',
+        '',
+        '',
+        '',
+        '',
+        '',
+        '',
+        '',
+        '',
         '',
         '',
         ''
@@ -139,18 +221,27 @@ export const exportVendorItemStockToExcel = ({
     // 6. Set Optimal Column Widths
     ws['!cols'] = [
         { wch: 6 },   // S.No
-        { wch: 28 },  // Vendor Name
+        { wch: 26 },  // Vendor Name
         { wch: 15 },  // Location
-        { wch: 32 },  // Item Name
-        { wch: 38 },  // Description
-        { wch: 14 },  // Category
-        { wch: 8 },   // Unit
+        { wch: 30 },  // Item Name
+        { wch: 34 },  // Description
+        { wch: 12 },  // Category
+        { wch: 12 },  // Primary Unit
+        { wch: 14 },  // Dispatched UOM
         { wch: 15 },  // Sent Qty
         { wch: 16 },  // Recv Qty
-        { wch: 22 },  // Balance at Vendor
+        { wch: 20 },  // Balance at Vendor
+        { wch: 14 },  // Secondary Unit
+        { wch: 16 },  // Sent Sec Qty
+        { wch: 18 },  // Recv Sec Qty
+        { wch: 16 },  // Balance Sec Qty
         { wch: 28 },  // Expected Return Item
-        { wch: 30 },  // Return Desc
-        { wch: 18 },  // Pending Return Qty
+        { wch: 28 },  // Return Desc
+        { wch: 16 },  // Return Unit
+        { wch: 20 },  // Expected Return Qty
+        { wch: 20 },  // Pending Return Qty
+        { wch: 16 },  // Return Sec Unit
+        { wch: 22 },  // Pending Return Sec Qty
         { wch: 25 },  // Challans
         { wch: 16 },  // Latest Date
         { wch: 18 }   // Status

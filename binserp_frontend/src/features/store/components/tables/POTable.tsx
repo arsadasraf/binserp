@@ -23,6 +23,7 @@ import MasterExcelImportModal from '../modals/MasterExcelImportModal';
 import { downloadMasterExcelTemplate } from '@/src/utils/excelMasterHelper';
 import OutwardPOItemWiseView from '../views/OutwardPOItemWiseView';
 import ColumnFilter from './ColumnFilter';
+import { getCurrentFinancialYear, getFinancialYearOptions, isDateInFinancialYear } from '@/src/utils/financialYearHelper';
 import TablePaginationBar from '@/src/components/TablePaginationBar';
 import { useTimeLockPolicy } from '@/src/hooks/useTimeLockPolicy';
 import { useStoreApprovalSettings } from '@/src/hooks/useStoreApprovalSettings';
@@ -202,11 +203,7 @@ export default function POTable({ data = [], onEdit, onDelete, onCreatePO, vendo
     const [dateMode, setDateMode] = useState<DateMode>('range');
     const [selectedDay, setSelectedDay] = useState<string>('');
     const [selectedMonth, setSelectedMonth] = useState<string>('');
-    const [selectedYear, setSelectedYear] = useState<string>(() => {
-        const d = new Date();
-        const yr = d.getFullYear();
-        return d.getMonth() >= 3 ? `FY-${yr}-${yr + 1}` : `FY-${yr - 1}-${yr}`;
-    });
+    const [selectedYear, setSelectedYear] = useState<string>(() => getCurrentFinancialYear());
     const [startDate, setStartDate] = useState<string>(() => getLastTwoMonthsRange().start);
     const [endDate, setEndDate] = useState<string>(() => getLastTwoMonthsRange().end);
     const [explicitDatePreset, setExplicitDatePreset] = useState<string | null>(null);
@@ -245,26 +242,7 @@ export default function POTable({ data = [], onEdit, onDelete, onCreatePO, vendo
         return `${d.getFullYear()}-${mo}`;
     };
 
-    const currentYearNum = new Date().getFullYear();
-    const currentMonthNum = new Date().getMonth();
-
-    const calendarYearOptions = useMemo(() => {
-        const options: { value: string; label: string }[] = [];
-        for (let y = currentYearNum + 1; y >= currentYearNum - 4; y--) {
-            options.push({ value: `CY-${y}`, label: `Year ${y}` });
-        }
-        return options;
-    }, [currentYearNum]);
-
-    const financialYearOptions = useMemo(() => {
-        const currentFyStart = currentMonthNum >= 3 ? currentYearNum : currentYearNum - 1;
-        const options: { value: string; label: string }[] = [];
-        for (let y = currentFyStart + 1; y >= currentFyStart - 4; y--) {
-            const shortEnd = String(y + 1).slice(-2);
-            options.push({ value: `FY-${y}-${y + 1}`, label: `FY ${y}-${shortEnd}` });
-        }
-        return options;
-    }, [currentYearNum, currentMonthNum]);
+    const financialYearOptions = useMemo(() => getFinancialYearOptions(5, true), []);
 
     const getPoDateObj = (item: any): Date | null => {
         if (!item) return null;
@@ -296,17 +274,7 @@ export default function POTable({ data = [], onEdit, onDelete, onCreatePO, vendo
 
         if (dateMode === 'year') {
             if (!selectedYear) return true;
-            if (selectedYear.startsWith('FY-')) {
-                const parts = selectedYear.replace('FY-', '').split('-');
-                const startYr = parseInt(parts[0], 10);
-                const endYr = parseInt(parts[1], 10);
-                const fyStart = new Date(startYr, 3, 1, 0, 0, 0, 0);
-                const fyEnd = new Date(endYr, 2, 31, 23, 59, 59, 999);
-                return d >= fyStart && d <= fyEnd;
-            } else {
-                const calYr = parseInt(selectedYear.replace('CY-', ''), 10);
-                return d.getFullYear() === calYr;
-            }
+            return isDateInFinancialYear(d, selectedYear);
         }
 
         if (dateMode === 'range') {
@@ -1494,7 +1462,7 @@ export default function POTable({ data = [], onEdit, onDelete, onCreatePO, vendo
                                 <option value="last_month">📅 Last Month</option>
                                 <option value="custom_day">📅 Custom Day...</option>
                                 <option value="custom_month">📅 Custom Month...</option>
-                                <option value="year">📅 Filter by Year...</option>
+                                <option value="year">📅 Financial Year...</option>
                                 <option value="range">📅 Custom Range...</option>
                             </select>
                             <Calendar className="absolute left-2.5 top-1/2 -translate-y-1/2 text-purple-600 dark:text-purple-400 pointer-events-none" size={13} />
@@ -1615,22 +1583,15 @@ export default function POTable({ data = [], onEdit, onDelete, onCreatePO, vendo
 
                         {dateMode === 'year' && (
                             <div className="flex items-center gap-1.5 w-full">
-                                <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 shrink-0">Year:</span>
+                                <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 shrink-0">Financial Year:</span>
                                 <select
                                     value={selectedYear}
                                     onChange={(e) => setSelectedYear(e.target.value)}
                                     className="flex-1 min-w-0 h-7 px-2 text-[11px] font-bold bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-800 dark:text-slate-200 outline-none cursor-pointer focus:ring-1 focus:ring-purple-500"
                                 >
-                                    <optgroup label="Financial Years (Apr - Mar)">
-                                        {financialYearOptions.map(opt => (
-                                            <option key={opt.value} value={opt.value}>{opt.label}</option>
-                                        ))}
-                                    </optgroup>
-                                    <optgroup label="Calendar Years (Jan - Dec)">
-                                        {calendarYearOptions.map(opt => (
-                                            <option key={opt.value} value={opt.value}>{opt.label}</option>
-                                        ))}
-                                    </optgroup>
+                                    {financialYearOptions.map(opt => (
+                                        <option key={opt.value} value={opt.value}>{opt.label} (Apr - Mar)</option>
+                                    ))}
                                 </select>
                             </div>
                         )}

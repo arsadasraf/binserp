@@ -115,7 +115,17 @@ export const updateDC = async (req, res) => {
     existingDC.date = req.body.date || existingDC.date;
     existingDC.reduceStock = nextReduceStock;
     existingDC.stockDeducted = shouldDeductNext;
-    existingDC.customer = req.body.customer || existingDC.customer;
+    const nextPartyType = req.body.partyType === 'vendor'
+      ? 'vendor'
+      : (req.body.partyType === 'customer' ? 'customer' : (existingDC.partyType || 'customer'));
+    existingDC.partyType = nextPartyType;
+    if (nextPartyType === 'vendor') {
+      existingDC.vendor = req.body.vendor && mongoose.Types.ObjectId.isValid(req.body.vendor) ? req.body.vendor : existingDC.vendor;
+      existingDC.customer = undefined;
+    } else {
+      existingDC.customer = req.body.customer && mongoose.Types.ObjectId.isValid(req.body.customer) ? req.body.customer : existingDC.customer;
+      existingDC.vendor = undefined;
+    }
     existingDC.customerName = req.body.customerName || existingDC.customerName;
     existingDC.customerAddress = req.body.customerAddress !== undefined ? req.body.customerAddress : existingDC.customerAddress;
     existingDC.customerPoReference = finalPoReference;

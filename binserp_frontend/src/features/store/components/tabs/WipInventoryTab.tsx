@@ -36,6 +36,7 @@ import {
 import * as XLSX from 'xlsx';
 import { apiGet } from '@/src/lib/api';
 import { isSpaceFreeMatch } from '@/src/utils/spaceFreeSearchHelper';
+import { getCurrentFinancialYear, getFinancialYearOptions, isDateInFinancialYear } from '@/src/utils/financialYearHelper';
 import ColumnFilter from '../tables/ColumnFilter';
 import WipLedgerDrawer from '../modals/WipLedgerDrawer';
 import WipActionModal from '../modals/WipActionModal';
@@ -94,7 +95,9 @@ export default function WipInventoryTab({
     const [filterMrp, setFilterMrp] = useState('');
     const [filterStatus, setFilterStatus] = useState<'All' | 'Active WIP Only' | 'WIP Zero' | 'Completed'>('All');
     const [mrpFilterStatus, setMrpFilterStatus] = useState<'Active' | 'Complete' | 'All'>('Active');
-    const [filterDatePreset, setFilterDatePreset] = useState<'all' | 'today' | 'this_month' | 'last_30_days' | 'custom'>('all');
+    const [filterDatePreset, setFilterDatePreset] = useState<'all' | 'today' | 'this_month' | 'last_30_days' | 'fy' | 'custom'>('all');
+    const [filterFy, setFilterFy] = useState<string>(() => getCurrentFinancialYear());
+    const financialYearOptions = useMemo(() => getFinancialYearOptions(5, true), []);
     const [filterStartDate, setFilterStartDate] = useState('');
     const [filterEndDate, setFilterEndDate] = useState('');
 
@@ -983,6 +986,8 @@ export default function WipInventoryTab({
             list = list.filter(tx => new Date(tx.date) >= startOfMonth);
         } else if (filterDatePreset === 'last_30_days') {
             list = list.filter(tx => new Date(tx.date) >= thirtyDaysAgo);
+        } else if (filterDatePreset === 'fy' && filterFy) {
+            list = list.filter(tx => isDateInFinancialYear(tx.date, filterFy));
         } else if (filterDatePreset === 'custom') {
             if (filterStartDate) {
                 const sDate = new Date(filterStartDate);
@@ -997,7 +1002,7 @@ export default function WipInventoryTab({
         }
 
         return list;
-    }, [ledgerTransactions, debouncedSearch, filterMrp, filterDatePreset, filterStartDate, filterEndDate]);
+    }, [ledgerTransactions, debouncedSearch, filterMrp, filterDatePreset, filterFy, filterStartDate, filterEndDate]);
 
     // Paginated slices for fast DOM rendering (Excel Export continues exporting all filtered rows)
     const activeTotalCount = wipType === 'ledger' ? filteredLedger.length : filteredItems.length;
@@ -1509,6 +1514,7 @@ export default function WipInventoryTab({
                                 { key: 'today', label: 'Today' },
                                 { key: 'this_month', label: 'This Month' },
                                 { key: 'last_30_days', label: 'Last 30 Days' },
+                                { key: 'fy', label: 'Financial Year' },
                                 { key: 'custom', label: 'Custom Range' },
                             ].map((btn) => (
                                 <button
@@ -1524,6 +1530,21 @@ export default function WipInventoryTab({
                                 </button>
                             ))}
                         </div>
+
+                        {filterDatePreset === 'fy' && (
+                            <div className="flex items-center gap-2">
+                                <select
+                                    value={filterFy}
+                                    onChange={(e) => setFilterFy(e.target.value)}
+                                    className="px-2.5 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-xs font-bold text-slate-700 dark:text-slate-200 outline-none cursor-pointer"
+                                    title="Select Financial Year (Apr–Mar)"
+                                >
+                                    {financialYearOptions.map((fy) => (
+                                        <option key={fy.value} value={fy.value}>{fy.label}</option>
+                                    ))}
+                                </select>
+                            </div>
+                        )}
 
                         {filterDatePreset === 'custom' && (
                             <div className="flex items-center gap-2">

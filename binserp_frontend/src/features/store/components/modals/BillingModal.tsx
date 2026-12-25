@@ -23,7 +23,7 @@ import { BillingModalProps, RmBoItem, CompanyInfo } from "@/src/features/store/t
 import SearchableSelect, { SearchableOption } from "../SearchableSelect";
 import { getCurrencySymbol, CURRENCY_OPTIONS, convertToINR } from "@/src/utils/currencyHelper";
 import { computeProfessionalTotalWithRoundOff, RoundingMode } from "@/src/utils/roundingHelper";
-import { apiRequest } from "@/src/lib/api";
+import { apiGet, apiRequest } from "@/src/lib/api";
 import { showConfirmDialog } from "@/src/features/store/utils/storeDialogHelper";
 
 interface ExtendedBillingModalProps extends BillingModalProps {
@@ -75,6 +75,8 @@ export default function BillingModal({
     const [invoiceType, setInvoiceType] = useState<InvoiceType>("sales");
     const [date, setDate] = useState(new Date().toISOString().split("T")[0]);
     const [customer, setCustomer] = useState("");
+    const [partyType, setPartyType] = useState<"customer" | "vendor">("customer");
+    const [vendorMasterList, setVendorMasterList] = useState<any[]>([]);
     const [customerName, setCustomerName] = useState("");
     const [customerAddress, setCustomerAddress] = useState("");
     const [customerGST, setCustomerGST] = useState("");
@@ -147,6 +149,22 @@ export default function BillingModal({
         };
 
         fetchMasterCompany();
+
+        // In Sales mode, also lazily fetch Vendor Master so users can search & bill Vendors
+        if (!isPurchase) {
+            const fetchVendors = async () => {
+                try {
+                    const token = typeof window !== 'undefined' ? getSessionAuthFlag() : null;
+                    if (!token) return;
+                    const data = await apiGet('/api/store/vendor', token);
+                    const list = Array.isArray(data) ? data : (Array.isArray(data?.vendors) ? data.vendors : (Array.isArray(data?.data) ? data.data : []));
+                    if (isMounted) setVendorMasterList(list);
+                } catch (err) {
+                    console.warn("BillingModal: Could not fetch vendors:", err);
+                }
+            };
+            fetchVendors();
+        }
 
         return () => {
             isMounted = false;
@@ -386,14 +404,65 @@ export default function BillingModal({
         }
     }, []);
 
+    const partyOptions = useMemo<SearchableOption[]>(() => {
+        if (isPurchase) {
+            return (customers || []).map((c: any) => ({
+                value: c._id || c.id,
+                label: c.name || c.vendorName || c.customerName || c.companyName || 'Vendor',
+                badge: 'Vendor',
+                description: [c.city, c.phone, c.gstNumber || c.gstin || c.gst].filter(Boolean).join(' • ') || c.email || '',
+            }));
+        }
+        const custOpts: SearchableOption[] = (customers || []).map((c: any) => ({
+            value: `customer:${c._id || c.id}`,
+            label: c.name || c.customerName || c.companyName || 'Customer',
+            badge: 'Customer',
+            description: [c.city, c.phone, c.gstNumber || c.gstin].filter(Boolean).join(' • ') || c.email || '',
+        }));
+        const vendOpts: SearchableOption[] = (vendorMasterList || []).map((v: any) => ({
+            value: `vendor:${v._id || v.id}`,
+            label: v.name || v.vendorName || v.companyName || 'Vendor',
+            badge: 'Vendor',
+            description: [v.city, v.phone, v.gstNumber || v.gstin || v.gst].filter(Boolean).join(' • ') || v.email || '',
+        }));
+        return [...custOpts, ...vendOpts];
+    }, [customers, vendorMasterList, isPurchase]);
+
     // Handle Customer / Vendor Selection
-    const handleCustomerChange = (val: string) => {
-        setCustomer(val);
-        const cust: any = customers.find((c: any) => (c._id || c.id) === val);
-        if (cust) {
-            setCustomerName(cust.name || cust.customerName || cust.companyName || cust.vendorName || "");
-            setCustomerAddress(cust.address || cust.billingAddress || "");
-            const nextCustGst = (cust.gstNumber || cust.gstin || "").trim().toUpperCase();
+    const handleCustomerChange = (rawVal: string) => {
+        if (!rawVal) {
+            setCustomer("");
+            setPartyType("customer");
+            setCustomerName("");
+            setCustomerAddress("");
+            setCustomerGST("");
+            setCustomerPoReference("");
+            setSelectedCustomerPoNumbers([]);
+            setShowPoItemsPreview(false);
+            setSelectedPoItemKeys([]);
+            setCustomerPOs([]);
+            setSelectedGrnId("");
+            setSelectedJobWorkId("");
+            setUnbilledDocs({ grns: [], jobWorks: [] });
+            clearError("customer");
+            return;
+        }
+
+        const isSalesVendor = !isPurchase && rawVal.startsWith("vendor:");
+        const nextPartyType: "customer" | "vendor" = isSalesVendor ? "vendor" : "customer";
+        const idVal = isPurchase ? rawVal : rawVal.replace(/^(customer|vendor):/, "");
+
+        setPartyType(nextPartyType);
+        setCustomer(idVal);
+
+        const matchedParty: any = isSalesVendor
+            ? vendorMasterList.find((v: any) => (v._id || v.id) === idVal)
+            : customers.find((c: any) => (c._id || c.id) === idVal);
+
+        if (matchedParty) {
+            setCustomerName(matchedParty.name || matchedParty.customerName || matchedParty.companyName || matchedParty.vendorName || "");
+            setCustomerAddress(matchedParty.address || matchedParty.billingAddress || "");
+            const nextCustGst = (matchedParty.gstNumber || matchedParty.gstin || matchedParty.gst || "").trim().toUpperCase();
             setCustomerGST(nextCustGst);
 
             // Auto-suggest Intra-State vs Inter-State based on GST state code (first 2 digits)
@@ -406,6 +475,7 @@ export default function BillingModal({
             setCustomerAddress("");
             setCustomerGST("");
         }
+
         setCustomerPoReference("");
         setSelectedCustomerPoNumbers([]);
         setShowPoItemsPreview(false);
@@ -414,17 +484,11 @@ export default function BillingModal({
         if (isPurchase) {
             setSelectedGrnId("");
             setSelectedJobWorkId("");
-            if (val) {
-                fetchUnbilledPurchaseDocs(val);
-            } else {
-                setUnbilledDocs({ grns: [], jobWorks: [] });
-            }
+            fetchUnbilledPurchaseDocs(idVal);
+        } else if (!isSalesVendor) {
+            fetchOpenCustomerPOs(idVal);
         } else {
-            if (val) {
-                fetchOpenCustomerPOs(val);
-            } else {
-                setCustomerPOs([]);
-            }
+            setCustomerPOs([]);
         }
     };
 
@@ -690,11 +754,15 @@ export default function BillingModal({
         if (initialData) {
             setInvoiceNumber(initialData.invoiceNumber || "");
             setDate(initialData.date ? new Date(initialData.date).toISOString().split("T")[0] : new Date().toISOString().split("T")[0]);
+            const initIsSalesVendor = !isPurchase && ((initialData as any).partyType === 'vendor' || Boolean((initialData as any).vendor && !initialData.customer));
+            const rawVendor = (initialData as any).vendor;
+            const vendId = typeof rawVendor === 'object' ? rawVendor?._id : rawVendor || "";
             const custId = typeof initialData.customer === 'object' ? (initialData.customer as any)?._id : initialData.customer || "";
-            setCustomer(custId);
-            setCustomerName(initialData.customerName || (initialData.customer as any)?.name || (initialData.customer as any)?.companyName || "");
-            setCustomerAddress(initialData.customerAddress || (initialData.customer as any)?.address || "");
-            setCustomerGST(initialData.customerGST || (initialData.customer as any)?.gstNumber || "");
+            setPartyType(initIsSalesVendor ? 'vendor' : 'customer');
+            setCustomer(isPurchase ? (vendId || custId) : (initIsSalesVendor ? vendId : custId));
+            setCustomerName(initialData.customerName || (initIsSalesVendor ? (rawVendor?.name || rawVendor?.vendorName) : ((initialData.customer as any)?.name || (initialData.customer as any)?.companyName)) || "");
+            setCustomerAddress(initialData.customerAddress || (initIsSalesVendor ? rawVendor?.address : (initialData.customer as any)?.address) || "");
+            setCustomerGST(initialData.customerGST || (initIsSalesVendor ? (rawVendor?.gstNumber || rawVendor?.gstin || rawVendor?.gst) : ((initialData.customer as any)?.gstNumber || (initialData.customer as any)?.gstin)) || "");
             const initPoRefs: string[] = Array.isArray((initialData as any).customerPoReferences) && (initialData as any).customerPoReferences.length > 0
                 ? (initialData as any).customerPoReferences.map((s: any) => String(s).trim()).filter(Boolean)
                 : (initialData.customerPoReference
@@ -811,6 +879,7 @@ export default function BillingModal({
             setInvoiceType("sales");
             setDate(new Date().toISOString().split("T")[0]);
             setCustomer("");
+            setPartyType("customer");
             setCustomerName("");
             setCustomerAddress("");
             setCustomerGST("");
@@ -1116,11 +1185,16 @@ export default function BillingModal({
             status,
         };
 
-        if (customer) {
-            if (isPurchase) {
-                payload.vendor = customer;
-            } else {
-                payload.customer = customer;
+        if (isPurchase) {
+            if (customer) payload.vendor = customer;
+        } else {
+            payload.partyType = partyType;
+            if (customer) {
+                if (partyType === "vendor") {
+                    payload.vendor = customer;
+                } else {
+                    payload.customer = customer;
+                }
             }
         }
         const finalPoRefs = selectedCustomerPoNumbers.length > 0
@@ -1329,19 +1403,25 @@ export default function BillingModal({
                         </div>
 
                         <div className="space-y-1" data-has-error={!!formErrors.customer}>
-                            <label className="text-xs font-bold text-slate-700 dark:text-slate-300">
-                                {isPurchase ? "Vendor" : "Customer"} <span className="text-red-500">*</span>
+                            <label className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                                <span>{isPurchase ? "Vendor" : "Customer / Vendor"} <span className="text-red-500">*</span></span>
+                                {!isPurchase && customer && (
+                                    <span className={`px-1.5 py-0.2 rounded text-[9.5px] font-bold border ${
+                                        partyType === "vendor"
+                                            ? "bg-amber-100 text-amber-700 border-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800"
+                                            : "bg-sky-100 text-sky-700 border-sky-200 dark:bg-sky-950/60 dark:text-sky-300 dark:border-sky-800"
+                                    }`}>
+                                        {partyType === "vendor" ? "Vendor" : "Customer"}
+                                    </span>
+                                )}
                             </label>
                             <SearchableSelect
-                                options={(customers || []).map((c: any) => ({
-                                    value: c._id || c.id,
-                                    label: c.name || c.vendorName || c.customerName || c.companyName || (isPurchase ? 'Vendor' : 'Customer'),
-                                    description: c.email || c.phone || c.city || ''
-                                }))}
-                                value={customer}
+                                options={partyOptions}
+                                value={isPurchase ? customer : (customer ? `${partyType}:${customer}` : "")}
+                                displayLabel={customerName || undefined}
                                 hasError={!!formErrors.customer}
                                 onChange={handleCustomerChange}
-                                placeholder={isPurchase ? "Select Vendor..." : "Select Customer..."}
+                                placeholder={isPurchase ? "Select Vendor..." : "Search customer or vendor..."}
                             />
                         </div>
 

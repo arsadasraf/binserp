@@ -12,6 +12,7 @@ import { showDestructiveConfirm, showSuccessToast, showErrorDialog } from '@/src
 import TablePaginationBar from '@/src/components/TablePaginationBar';
 import ColumnFilter from '../tables/ColumnFilter';
 import { exportOutwardQuotationsToExcel } from '@/src/utils/salesTabsExcelHelper';
+import { getFinancialYearOptions, isDateInFinancialYear } from '@/src/utils/financialYearHelper';
 
 interface OutwardQuotationTabProps {
     token: string | null;
@@ -36,6 +37,8 @@ export default function OutwardQuotationTab({ token, initialRfqId, onError, onSu
     const [showFilters, setShowFilters] = useState<boolean>(false);
     const [filterDateType, setFilterDateType] = useState<'entry' | 'validity' | 'either'>('entry');
     const [filterMonth, setFilterMonth] = useState<string>('');
+    const [filterFy, setFilterFy] = useState<string>('');
+    const financialYearOptions = useMemo(() => getFinancialYearOptions(5, true), []);
     const [currentPage, setCurrentPage] = useState<number>(1);
     const [pageSize, setPageSize] = useState<number>(50);
     const [isExportingExcel, setIsExportingExcel] = useState<boolean>(false);
@@ -740,6 +743,14 @@ export default function OutwardQuotationTab({ token, initialRfqId, onError, onSu
                 } else {
                     matchMonth = entryMonth === filterMonth || validMonth === filterMonth;
                 }
+            } else if (filterFy) {
+                if (filterDateType === 'entry') {
+                    matchMonth = isDateInFinancialYear(q.date || q.createdAt, filterFy);
+                } else if (filterDateType === 'validity') {
+                    matchMonth = isDateInFinancialYear(q.validUntil, filterFy);
+                } else {
+                    matchMonth = isDateInFinancialYear(q.date || q.createdAt, filterFy) || isDateInFinancialYear(q.validUntil, filterFy);
+                }
             }
 
             if (!matchSearch || !matchStatus || !matchCustomer || !matchMonth) return false;
@@ -752,7 +763,7 @@ export default function OutwardQuotationTab({ token, initialRfqId, onError, onSu
             }
             return true;
         });
-    }, [quotations, searchTerm, filterStatus, filterCustomers, filterMonth, filterDateType, colFilters]);
+    }, [quotations, searchTerm, filterStatus, filterCustomers, filterMonth, filterFy, filterDateType, colFilters]);
 
     const sortedFilteredQuotations = useMemo(() => {
         if (!sortConfig) return filteredQuotations;
@@ -775,7 +786,7 @@ export default function OutwardQuotationTab({ token, initialRfqId, onError, onSu
 
     useEffect(() => {
         setCurrentPage(1);
-    }, [searchTerm, filterStatus, filterCustomers, filterMonth, filterDateType, colFilters, sortConfig, pageSize]);
+    }, [searchTerm, filterStatus, filterCustomers, filterMonth, filterFy, filterDateType, colFilters, sortConfig, pageSize]);
 
     const paginatedQuotations = useMemo(() => {
         if (pageSize <= 0) return sortedFilteredQuotations;
@@ -787,10 +798,10 @@ export default function OutwardQuotationTab({ token, initialRfqId, onError, onSu
         let count = 0;
         if (filterStatus !== 'All') count++;
         if (filterCustomers.length > 0 && !filterCustomers.includes('All') && !filterCustomers.includes('all')) count++;
-        if (filterMonth) count++;
+        if (filterMonth || filterFy) count++;
         if (searchTerm.trim()) count++;
         return count;
-    }, [filterStatus, filterCustomers, filterMonth, searchTerm]);
+    }, [filterStatus, filterCustomers, filterMonth, filterFy, searchTerm]);
 
     const isFiltered = activeFilterCount > 0;
 
@@ -821,11 +832,19 @@ export default function OutwardQuotationTab({ token, initialRfqId, onError, onSu
                 } else {
                     matchMonth = entryMonth === filterMonth || validMonth === filterMonth;
                 }
+            } else if (filterFy) {
+                if (filterDateType === 'entry') {
+                    matchMonth = isDateInFinancialYear(q.date || q.createdAt, filterFy);
+                } else if (filterDateType === 'validity') {
+                    matchMonth = isDateInFinancialYear(q.validUntil, filterFy);
+                } else {
+                    matchMonth = isDateInFinancialYear(q.date || q.createdAt, filterFy) || isDateInFinancialYear(q.validUntil, filterFy);
+                }
             }
 
             return matchSearch && matchCustomer && matchMonth;
         });
-    }, [quotations, searchTerm, filterCustomers, filterMonth, filterDateType]);
+    }, [quotations, searchTerm, filterCustomers, filterMonth, filterFy, filterDateType]);
 
     const statusCounts = useMemo(() => {
         const counts: Record<string, number> = {
@@ -950,6 +969,7 @@ export default function OutwardQuotationTab({ token, initialRfqId, onError, onSu
         setFilterStatus('All');
         setFilterCustomers([]);
         setFilterMonth('');
+        setFilterFy('');
         setFilterDateType('entry');
     };
 
@@ -1212,7 +1232,7 @@ export default function OutwardQuotationTab({ token, initialRfqId, onError, onSu
                                 <option value="Rejected">Rejected ({statusCounts.Rejected || 0})</option>
                             </select>
 
-                            {/* Month Filter */}
+                            {/* Month / Financial Year Filter */}
                             <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-800 px-2 py-1 rounded-xl border border-slate-200 dark:border-slate-700 text-xs">
                                 <Calendar size={13} className="text-slate-400 shrink-0" />
                                 <select
@@ -1225,19 +1245,30 @@ export default function OutwardQuotationTab({ token, initialRfqId, onError, onSu
                                     <option value="validity">Valid</option>
                                     <option value="either">Any</option>
                                 </select>
+                                <select
+                                    value={filterFy}
+                                    onChange={(e) => { setFilterFy(e.target.value); if (e.target.value) setFilterMonth(''); }}
+                                    className="px-1.5 py-0.5 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-800 dark:text-slate-200 rounded border border-slate-200 dark:border-slate-700 outline-none cursor-pointer"
+                                    title="Filter by Financial Year (Apr–Mar)"
+                                >
+                                    <option value="">All FY</option>
+                                    {financialYearOptions.map((fy) => (
+                                        <option key={fy.value} value={fy.value}>{fy.label}</option>
+                                    ))}
+                                </select>
                                 <input
                                     type="month"
                                     value={filterMonth}
-                                    onChange={(e) => setFilterMonth(e.target.value)}
+                                    onChange={(e) => { setFilterMonth(e.target.value); if (e.target.value) setFilterFy(''); }}
                                     className="px-1.5 py-0.5 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-800 dark:text-slate-200 rounded border border-slate-200 dark:border-slate-700 outline-none cursor-pointer text-center"
                                     title="Choose month"
                                 />
-                                {filterMonth && (
+                                {(filterMonth || filterFy) && (
                                     <button
                                         type="button"
-                                        onClick={() => setFilterMonth('')}
+                                        onClick={() => { setFilterMonth(''); setFilterFy(''); }}
                                         className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-0.5 cursor-pointer"
-                                        title="Clear month filter"
+                                        title="Clear date filter"
                                     >
                                         <X size={12} />
                                     </button>
@@ -1311,7 +1342,7 @@ export default function OutwardQuotationTab({ token, initialRfqId, onError, onSu
                                         filters: {
                                             searchTerm,
                                             status: filterStatus,
-                                            month: filterMonth,
+                                            month: filterMonth || (filterFy ? filterFy.replace('FY-', 'FY ') : ''),
                                             customerCount: filterCustomers.length,
                                         },
                                     });
@@ -1386,8 +1417,8 @@ export default function OutwardQuotationTab({ token, initialRfqId, onError, onSu
                                 </select>
                             </div>
 
-                            {/* Mobile Month Filter */}
-                            <div className="sm:col-span-2 flex items-center gap-1.5 bg-slate-100 dark:bg-slate-800 p-1.5 rounded-xl border border-slate-200 dark:border-slate-700">
+                            {/* Mobile Month / Financial Year Filter */}
+                            <div className="sm:col-span-2 flex flex-wrap items-center gap-1.5 bg-slate-100 dark:bg-slate-800 p-1.5 rounded-xl border border-slate-200 dark:border-slate-700">
                                 <Calendar size={13} className="text-slate-400 shrink-0" />
                                 <select
                                     value={filterDateType}
@@ -1398,16 +1429,26 @@ export default function OutwardQuotationTab({ token, initialRfqId, onError, onSu
                                     <option value="validity">Valid Until</option>
                                     <option value="either">Either Date</option>
                                 </select>
+                                <select
+                                    value={filterFy}
+                                    onChange={(e) => { setFilterFy(e.target.value); if (e.target.value) setFilterMonth(''); }}
+                                    className="px-2 py-0.5 bg-white dark:bg-slate-900 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 outline-none"
+                                >
+                                    <option value="">All FY</option>
+                                    {financialYearOptions.map((fy) => (
+                                        <option key={fy.value} value={fy.value}>{fy.label}</option>
+                                    ))}
+                                </select>
                                 <input
                                     type="month"
                                     value={filterMonth}
-                                    onChange={(e) => setFilterMonth(e.target.value)}
+                                    onChange={(e) => { setFilterMonth(e.target.value); if (e.target.value) setFilterFy(''); }}
                                     className="flex-1 px-2 py-0.5 bg-white dark:bg-slate-900 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 outline-none"
                                 />
-                                {filterMonth && (
+                                {(filterMonth || filterFy) && (
                                     <button
                                         type="button"
-                                        onClick={() => setFilterMonth('')}
+                                        onClick={() => { setFilterMonth(''); setFilterFy(''); }}
                                         className="text-slate-400 p-0.5"
                                     >
                                         <X size={13} />

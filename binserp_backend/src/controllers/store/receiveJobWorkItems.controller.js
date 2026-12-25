@@ -155,6 +155,12 @@ export const receiveJobWorkItems = async (req, res) => {
           const isGrpComplete = matchedGrp.assemblyOutputItem.status === "Completed";
           (matchedGrp.items || []).forEach(it => {
             it.quantityReceived = (it.quantityReceived || 0) + qtyNum;
+            if (it.hasSecondaryUnit && it.secondaryUnit) {
+              const itConv = Number(it.conversionFactor) || 1;
+              it.secondaryQuantityReceived = isGrpComplete
+                ? (Number(it.secondaryQuantitySent) || parseFloat(((Number(it.quantitySent) || 0) * itConv).toFixed(4)))
+                : parseFloat(((it.quantityReceived || 0) * itConv).toFixed(4));
+            }
             it.status = isGrpComplete ? "Completed" : "Partial";
           });
 
@@ -217,6 +223,12 @@ export const receiveJobWorkItems = async (req, res) => {
           const isComplete = jobWork.assemblyOutputItem.status === "Completed";
           jobWork.items.forEach(it => {
             it.quantityReceived = (it.quantityReceived || 0) + qtyNum;
+            if (it.hasSecondaryUnit && it.secondaryUnit) {
+              const itConv = Number(it.conversionFactor) || 1;
+              it.secondaryQuantityReceived = isComplete
+                ? (Number(it.secondaryQuantitySent) || parseFloat(((Number(it.quantitySent) || 0) * itConv).toFixed(4)))
+                : parseFloat(((it.quantityReceived || 0) * itConv).toFixed(4));
+            }
             it.status = isComplete ? "Completed" : "Partial";
           });
         }
@@ -277,7 +289,14 @@ export const receiveJobWorkItems = async (req, res) => {
               const allRetCompleted = jwItem.returningItems.every(
                 r => r.status === "Completed" || (r.quantityReceived || 0) >= r.quantityToBeReceived
               );
-              jwItem.quantityReceived = (jwItem.quantityReceived || 0) + (isRetSec ? (qtyNum / (Number(retDoc.conversionFactor) || 1)) : qtyNum);
+              const receivedPriDelta = isRetSec ? (qtyNum / (Number(retDoc.conversionFactor) || 1)) : qtyNum;
+              jwItem.quantityReceived = (jwItem.quantityReceived || 0) + receivedPriDelta;
+              if (jwItem.hasSecondaryUnit && jwItem.secondaryUnit) {
+                const jwConv = Number(jwItem.conversionFactor) || 1;
+                jwItem.secondaryQuantityReceived = allRetCompleted
+                  ? (Number(jwItem.secondaryQuantitySent) || parseFloat(((Number(jwItem.quantitySent) || 0) * jwConv).toFixed(4)))
+                  : parseFloat(((jwItem.quantityReceived || 0) * jwConv).toFixed(4));
+              }
               jwItem.status = allRetCompleted ? "Completed" : "Partial";
               break;
             }
@@ -299,7 +318,17 @@ export const receiveJobWorkItems = async (req, res) => {
               };
             }
 
-            jwItem.quantityReceived = (jwItem.quantityReceived || 0) + qtyNum;
+            const isJwSec = Boolean(jwItem.hasSecondaryUnit && jwItem.secondaryUnit && jwItem.selectedUnit === jwItem.secondaryUnit);
+            const jwConv = Number(jwItem.conversionFactor) || 1;
+            if (isJwSec) {
+              jwItem.secondaryQuantityReceived = (jwItem.secondaryQuantityReceived || 0) + qtyNum;
+              jwItem.quantityReceived = (jwItem.quantityReceived || 0) + parseFloat((qtyNum / jwConv).toFixed(4));
+            } else {
+              jwItem.quantityReceived = (jwItem.quantityReceived || 0) + qtyNum;
+              if (jwItem.hasSecondaryUnit && jwItem.secondaryUnit) {
+                jwItem.secondaryQuantityReceived = (jwItem.secondaryQuantityReceived || 0) + parseFloat((qtyNum * jwConv).toFixed(4));
+              }
+            }
             const targetQty = jwItem.quantityToBeReceived || jwItem.quantitySent;
             if (jwItem.quantityReceived >= targetQty) {
               jwItem.status = "Completed";

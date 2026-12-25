@@ -19,9 +19,10 @@ import RejectionReworkHub from './RejectionReworkHub';
 import { apiGet, apiDelete } from '@/src/lib/api';
 import { generateDocument } from '@/src/utils/documentHelper';
 import { isSpaceFreeMatch } from '@/src/utils/spaceFreeSearchHelper';
+import { getFinancialYearOptions, getFinancialYearYmdRange, isDateInFinancialYear } from '@/src/utils/financialYearHelper';
 import ColumnFilter from '../tables/ColumnFilter';
 import { showDestructiveConfirm, showWarningDialog, showErrorDialog, showSuccessToast } from '@/src/features/store/utils/storeDialogHelper';
-import { exportVendorItemStockToExcel, VendorItemStockRow } from '../../utils/jobWorkItemStockExcelHelper';
+import { exportVendorItemStockToExcel, VendorItemStockRow, VendorExpectedReturnSummary } from '../../utils/jobWorkItemStockExcelHelper';
 
 export type ChallanStatusType = 'active' | 'overdue' | 'received';
 
@@ -112,7 +113,8 @@ export default function JobWorkStore({
     const [loading, setLoading] = useState(true);
     const [searchTerm, setSearchTerm] = useState('');
     const [debouncedSearch, setDebouncedSearch] = useState('');
-    const [datePreset, setDatePreset] = useState<'last_2_months' | 'this_month' | 'last_month' | 'all' | 'custom'>('last_2_months');
+    const [datePreset, setDatePreset] = useState<string>('last_2_months');
+    const financialYearOptions = useMemo(() => getFinancialYearOptions(5, true), []);
     const [rangeStartDate, setRangeStartDate] = useState<string>(() => getLastTwoMonthsRange().start);
     const [rangeEndDate, setRangeEndDate] = useState<string>(() => getLastTwoMonthsRange().end);
     const [currentPage, setCurrentPage] = useState<number>(1);
@@ -123,9 +125,17 @@ export default function JobWorkStore({
         return () => clearTimeout(t);
     }, [searchTerm]);
 
-    const handleDatePresetChange = (preset: 'last_2_months' | 'this_month' | 'last_month' | 'all' | 'custom') => {
+    const handleDatePresetChange = (preset: string) => {
         setDatePreset(preset);
         const now = new Date();
+        if (preset.startsWith('FY-')) {
+            const r = getFinancialYearYmdRange(preset);
+            if (r) {
+                setRangeStartDate(r.start);
+                setRangeEndDate(r.end);
+            }
+            return;
+        }
         if (preset === 'all') {
             setRangeStartDate('');
             setRangeEndDate('');
@@ -538,8 +548,7 @@ export default function JobWorkStore({
                         const challanMonth = challanDateObj.toISOString().slice(0, 7);
                         if (challanMonth !== filterDate) return false;
                     } else if (filterMode === 'yearly') {
-                        const challanYear = String(challanDateObj.getFullYear());
-                        if (challanYear !== filterDate) return false;
+                        if (!isDateInFinancialYear(challanDateObj, filterDate)) return false;
                     }
                 }
             }
@@ -826,9 +835,89 @@ export default function JobWorkStore({
         );
     };
 
-    // Item-Wise Vendor Stock Aggregation
+    // Format numeric quantity cleanly without trailing zeroes
+    const fmtStockQty = (val?: number): string => {
+        const n = Number(val) || 0;
+        return Number.isInteger(n)
+            ? n.toLocaleString('en-IN')
+            : parseFloat(n.toFixed(4)).toLocaleString('en-IN', { maximumFractionDigits: 4 });
+    };
+
+    const formatRowUnitLabel = (r: VendorItemStockRow): string => {
+        const primary = (r.unit || 'PCS').trim();
+        return r.hasSecondaryUnit && r.secondaryUnit ? `${primary} / ${r.secondaryUnit}` : primary;
+    };
+
+    // Item-Wise Vendor Stock Aggregation (Full Sent & Expected Return Dual-UOM Support)
     const itemWiseVendorStock = useMemo<VendorItemStockRow[]>(() => {
         const map = new Map<string, VendorItemStockRow>();
+
+        const buildExpectedReturnSummary = (retObj: any, fallbackName: string, fallbackUnit: string, fallbackSentQty: number): VendorExpectedReturnSummary | null => {
+            if (!retObj && !fallbackName) return null;
+            const retName = (retObj?.receivedItemName || retObj?.itemName || fallbackName || '').trim();
+            if (!retName) return null;
+            const retDesc = getItemDescription(retObj);
+            const retUnit = (retObj?.receivingUnit || retObj?.unit || fallbackUnit || 'PCS').trim();
+            const retHasSec = Boolean(retObj?.hasSecondaryUnit && retObj?.secondaryUnit);
+            const retSecUnit = retHasSec ? String(retObj.secondaryUnit).trim() : '';
+            const retConv = Number(retObj?.conversionFactor) || 1;
+            const retSelUnit = (retObj?.selectedUnit || retUnit || '').trim();
+
+            const expPri = Number(retObj?.quantityToBeReceived ?? fallbackSentQty) || 0;
+            const recvPri = Number(retObj?.quantityReceived) || 0;
+            const pendPri = Math.max(0, expPri - recvPri);
+
+            let expSec = 0;
+            let recvSec = 0;
+            let pendSec = 0;
+            if (retHasSec && retSecUnit) {
+                expSec = Number(retObj?.secondaryQuantityToBeReceived) || parseFloat((expPri * retConv).toFixed(4));
+                const rawRecvSec = Number(retObj?.secondaryQuantityReceived) || 0;
+                recvSec = rawRecvSec > 0
+                    ? rawRecvSec
+                    : (recvPri > 0 ? Math.min(expSec, parseFloat((recvPri * retConv).toFixed(4))) : 0);
+                pendSec = pendPri <= 0 ? 0 : Math.max(0, parseFloat((expSec - recvSec).toFixed(4)));
+            }
+
+            return {
+                itemName: retName,
+                itemDesc: retDesc,
+                unit: retUnit,
+                selectedUnit: retSelUnit,
+                hasSecondaryUnit: retHasSec,
+                secondaryUnit: retSecUnit,
+                expectedQty: expPri,
+                receivedQty: recvPri,
+                pendingQty: pendPri,
+                secondaryExpectedQty: retHasSec ? expSec : undefined,
+                secondaryReceivedQty: retHasSec ? recvSec : undefined,
+                secondaryPendingQty: retHasSec ? pendSec : undefined,
+            };
+        };
+
+        const mergeExpectedReturns = (target: VendorExpectedReturnSummary[], incoming: VendorExpectedReturnSummary[]) => {
+            incoming.forEach((inc) => {
+                const rKey = `${inc.itemName.toLowerCase()}_${inc.unit.toLowerCase()}_${(inc.secondaryUnit || '').toLowerCase()}`;
+                const existing = target.find(
+                    (e) => `${e.itemName.toLowerCase()}_${e.unit.toLowerCase()}_${(e.secondaryUnit || '').toLowerCase()}` === rKey
+                );
+                if (existing) {
+                    existing.expectedQty += inc.expectedQty;
+                    existing.receivedQty += inc.receivedQty;
+                    existing.pendingQty = Math.max(0, existing.expectedQty - existing.receivedQty);
+                    if (existing.hasSecondaryUnit && inc.hasSecondaryUnit) {
+                        existing.secondaryExpectedQty = parseFloat(((existing.secondaryExpectedQty || 0) + (inc.secondaryExpectedQty || 0)).toFixed(4));
+                        existing.secondaryReceivedQty = parseFloat(((existing.secondaryReceivedQty || 0) + (inc.secondaryReceivedQty || 0)).toFixed(4));
+                        existing.secondaryPendingQty = existing.pendingQty <= 0
+                            ? 0
+                            : Math.max(0, parseFloat(((existing.secondaryExpectedQty || 0) - (existing.secondaryReceivedQty || 0)).toFixed(4)));
+                    }
+                    if (!existing.itemDesc && inc.itemDesc) existing.itemDesc = inc.itemDesc;
+                } else {
+                    target.push({ ...inc });
+                }
+            });
+        };
 
         challans.forEach(challan => {
             const vId = challan.vendor?._id || 'unknown';
@@ -839,27 +928,61 @@ export default function JobWorkStore({
             const isAssembly = challan.operationMode === 'assembly';
 
             const processRow = (
-                itemId: string,
-                itemName: string,
-                itemDesc: string,
-                itemType: string,
-                unit: string,
-                sentQty: number,
-                recvQty: number,
-                retName?: string,
-                retDesc?: string,
-                retPendQty?: number
+                it: any,
+                fallbackName: string,
+                incomingReturns: VendorExpectedReturnSummary[]
             ) => {
-                const cleanName = (itemName || '').trim();
+                const cleanName = (it?.itemName || fallbackName || '').trim();
                 if (!cleanName) return;
-                const key = `${vId}_${cleanName.toLowerCase()}_${(unit || 'PCS').toLowerCase()}`;
 
+                const unit = (it?.unit || 'PCS').trim();
+                const hasSec = Boolean(it?.hasSecondaryUnit && it?.secondaryUnit);
+                const secUnit = hasSec ? String(it.secondaryUnit).trim() : '';
+                const convFactor = Number(it?.conversionFactor) || 1;
+                const selectedUnit = (it?.selectedUnit || unit).trim();
+
+                const sentQty = Number(it?.quantitySent) || 0;
+                const recvQty = Number(it?.quantityReceived) || 0;
+
+                let secSentQty = 0;
+                let secRecvQty = 0;
+                if (hasSec && secUnit) {
+                    secSentQty = Number(it?.secondaryQuantitySent) || parseFloat((sentQty * convFactor).toFixed(4));
+                    const rawSecRecv = Number(it?.secondaryQuantityReceived) || 0;
+                    secRecvQty = rawSecRecv > 0
+                        ? rawSecRecv
+                        : (recvQty > 0 ? Math.min(secSentQty, parseFloat((recvQty * convFactor).toFixed(4))) : 0);
+                }
+
+                // Group by vendor + item + primaryUnit + secondaryUnit so distinct UOM configurations never collide
+                const key = `${vId}_${cleanName.toLowerCase()}_${unit.toLowerCase()}_${secUnit.toLowerCase()}`;
                 const existing = map.get(key);
+
                 if (existing) {
                     existing.totalSentQty += sentQty;
                     existing.totalReceivedQty += recvQty;
                     existing.balanceQty = Math.max(0, existing.totalSentQty - existing.totalReceivedQty);
-                    if (retPendQty) existing.pendingReturnQty = (existing.pendingReturnQty || 0) + retPendQty;
+                    if (hasSec && secUnit) {
+                        existing.hasSecondaryUnit = true;
+                        existing.secondaryUnit = secUnit;
+                        existing.totalSecondarySentQty = parseFloat(((existing.totalSecondarySentQty || 0) + secSentQty).toFixed(4));
+                        existing.totalSecondaryReceivedQty = parseFloat(((existing.totalSecondaryReceivedQty || 0) + secRecvQty).toFixed(4));
+                        existing.balanceSecondaryQty = existing.balanceQty <= 0
+                            ? 0
+                            : Math.max(0, parseFloat(((existing.totalSecondarySentQty || 0) - (existing.totalSecondaryReceivedQty || 0)).toFixed(4)));
+                    }
+                    if (selectedUnit && selectedUnit !== unit) {
+                        existing.selectedUnit = selectedUnit;
+                    }
+                    if (!existing.expectedReturns) existing.expectedReturns = [];
+                    mergeExpectedReturns(existing.expectedReturns, incomingReturns);
+                    const primaryRet = existing.expectedReturns[0];
+                    if (primaryRet) {
+                        existing.expectedReturnItemName = existing.expectedReturns.map(r => r.itemName).join(', ');
+                        existing.expectedReturnItemDesc = primaryRet.itemDesc;
+                        existing.expectedReturnUnit = primaryRet.unit;
+                        existing.pendingReturnQty = existing.expectedReturns.reduce((s, r) => s + (r.pendingQty || 0), 0);
+                    }
                     if (chalNum && !existing.challanNumbers.includes(chalNum)) {
                         existing.challanNumbers.push(chalNum);
                     }
@@ -869,21 +992,36 @@ export default function JobWorkStore({
                     existing.status = existing.balanceQty > 0 ? 'Pending' : 'Cleared';
                 } else {
                     const balance = Math.max(0, sentQty - recvQty);
+                    const secBalance = hasSec && secUnit
+                        ? (balance <= 0 ? 0 : Math.max(0, parseFloat((secSentQty - secRecvQty).toFixed(4))))
+                        : undefined;
+                    const expectedReturns: VendorExpectedReturnSummary[] = [];
+                    mergeExpectedReturns(expectedReturns, incomingReturns);
+                    const primaryRet = expectedReturns[0];
+
                     map.set(key, {
                         vendorId: vId,
                         vendorName: vName,
                         vendorCity: vCity,
-                        itemId,
+                        itemId: it?.item || it?._id || '',
                         itemName: cleanName,
-                        itemDescription: itemDesc,
-                        itemType,
-                        unit: unit || 'PCS',
+                        itemDescription: getItemDescription(it),
+                        itemType: it?.itemType || 'rm',
+                        unit,
+                        selectedUnit,
+                        hasSecondaryUnit: hasSec,
+                        secondaryUnit: secUnit || undefined,
                         totalSentQty: sentQty,
                         totalReceivedQty: recvQty,
                         balanceQty: balance,
-                        expectedReturnItemName: retName,
-                        expectedReturnItemDesc: retDesc,
-                        pendingReturnQty: retPendQty || 0,
+                        totalSecondarySentQty: hasSec ? secSentQty : undefined,
+                        totalSecondaryReceivedQty: hasSec ? secRecvQty : undefined,
+                        balanceSecondaryQty: secBalance,
+                        expectedReturnItemName: expectedReturns.length > 0 ? expectedReturns.map(r => r.itemName).join(', ') : '',
+                        expectedReturnItemDesc: primaryRet?.itemDesc,
+                        expectedReturnUnit: primaryRet?.unit,
+                        pendingReturnQty: expectedReturns.reduce((s, r) => s + (r.pendingQty || 0), 0),
+                        expectedReturns,
                         challanNumbers: chalNum ? [chalNum] : [],
                         latestDate: chalDate,
                         status: balance > 0 ? 'Pending' : 'Cleared'
@@ -895,71 +1033,56 @@ export default function JobWorkStore({
                 if (challan.assemblyGroups && challan.assemblyGroups.length > 0) {
                     challan.assemblyGroups.forEach(grp => {
                         const out = grp.assemblyOutputItem;
-                        const retName = out?.itemName || 'Assembled Product';
-                        const retDesc = getItemDescription(out);
-                        const expRet = Number(out?.quantityToBeReceived) || 0;
-                        const recvRet = Number(out?.quantityReceived) || 0;
-                        const pendRet = Math.max(0, expRet - recvRet);
+                        const retSummary = buildExpectedReturnSummary(out, 'Assembled Product', out?.receivingUnit || 'PCS', 0);
+                        const retList = retSummary ? [retSummary] : [];
 
                         (grp.items || []).forEach((it: any) => {
-                            processRow(
-                                it.item || it._id || '',
-                                it.itemName || 'Assembly Component',
-                                getItemDescription(it),
-                                it.itemType || 'rm',
-                                it.unit || 'PCS',
-                                Number(it.quantitySent) || 0,
-                                Number(it.quantityReceived) || 0,
-                                retName,
-                                retDesc,
-                                pendRet
-                            );
+                            processRow(it, 'Assembly Component', retList);
                         });
                     });
                 } else {
                     const out = challan.assemblyOutputItem;
-                    const retName = out?.itemName || 'Assembled Product';
-                    const retDesc = getItemDescription(out);
-                    const expRet = Number(out?.quantityToBeReceived) || 0;
-                    const recvRet = Number(out?.quantityReceived) || 0;
-                    const pendRet = Math.max(0, expRet - recvRet);
+                    const retSummary = buildExpectedReturnSummary(out, 'Assembled Product', out?.receivingUnit || 'PCS', 0);
+                    const retList = retSummary ? [retSummary] : [];
 
                     (challan.items || []).forEach((it: any) => {
-                        processRow(
-                            it.item || it._id || '',
-                            it.itemName || 'Assembly Component',
-                            getItemDescription(it),
-                            it.itemType || 'rm',
-                            it.unit || 'PCS',
-                            Number(it.quantitySent) || 0,
-                            Number(it.quantityReceived) || 0,
-                            retName,
-                            retDesc,
-                            pendRet
-                        );
+                        processRow(it, 'Assembly Component', retList);
                     });
                 }
             } else {
                 (challan.items || []).forEach((it: any) => {
-                    const firstRet = it.returningItems?.[0];
-                    const retName = firstRet?.receivedItemName || it.itemToBeReceived || it.receivedItemName || '';
-                    const retDesc = getItemDescription(firstRet);
-                    const expRet = Number(firstRet?.quantityToBeReceived || it.quantityToBeReceived || it.quantitySent) || 0;
-                    const recvRet = Number(firstRet?.quantityReceived || it.quantityReceived) || 0;
-                    const pendRet = Math.max(0, expRet - recvRet);
+                    const retList: VendorExpectedReturnSummary[] = [];
+                    if (Array.isArray(it.returningItems) && it.returningItems.length > 0) {
+                        it.returningItems.forEach((ret: any) => {
+                            const s = buildExpectedReturnSummary(ret, '', it.unit || 'PCS', Number(it.quantitySent) || 0);
+                            if (s) retList.push(s);
+                        });
+                    } else {
+                        const legacyName = it.itemToBeReceived || it.receivedItemName || '';
+                        if (legacyName) {
+                            const s = buildExpectedReturnSummary(
+                                {
+                                    receivedItemName: legacyName,
+                                    description: it.description,
+                                    receivingUnit: it.receivingUnit || it.unit || 'PCS',
+                                    quantityToBeReceived: it.quantityToBeReceived ?? it.quantitySent,
+                                    quantityReceived: it.quantityReceived,
+                                    hasSecondaryUnit: it.hasSecondaryUnit,
+                                    secondaryUnit: it.secondaryUnit,
+                                    conversionFactor: it.conversionFactor,
+                                    selectedUnit: it.selectedUnit,
+                                    secondaryQuantityToBeReceived: it.secondaryQuantitySent,
+                                    secondaryQuantityReceived: it.secondaryQuantityReceived,
+                                },
+                                legacyName,
+                                it.unit || 'PCS',
+                                Number(it.quantitySent) || 0
+                            );
+                            if (s) retList.push(s);
+                        }
+                    }
 
-                    processRow(
-                        it.item || it._id || '',
-                        it.itemName || 'Material Item',
-                        getItemDescription(it),
-                        it.itemType || 'rm',
-                        it.unit || 'PCS',
-                        Number(it.quantitySent) || 0,
-                        Number(it.quantityReceived) || 0,
-                        retName,
-                        retDesc,
-                        pendRet
-                    );
+                    processRow(it, 'Material Item', retList);
                 });
             }
         });
@@ -978,7 +1101,9 @@ export default function JobWorkStore({
                     isSpaceFreeMatch(row.itemName, term) ||
                     isSpaceFreeMatch(row.itemDescription, term) ||
                     isSpaceFreeMatch(row.vendorName, term) ||
+                    isSpaceFreeMatch(formatRowUnitLabel(row), term) ||
                     (row.expectedReturnItemName && isSpaceFreeMatch(row.expectedReturnItemName, term)) ||
+                    (row.expectedReturns?.some(r => isSpaceFreeMatch(r.itemName, term) || isSpaceFreeMatch(r.itemDesc, term) || isSpaceFreeMatch(r.unit, term) || isSpaceFreeMatch(r.secondaryUnit, term))) ||
                     row.challanNumbers.some(c => isSpaceFreeMatch(c, term));
                 if (!matches) return false;
             }
@@ -991,15 +1116,21 @@ export default function JobWorkStore({
                     if (!rowChallans.some(c => selectedVals.includes(c))) return false;
                     continue;
                 }
+                if (col === 'expectedReturnItemName') {
+                    const retNames = row.expectedReturns && row.expectedReturns.length > 0
+                        ? row.expectedReturns.map(r => r.itemName)
+                        : [row.expectedReturnItemName || '-'];
+                    if (!retNames.some(n => selectedVals.includes(n))) return false;
+                    continue;
+                }
                 let cellVal = '';
                 if (col === 'vendorName') cellVal = row.vendorName || '-';
                 else if (col === 'itemName') cellVal = row.itemName || '-';
                 else if (col === 'itemType') cellVal = (row.itemType || 'RM').toUpperCase();
-                else if (col === 'unit') cellVal = row.unit || '-';
+                else if (col === 'unit') cellVal = formatRowUnitLabel(row);
                 else if (col === 'totalSentQty') cellVal = String(row.totalSentQty ?? 0);
                 else if (col === 'totalReceivedQty') cellVal = String(row.totalReceivedQty ?? 0);
                 else if (col === 'balanceQty') cellVal = String(row.balanceQty ?? 0);
-                else if (col === 'expectedReturnItemName') cellVal = row.expectedReturnItemName || '-';
                 else if (col === 'status') cellVal = row.balanceQty > 0 ? 'Pending' : 'Cleared';
                 if (!selectedVals.includes(cellVal)) return false;
             }
@@ -1026,6 +1157,7 @@ export default function JobWorkStore({
                 }
                 const getSortStr = (r: any) => {
                     if (key === 'status') return r.balanceQty > 0 ? 'Pending' : 'Cleared';
+                    if (key === 'unit') return formatRowUnitLabel(r);
                     if (key === 'challanNumbers') return (r.challanNumbers || []).join(', ');
                     if (key === 'itemType') return (r.itemType || 'RM').toUpperCase();
                     return String(r[key] || '');
@@ -1041,25 +1173,41 @@ export default function JobWorkStore({
         return rows;
     }, [itemWiseVendorStock, selectedVendors, onlyPendingBalance, searchTerm, itemStockColFilters, itemStockNumericConds, itemStockSortConfig]);
 
-    // Summary Totals for Item-Wise View
+    // Summary Totals for Item-Wise View (with Unit-Wise Breakdown to prevent mixing KG + PCS)
     const itemStockTotals = useMemo(() => {
         let totalSent = 0;
         let totalRecv = 0;
         let totalBalance = 0;
         const vendorIds = new Set<string>();
+        const sentByUnit = new Map<string, number>();
+        const recvByUnit = new Map<string, number>();
+        const balByUnit = new Map<string, number>();
 
         filteredItemStock.forEach(r => {
-            totalSent += Number(r.totalSentQty) || 0;
-            totalRecv += Number(r.totalReceivedQty) || 0;
-            totalBalance += Number(r.balanceQty) || 0;
+            const u = (r.unit || 'PCS').toUpperCase();
+            const s = Number(r.totalSentQty) || 0;
+            const rv = Number(r.totalReceivedQty) || 0;
+            const b = Number(r.balanceQty) || 0;
+            totalSent += s;
+            totalRecv += rv;
+            totalBalance += b;
+            sentByUnit.set(u, (sentByUnit.get(u) || 0) + s);
+            recvByUnit.set(u, (recvByUnit.get(u) || 0) + rv);
+            balByUnit.set(u, (balByUnit.get(u) || 0) + b);
             vendorIds.add(r.vendorId);
         });
+
+        const toEntries = (m: Map<string, number>) =>
+            Array.from(m.entries()).map(([unit, qty]) => ({ unit, qty }));
 
         return {
             uniqueItemCount: filteredItemStock.length,
             totalSent,
             totalRecv,
             totalBalance,
+            sentUnitEntries: toEntries(sentByUnit),
+            recvUnitEntries: toEntries(recvByUnit),
+            balUnitEntries: toEntries(balByUnit),
             vendorCount: vendorIds.size
         };
     }, [filteredItemStock]);
@@ -1119,10 +1267,10 @@ export default function JobWorkStore({
                 onChange={(e) => setFilterDate(e.target.value)}
                 className="h-9 px-3 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl text-xs font-bold text-gray-800 dark:text-gray-200 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 cursor-pointer"
             >
-                <option value="">All Years</option>
-                {availableYears.map((year: number) => (
-                    <option key={year} value={String(year)}>
-                        {year}
+                <option value="">All Financial Years</option>
+                {financialYearOptions.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                        {opt.label} (Apr - Mar)
                     </option>
                 ))}
             </select>
@@ -1354,6 +1502,11 @@ export default function JobWorkStore({
                                     <option value="this_month">This Month</option>
                                     <option value="last_month">Last Month</option>
                                     <option value="all">All Time</option>
+                                    <optgroup label="Financial Year (Apr - Mar)">
+                                        {financialYearOptions.map((opt) => (
+                                            <option key={opt.value} value={opt.value}>{opt.label}</option>
+                                        ))}
+                                    </optgroup>
                                     <option value="custom">Custom Range...</option>
                                 </select>
                                 {datePreset === 'custom' && (
@@ -1621,7 +1774,7 @@ export default function JobWorkStore({
                                                     data={itemWiseVendorStock}
                                                     currentFilters={itemStockColFilters.unit || []}
                                                     onFilterChange={(vals) => handleItemStockFilterChange('unit', vals)}
-                                                    getValue={(r) => r.unit || '-'}
+                                                    getValue={(r) => formatRowUnitLabel(r)}
                                                     sortConfig={itemStockSortConfig}
                                                     onSortChange={handleItemStockSortChange}
                                                 />
@@ -1678,7 +1831,7 @@ export default function JobWorkStore({
                                                     data={itemWiseVendorStock}
                                                     currentFilters={itemStockColFilters.expectedReturnItemName || []}
                                                     onFilterChange={(vals) => handleItemStockFilterChange('expectedReturnItemName', vals)}
-                                                    getValue={(r) => r.expectedReturnItemName || '-'}
+                                                    getValues={(r) => (r.expectedReturns && r.expectedReturns.length > 0 ? r.expectedReturns.map((x: any) => x.itemName) : [r.expectedReturnItemName || '-'])}
                                                     sortConfig={itemStockSortConfig}
                                                     onSortChange={handleItemStockSortChange}
                                                 />
@@ -1743,39 +1896,86 @@ export default function JobWorkStore({
                                                         {row.itemType || 'RM'}
                                                     </span>
                                                 </td>
-                                                <td className="px-3 py-3 text-center text-xs font-bold text-slate-600 dark:text-slate-300">
-                                                    {row.unit}
+                                                <td className="px-3 py-3 text-center">
+                                                    <div className="text-xs font-bold text-slate-700 dark:text-slate-200 whitespace-nowrap">
+                                                        {formatRowUnitLabel(row)}
+                                                    </div>
+                                                    {row.hasSecondaryUnit && row.secondaryUnit && row.selectedUnit && row.selectedUnit !== row.unit && (
+                                                        <div className="text-[9.5px] font-bold text-indigo-600 dark:text-indigo-400 mt-0.5 whitespace-nowrap">
+                                                            Sent in {row.selectedUnit}
+                                                        </div>
+                                                    )}
                                                 </td>
-                                                <td className="px-3.5 py-3 text-right font-extrabold text-xs text-slate-800 dark:text-slate-200">
-                                                    {row.totalSentQty.toLocaleString()}
+                                                <td className="px-3.5 py-3 text-right whitespace-nowrap">
+                                                    <div className="font-extrabold text-xs text-slate-800 dark:text-slate-200">
+                                                        {fmtStockQty(row.totalSentQty)} <span className="text-[10px] font-bold text-slate-500">{row.unit}</span>
+                                                    </div>
+                                                    {row.hasSecondaryUnit && row.secondaryUnit && (
+                                                        <div className="text-[10.5px] font-semibold text-indigo-600 dark:text-indigo-400 mt-0.5">
+                                                            {fmtStockQty(row.totalSecondarySentQty)} {row.secondaryUnit}
+                                                        </div>
+                                                    )}
                                                 </td>
-                                                <td className="px-3.5 py-3 text-right font-bold text-xs text-emerald-600 dark:text-emerald-400">
-                                                    {row.totalReceivedQty.toLocaleString()}
+                                                <td className="px-3.5 py-3 text-right whitespace-nowrap">
+                                                    <div className="font-bold text-xs text-emerald-600 dark:text-emerald-400">
+                                                        {fmtStockQty(row.totalReceivedQty)} <span className="text-[10px] font-semibold opacity-80">{row.unit}</span>
+                                                    </div>
+                                                    {row.hasSecondaryUnit && row.secondaryUnit && (
+                                                        <div className="text-[10.5px] font-semibold text-emerald-600/80 dark:text-emerald-400/80 mt-0.5">
+                                                            {fmtStockQty(row.totalSecondaryReceivedQty)} {row.secondaryUnit}
+                                                        </div>
+                                                    )}
                                                 </td>
-                                                <td className="px-4 py-3 text-right bg-amber-50/40 dark:bg-amber-950/20">
-                                                    <span className={`px-2.5 py-1 rounded-lg text-xs font-black inline-block ${row.balanceQty > 0
+                                                <td className="px-4 py-3 text-right bg-amber-50/40 dark:bg-amber-950/20 whitespace-nowrap">
+                                                    <div className={`px-2.5 py-1 rounded-lg text-xs font-black inline-block ${row.balanceQty > 0
                                                         ? 'bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-200 border border-amber-300 dark:border-amber-800'
                                                         : 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300'
                                                         }`}>
-                                                        {row.balanceQty.toLocaleString()} {row.unit}
-                                                    </span>
+                                                        <div>{fmtStockQty(row.balanceQty)} {row.unit}</div>
+                                                        {row.hasSecondaryUnit && row.secondaryUnit && (
+                                                            <div className="text-[10px] font-bold opacity-85 mt-0.5">
+                                                                {fmtStockQty(row.balanceSecondaryQty)} {row.secondaryUnit}
+                                                            </div>
+                                                        )}
+                                                    </div>
                                                 </td>
                                                 <td className="px-4 py-3 max-w-xs">
-                                                    {row.expectedReturnItemName ? (
-                                                        <div>
-                                                            <div className="font-bold text-xs text-indigo-700 dark:text-indigo-400 line-clamp-1">
-                                                                {row.expectedReturnItemName}
-                                                            </div>
-                                                            {row.expectedReturnItemDesc && (
-                                                                <div className="text-[10px] text-slate-500 italic mt-0.5 line-clamp-1">
-                                                                    {row.expectedReturnItemDesc}
+                                                    {row.expectedReturns && row.expectedReturns.length > 0 ? (
+                                                        <div className="space-y-1.5">
+                                                            {row.expectedReturns.map((ret, rIdx) => (
+                                                                <div key={`${ret.itemName}_${ret.unit}_${rIdx}`} className={rIdx > 0 ? 'pt-1.5 border-t border-slate-100 dark:border-slate-800' : ''}>
+                                                                    <div className="font-bold text-xs text-indigo-700 dark:text-indigo-400 line-clamp-1">
+                                                                        {ret.itemName}
+                                                                    </div>
+                                                                    {ret.itemDesc && (
+                                                                        <div className="text-[10px] text-slate-500 italic mt-0.5 line-clamp-1">
+                                                                            {ret.itemDesc}
+                                                                        </div>
+                                                                    )}
+                                                                    <div className="text-[10.5px] font-semibold text-slate-600 dark:text-slate-300 mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                                                                        <span>Exp: <strong className="text-slate-800 dark:text-slate-100">{fmtStockQty(ret.expectedQty)} {ret.unit}</strong></span>
+                                                                        {ret.pendingQty > 0 ? (
+                                                                            <span className="text-amber-700 dark:text-amber-400 font-bold">· Pend: {fmtStockQty(ret.pendingQty)} {ret.unit}</span>
+                                                                        ) : (
+                                                                            <span className="text-emerald-600 dark:text-emerald-400 font-bold">· Cleared</span>
+                                                                        )}
+                                                                    </div>
+                                                                    {ret.hasSecondaryUnit && ret.secondaryUnit && (
+                                                                        <div className="text-[10px] font-semibold text-indigo-600 dark:text-indigo-400 mt-0.5 flex flex-wrap items-center gap-x-1.5">
+                                                                            <span>({fmtStockQty(ret.secondaryExpectedQty)} {ret.secondaryUnit}</span>
+                                                                            {ret.pendingQty > 0 && (
+                                                                                <span className="text-amber-600 dark:text-amber-400">· Pend: {fmtStockQty(ret.secondaryPendingQty)} {ret.secondaryUnit}</span>
+                                                                            )}
+                                                                            <span>)</span>
+                                                                            {ret.selectedUnit && ret.selectedUnit !== ret.unit && (
+                                                                                <span className="text-[9.5px] px-1 py-0.2 rounded bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200 dark:border-indigo-800">
+                                                                                    Exp in {ret.selectedUnit}
+                                                                                </span>
+                                                                            )}
+                                                                        </div>
+                                                                    )}
                                                                 </div>
-                                                            )}
-                                                            {row.pendingReturnQty != null && row.pendingReturnQty > 0 && (
-                                                                <div className="text-[10px] font-semibold text-amber-600 dark:text-amber-400 mt-0.5">
-                                                                    Exp Return Pend: {row.pendingReturnQty.toLocaleString()}
-                                                                </div>
-                                                            )}
+                                                            ))}
                                                         </div>
                                                     ) : (
                                                         <span className="text-slate-400 text-xs">-</span>
@@ -1810,16 +2010,28 @@ export default function JobWorkStore({
                                     <tfoot className="sticky bottom-0 z-10 bg-slate-50/95 dark:bg-slate-800/95 backdrop-blur-xs font-bold text-xs text-slate-700 dark:text-slate-200 border-t border-slate-200 dark:border-slate-800">
                                         <tr>
                                             <td colSpan={5} className="px-4 py-3 text-right uppercase tracking-wider text-[11px] font-extrabold text-slate-500">
-                                                Grand Total ({filteredItemStock.length} items):
+                                                Grand Total ({filteredItemStock.length} items — Unit-Wise):
                                             </td>
                                             <td className="px-3.5 py-3 text-right font-black">
-                                                {itemStockTotals.totalSent.toLocaleString()}
+                                                <div className="flex flex-col items-end gap-0.5">
+                                                    {itemStockTotals.sentUnitEntries.map((e) => (
+                                                        <span key={e.unit} className="whitespace-nowrap">{fmtStockQty(e.qty)} <span className="text-[10px] text-slate-500">{e.unit}</span></span>
+                                                    ))}
+                                                </div>
                                             </td>
                                             <td className="px-3.5 py-3 text-right font-black text-emerald-600">
-                                                {itemStockTotals.totalRecv.toLocaleString()}
+                                                <div className="flex flex-col items-end gap-0.5">
+                                                    {itemStockTotals.recvUnitEntries.map((e) => (
+                                                        <span key={e.unit} className="whitespace-nowrap">{fmtStockQty(e.qty)} <span className="text-[10px] opacity-80">{e.unit}</span></span>
+                                                    ))}
+                                                </div>
                                             </td>
                                             <td className="px-4 py-3 text-right font-black text-amber-700 dark:text-amber-300 bg-amber-50/50 dark:bg-amber-950/30">
-                                                {itemStockTotals.totalBalance.toLocaleString()}
+                                                <div className="flex flex-col items-end gap-0.5">
+                                                    {itemStockTotals.balUnitEntries.map((e) => (
+                                                        <span key={e.unit} className="whitespace-nowrap">{fmtStockQty(e.qty)} <span className="text-[10px] opacity-80">{e.unit}</span></span>
+                                                    ))}
+                                                </div>
                                             </td>
                                             <td colSpan={3}></td>
                                         </tr>
@@ -1859,22 +2071,46 @@ export default function JobWorkStore({
                                     <div className="grid grid-cols-3 gap-2 py-1 bg-slate-50 dark:bg-slate-800/50 p-2.5 rounded-xl text-center">
                                         <div>
                                             <span className="text-[10px] font-bold text-slate-400 uppercase block">Sent</span>
-                                            <span className="text-xs font-extrabold text-slate-800 dark:text-slate-200">{row.totalSentQty} {row.unit}</span>
+                                            <span className="text-xs font-extrabold text-slate-800 dark:text-slate-200 block">{fmtStockQty(row.totalSentQty)} {row.unit}</span>
+                                            {row.hasSecondaryUnit && row.secondaryUnit && (
+                                                <span className="text-[10px] font-semibold text-indigo-600 dark:text-indigo-400 block">{fmtStockQty(row.totalSecondarySentQty)} {row.secondaryUnit}</span>
+                                            )}
                                         </div>
                                         <div>
                                             <span className="text-[10px] font-bold text-slate-400 uppercase block">Received</span>
-                                            <span className="text-xs font-bold text-emerald-600 dark:text-emerald-400">{row.totalReceivedQty} {row.unit}</span>
+                                            <span className="text-xs font-bold text-emerald-600 dark:text-emerald-400 block">{fmtStockQty(row.totalReceivedQty)} {row.unit}</span>
+                                            {row.hasSecondaryUnit && row.secondaryUnit && (
+                                                <span className="text-[10px] font-semibold text-emerald-600/80 dark:text-emerald-400/80 block">{fmtStockQty(row.totalSecondaryReceivedQty)} {row.secondaryUnit}</span>
+                                            )}
                                         </div>
                                         <div>
                                             <span className="text-[10px] font-black text-amber-700 dark:text-amber-400 uppercase block">Balance</span>
-                                            <span className="text-xs font-black text-amber-800 dark:text-amber-300">{row.balanceQty} {row.unit}</span>
+                                            <span className="text-xs font-black text-amber-800 dark:text-amber-300 block">{fmtStockQty(row.balanceQty)} {row.unit}</span>
+                                            {row.hasSecondaryUnit && row.secondaryUnit && (
+                                                <span className="text-[10px] font-bold text-amber-700/85 dark:text-amber-300/85 block">{fmtStockQty(row.balanceSecondaryQty)} {row.secondaryUnit}</span>
+                                            )}
                                         </div>
                                     </div>
 
-                                    {row.expectedReturnItemName && (
-                                        <div className="text-xs flex justify-between items-center text-slate-600 dark:text-slate-300 border-t border-slate-100 dark:border-slate-800 pt-2">
-                                            <span className="text-slate-400 text-[11px]">Exp Return:</span>
-                                            <span className="font-semibold text-indigo-700 dark:text-indigo-400 text-right">{row.expectedReturnItemName}</span>
+                                    {row.expectedReturns && row.expectedReturns.length > 0 && (
+                                        <div className="text-xs space-y-1.5 text-slate-600 dark:text-slate-300 border-t border-slate-100 dark:border-slate-800 pt-2">
+                                            <span className="text-slate-400 text-[10px] font-bold uppercase block">Expected Return:</span>
+                                            {row.expectedReturns.map((ret, rIdx) => (
+                                                <div key={`${ret.itemName}_${ret.unit}_${rIdx}`} className="bg-indigo-50/50 dark:bg-indigo-950/20 px-2.5 py-1.5 rounded-lg border border-indigo-100 dark:border-indigo-900/40">
+                                                    <div className="font-bold text-indigo-700 dark:text-indigo-400 text-xs">{ret.itemName}</div>
+                                                    {ret.itemDesc && <div className="text-[10px] text-slate-500 italic">{ret.itemDesc}</div>}
+                                                    <div className="text-[10.5px] font-semibold mt-0.5">
+                                                        Exp: <strong>{fmtStockQty(ret.expectedQty)} {ret.unit}</strong>
+                                                        {ret.pendingQty > 0 && <span className="text-amber-700 dark:text-amber-400 font-bold"> · Pend: {fmtStockQty(ret.pendingQty)} {ret.unit}</span>}
+                                                    </div>
+                                                    {ret.hasSecondaryUnit && ret.secondaryUnit && (
+                                                        <div className="text-[10px] font-semibold text-indigo-600 dark:text-indigo-400">
+                                                            ({fmtStockQty(ret.secondaryExpectedQty)} {ret.secondaryUnit}
+                                                            {ret.pendingQty > 0 && <span className="text-amber-600 dark:text-amber-400"> · Pend: {fmtStockQty(ret.secondaryPendingQty)} {ret.secondaryUnit}</span>})
+                                                        </div>
+                                                    )}
+                                                </div>
+                                            ))}
                                         </div>
                                     )}
 

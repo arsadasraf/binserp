@@ -29,6 +29,15 @@ export const deliveryChallanSchema = new mongoose.Schema(
       type: mongoose.Schema.Types.ObjectId,
       ref: "Customer",
     },
+    partyType: {
+      type: String,
+      enum: ["customer", "vendor"],
+      default: "customer",
+    },
+    vendor: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Vendor",
+    },
     customerPoReference: {
       type: String,
     },

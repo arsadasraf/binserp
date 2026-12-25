@@ -11,6 +11,7 @@ import EditMaterialIssueModal from '../modals/EditMaterialIssueModal';
 import { showDestructiveConfirm, showSuccessToast, showErrorDialog, showWarningDialog } from '@/src/features/store/utils/storeDialogHelper';
 import { useStoreApprovalSettings } from '@/src/hooks/useStoreApprovalSettings';
 import { formatPrimaryQty, convertPrimaryToSecondaryQty } from '@/src/utils/dualUomHelper';
+import { getFinancialYearOptions, isDateInFinancialYear } from '@/src/utils/financialYearHelper';
 
 export type RequestTypeOption = 'rm' | 'bo' | 'consumable' | 'fg';
 
@@ -242,8 +243,7 @@ export default function MaterialIssueTab({ storeData, token, activeSubTab, reque
                 const issueMonth = issueDate.toISOString().slice(0, 7);
                 return issueMonth === filterDate;
             } else if (filterType === 'yearly') {
-                const issueYear = issueDate.getFullYear().toString();
-                return issueYear === filterDate;
+                return isDateInFinancialYear(issueDate, filterDate);
             }
             return true;
         });
@@ -632,19 +632,21 @@ export default function MaterialIssueTab({ storeData, token, activeSubTab, reque
                     </div>
                 );
 
-            case 'yearly':
+            case 'yearly': {
+                const fyOpts = getFinancialYearOptions(5, true);
                 return (
                     <select
                         value={filterDate}
                         onChange={(e) => setFilterDate(e.target.value)}
-                        className={`${inputClass} w-28`}
+                        className={`${inputClass} w-32`}
                     >
-                        <option value="">Select Year</option>
-                        {years.map(year => (
-                            <option key={year} value={year}>{year}</option>
+                        <option value="">All FYs</option>
+                        {fyOpts.map(opt => (
+                            <option key={opt.value} value={opt.value}>{opt.label}</option>
                         ))}
                     </select>
                 );
+            }
             default:
                 return null;
         }

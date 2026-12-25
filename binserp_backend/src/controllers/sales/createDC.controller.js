@@ -133,13 +133,19 @@ export const createDC = async (req, res) => {
       roundingMode
     });
 
+    const resolvedPartyType = req.body.partyType === 'vendor' ? 'vendor' : 'customer';
+    const resolvedCustomerId = resolvedPartyType === 'customer' && customer && mongoose.Types.ObjectId.isValid(customer) ? customer : undefined;
+    const resolvedVendorId = resolvedPartyType === 'vendor' && req.body.vendor && mongoose.Types.ObjectId.isValid(req.body.vendor) ? req.body.vendor : undefined;
+
     const dc = await DeliveryChallan.create({
       company: companyId,
       dcNumber,
       dcType: resolvedDcType,
       date,
       customerName: req.body.customerName,
-      customer,
+      partyType: resolvedPartyType,
+      customer: resolvedCustomerId,
+      vendor: resolvedVendorId,
       customerAddress: req.body.customerAddress,
       customerPoReference: finalPoReference,
       customerPoReferences: finalPoRefsList,

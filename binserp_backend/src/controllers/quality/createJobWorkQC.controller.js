@@ -2,14 +2,14 @@ import { JobWorkQCSchema } from "../../models/quality/index.js";
 import { asyncHandler } from "../../utils/asyncHandler.js";
 import { ApiError } from "../../utils/ApiError.js";
 import { ApiResponse } from "../../utils/ApiResponse.js";
-import { 
-  jobWorkSchema, vendorSchema, fgItemSchema, 
-  rawMaterialSchema, boughtOutSchema, consumableItemSchema, 
-  rmBoItemSchema, fgInventoryMonthlySchema, rmInventoryMonthlySchema 
+import {
+  jobWorkSchema, fgItemSchema,
+  fgInventoryMonthlySchema, rmInventoryMonthlySchema
 } from "../../models/store/index.js";
 import { componentSchema, jobSchema } from "../../models/ppc/index.js";
 import { updateInventoryStock } from "../store/updateInventoryStock.controller.js";
 import { recordStockTransaction } from "../../services/stockTransaction.service.js";
+import { withAcidTransaction, sessionOpts } from "../../utils/acidTransaction.helper.js";
 
 export const createJobWorkQC = asyncHandler(async (req, res) => {
   const companyId = req.company?._id || req.user?.company;
@@ -58,7 +58,12 @@ export const createJobWorkQC = asyncHandler(async (req, res) => {
   const rejectedQtyNum = Math.max(0, Number(rejectedQuantity) || 0);
   const reworkQtyNum = Math.max(0, Number(reworkQuantity) || 0);
   const scrapQtyNum = Math.max(0, Number(scrapQuantity) || 0);
+  const processedQtyNum = parseFloat((acceptedQtyNum + rejectedQtyNum + reworkQtyNum).toFixed(4));
   const recQtyNum = Number(receivedQuantity) || 0;
+
+  if (processedQtyNum <= 0) {
+    throw new ApiError(400, "Accepted + Rejected + Rework quantity must be greater than 0");
+  }
 
   const JobWorkQC = req.getModel("JobWorkQC", JobWorkQCSchema);
   const JobWorkChallan = req.getModel("JobWorkChallan", jobWorkSchema);
@@ -68,49 +73,6 @@ export const createJobWorkQC = asyncHandler(async (req, res) => {
 
   // Generate unique certificate number
   const certNumber = `JW-SCN/${new Date().toISOString().slice(2, 10).replace(/-/g, '')}-${Math.floor(1000 + Math.random() * 9000)}`;
-
-  let resolvedJobWorkType = jobWorkType || "store-conversion";
-  let resolvedRouteCardRef = null;
-
-  if (jobWorkChallanId) {
-    try {
-      const jwDoc = await JobWorkChallan.findById(jobWorkChallanId);
-      if (jwDoc) {
-        resolvedJobWorkType = jwDoc.jobWorkType || resolvedJobWorkType;
-        resolvedRouteCardRef = jwDoc.routeCardRef;
-
-        if (Array.isArray(jwDoc.receiveHistory)) {
-          const histItem = receiveHistoryId 
-            ? jwDoc.receiveHistory.id(receiveHistoryId)
-            : jwDoc.receiveHistory.find(h => 
-                (h.grnNumber && h.grnNumber === grnNumber) || 
-                (h.masterItemId && itemId && h.masterItemId.toString() === itemId?.toString()) ||
-                (h.itemId && itemId && h.itemId.toString() === itemId?.toString()) ||
-                (h.returningItemId && itemId && h.returningItemId.toString() === itemId?.toString()) ||
-                (h.itemName && itemName && h.itemName.trim().toLowerCase() === itemName.trim().toLowerCase())
-              );
-
-          if (histItem) {
-            histItem.acceptedQuantity = (histItem.acceptedQuantity || 0) + acceptedQtyNum;
-            histItem.rejectedQuantity = (histItem.rejectedQuantity || 0) + rejectedQtyNum;
-            histItem.reworkQuantity = (histItem.reworkQuantity || 0) + reworkQtyNum;
-            histItem.rejectionReason = rejectionReason || defectCategory || "";
-
-            const totalProcessed = (histItem.acceptedQuantity || 0) + (histItem.rejectedQuantity || 0) + (histItem.reworkQuantity || 0);
-            if (totalProcessed >= histItem.quantity) {
-              histItem.qcStatus = histItem.rejectedQuantity > 0 ? (histItem.acceptedQuantity > 0 ? "Partial" : "Rejected") : "Passed";
-            } else {
-              histItem.qcStatus = "Partial";
-            }
-          }
-        }
-
-        await jwDoc.save();
-      }
-    } catch (e) {
-      console.warn("[createJobWorkQC] Error reconciling JobWorkChallan:", e);
-    }
-  }
 
   let resolvedPartNo = itemCode || partNumber || "";
   if (!resolvedPartNo && itemId) {
@@ -124,43 +86,98 @@ export const createJobWorkQC = asyncHandler(async (req, res) => {
     } catch (e) {}
   }
 
-  const jwQCRecord = await JobWorkQC.create({
-    company: companyId,
-    jobWorkChallanId,
-    challanNumber,
-    grnNumber,
-    vendorDcNumber,
-    vendorInvoiceDate,
-    vendor,
-    vendorName: vendorName || "Subcontractor Vendor",
-    itemId,
-    itemName: itemName || "Job Work Item",
-    itemCode: resolvedPartNo,
-    partNumber: resolvedPartNo,
-    itemType: (itemType || "fg").toLowerCase(),
-    processType: processType || "Conversion / Machining",
-    jobWorkType: resolvedJobWorkType,
-    unit: unit || "PCS",
-    quantitySent: Number(quantitySent) || 0,
-    receivedQuantity: recQtyNum,
-    inspectedQuantity: Number(inspectedQuantity) || recQtyNum,
-    acceptedQuantity: acceptedQtyNum,
-    rejectedQuantity: rejectedQtyNum,
-    reworkQuantity: reworkQtyNum,
-    scrapQuantity: scrapQtyNum,
-    inspectionResults: Array.isArray(inspectionResults) ? inspectionResults : [],
-    overallStatus: overallStatus || (rejectedQtyNum > 0 ? (acceptedQtyNum > 0 ? "Conditional" : "Rejected") : (reworkQtyNum > 0 ? "Rework" : "Accepted")),
-    certificateNumber: certNumber,
-    rejectionReason,
-    defectCategory,
-    dispositionAction: dispositionAction || (rejectedQtyNum > 0 ? "Vendor Rework / Debit Note" : "Store Inward"),
-    inspector: req.user?._id || req.user?.id,
-    remarks
-  });
+  const jwQCRecord = await withAcidTransaction(req, async (session) => {
+    const sOpts = (extra = {}) => sessionOpts(session, extra);
 
-  // ================= 2. SYNCHRONIZE RESPECTIVE STORE / WIP STOCK =================
-  if (acceptedQtyNum > 0 && itemId) {
-    try {
+    let resolvedJobWorkType = jobWorkType || "store-conversion";
+    let resolvedRouteCardRef = null;
+
+    // 1. Validate & reconcile JobWorkChallan receiveHistory with over-inspection guard
+    if (jobWorkChallanId) {
+      const jwDoc = await JobWorkChallan.findById(jobWorkChallanId).session(session || null);
+      if (jwDoc) {
+        resolvedJobWorkType = jwDoc.jobWorkType || resolvedJobWorkType;
+        resolvedRouteCardRef = jwDoc.routeCardRef;
+
+        if (Array.isArray(jwDoc.receiveHistory)) {
+          const histItem = receiveHistoryId
+            ? jwDoc.receiveHistory.id(receiveHistoryId)
+            : jwDoc.receiveHistory.find(h =>
+                (h.grnNumber && h.grnNumber === grnNumber) ||
+                (h.masterItemId && itemId && h.masterItemId.toString() === itemId?.toString()) ||
+                (h.itemId && itemId && h.itemId.toString() === itemId?.toString()) ||
+                (h.returningItemId && itemId && h.returningItemId.toString() === itemId?.toString()) ||
+                (h.itemName && itemName && h.itemName.trim().toLowerCase() === itemName.trim().toLowerCase())
+              );
+
+          if (histItem) {
+            const alreadyProcessed = (Number(histItem.acceptedQuantity) || 0) + (Number(histItem.rejectedQuantity) || 0) + (Number(histItem.reworkQuantity) || 0);
+            const targetQty = Number(histItem.quantity) || 0;
+            const remaining = Math.max(0, parseFloat((targetQty - alreadyProcessed).toFixed(4)));
+            if (targetQty > 0 && processedQtyNum > remaining + 0.0001) {
+              throw new ApiError(
+                400,
+                `Cannot inspect ${processedQtyNum} ${unit || "PCS"}: only ${remaining} ${unit || "PCS"} remaining pending QC on Challan #${challanNumber}`
+              );
+            }
+
+            histItem.acceptedQuantity = parseFloat(((Number(histItem.acceptedQuantity) || 0) + acceptedQtyNum).toFixed(4));
+            histItem.rejectedQuantity = parseFloat(((Number(histItem.rejectedQuantity) || 0) + rejectedQtyNum).toFixed(4));
+            histItem.reworkQuantity = parseFloat(((Number(histItem.reworkQuantity) || 0) + reworkQtyNum).toFixed(4));
+            histItem.rejectionReason = rejectionReason || defectCategory || "";
+
+            const totalProcessed = (histItem.acceptedQuantity || 0) + (histItem.rejectedQuantity || 0) + (histItem.reworkQuantity || 0);
+            if (totalProcessed + 0.0001 >= targetQty) {
+              histItem.qcStatus = (histItem.rejectedQuantity > 0 || histItem.reworkQuantity > 0)
+                ? (histItem.acceptedQuantity > 0 ? "Partial" : "Rejected")
+                : "Passed";
+            } else {
+              histItem.qcStatus = "Partial";
+            }
+          }
+        }
+
+        await jwDoc.save(sOpts());
+      }
+    }
+
+    const createdArr = await JobWorkQC.create([{
+      company: companyId,
+      jobWorkChallanId,
+      challanNumber,
+      grnNumber,
+      vendorDcNumber,
+      vendorInvoiceDate,
+      vendor,
+      vendorName: vendorName || "Subcontractor Vendor",
+      itemId,
+      itemName: itemName || "Job Work Item",
+      itemCode: resolvedPartNo,
+      partNumber: resolvedPartNo,
+      itemType: (itemType || "fg").toLowerCase(),
+      processType: processType || "Conversion / Machining",
+      jobWorkType: resolvedJobWorkType,
+      unit: unit || "PCS",
+      quantitySent: Number(quantitySent) || 0,
+      receivedQuantity: recQtyNum,
+      inspectedQuantity: Number(inspectedQuantity) || processedQtyNum || recQtyNum,
+      acceptedQuantity: acceptedQtyNum,
+      rejectedQuantity: rejectedQtyNum,
+      reworkQuantity: reworkQtyNum,
+      scrapQuantity: scrapQtyNum,
+      inspectionResults: Array.isArray(inspectionResults) ? inspectionResults : [],
+      overallStatus: overallStatus || (rejectedQtyNum > 0 ? (acceptedQtyNum > 0 ? "Conditional" : "Rejected") : (reworkQtyNum > 0 ? "Rework" : "Accepted")),
+      certificateNumber: certNumber,
+      rejectionReason,
+      defectCategory,
+      dispositionAction: dispositionAction || (rejectedQtyNum > 0 ? "Vendor Rework / Debit Note" : "Store Inward"),
+      inspector: req.user?._id || req.user?.id,
+      remarks
+    }], sOpts());
+    const createdQc = Array.isArray(createdArr) ? createdArr[0] : createdArr;
+
+    // ================= 2. SYNCHRONIZE RESPECTIVE STORE / WIP STOCK (ACCEPTED ONLY) =================
+    if (acceptedQtyNum > 0 && itemId) {
       const resolvedType = (itemType || "fg").toLowerCase();
       const isStoreConversion = resolvedJobWorkType === "store-conversion" || resolvedJobWorkType === "inventory-conversion" || !resolvedJobWorkType;
       const isWipWorkflow = resolvedJobWorkType === "store-to-wip" || resolvedJobWorkType === "wip-to-wip";
@@ -168,26 +185,24 @@ export const createJobWorkQC = asyncHandler(async (req, res) => {
 
       if (isStoreConversion) {
         if (resolvedType === "fg") {
-          // Store Conversion to Finished Goods
-          const FGInventoryMonthly = req.getModel('FGInventoryMonthly', fgInventoryMonthlySchema);
-          const existingFG = await FGItem.findById(itemId);
+          const FGInventoryMonthly = req.getModel("FGInventoryMonthly", fgInventoryMonthlySchema);
+          const existingFG = await FGItem.findById(itemId).session(session || null);
           const previousStock = existingFG ? (Number(existingFG.quantity) || 0) : 0;
           const newStock = previousStock + acceptedQtyNum;
 
-          await FGItem.findByIdAndUpdate(itemId, {
-            $set: { quantity: newStock },
-            $inc: { currentStock: acceptedQtyNum }
-          });
+          await FGItem.findByIdAndUpdate(
+            itemId,
+            { $set: { quantity: newStock } },
+            sOpts()
+          );
 
           const currentDate = new Date();
           const currentMonthStr = `${currentDate.getFullYear()}-${String(currentDate.getMonth() + 1).padStart(2, '0')}`;
-          try {
-            await FGInventoryMonthly.findOneAndUpdate(
-              { company: companyId, fgItem: itemId, month: currentMonthStr },
-              { $inc: { totalInwardQuantity: acceptedQtyNum } },
-              { new: true, upsert: true }
-            );
-          } catch (mErr) { }
+          await FGInventoryMonthly.findOneAndUpdate(
+            { company: companyId, fgItem: itemId, month: currentMonthStr },
+            { $inc: { totalInwardQuantity: acceptedQtyNum } },
+            sOpts({ new: true, upsert: true })
+          );
 
           await recordStockTransaction(req, {
             itemType: "FGItem",
@@ -204,10 +219,21 @@ export const createJobWorkQC = asyncHandler(async (req, res) => {
             referenceDocNumber: challanNumber,
             recipientOrSource: vendorName || "Subcontractor Vendor",
             purpose: remarks || `Job Work QC Release to FG Store (${processType})`,
-            performedBy: req.user?._id || req.user?.id
+            performedBy: req.user?._id || req.user?.id,
+            session,
           });
-        } else if (resolvedType === "bo" || resolvedType === "rm" || resolvedType === "rawmaterial") {
-          // Store Conversion to RM / BO
+        } else if (
+          resolvedType === "bo" ||
+          resolvedType === "boughtout" ||
+          resolvedType === "rm" ||
+          resolvedType === "rawmaterial" ||
+          resolvedType === "consumable" ||
+          resolvedType === "consumableitem"
+        ) {
+          const stockItemType = (resolvedType === "consumable" || resolvedType === "consumableitem")
+            ? "Consumable"
+            : ((resolvedType === "bo" || resolvedType === "boughtout") ? "BoughtOut" : "RawMaterial");
+
           await updateInventoryStock(
             req,
             itemId,
@@ -215,31 +241,37 @@ export const createJobWorkQC = asyncHandler(async (req, res) => {
             unit || "PCS",
             undefined,
             {
+              itemType: stockItemType,
               transactionCategory: "RM_CONVERSION_INWARD",
               referenceDocType: "JobWorkChallan",
               referenceDocId: jobWorkChallanId,
               referenceDocNumber: challanNumber,
               recipientOrSource: vendorName || "Subcontractor Vendor",
-              purpose: remarks || `RM Conversion QC Approved Inward from ${vendorName} (Challan #${challanNumber})`,
-              performedBy: req.user?._id || req.user?.id
+              purpose: remarks || `Job Work QC Approved Inward from ${vendorName} (Challan #${challanNumber})`,
+              performedBy: req.user?._id || req.user?.id,
+              session,
             }
           );
 
-          const currentDate = new Date();
-          const currentMonthStr = `${currentDate.getFullYear()}-${String(currentDate.getMonth() + 1).padStart(2, '0')}`;
-          const RMInventoryMonthly = req.getModel('RMInventoryMonthly', rmInventoryMonthlySchema);
-          try {
+          if (stockItemType !== "Consumable") {
+            const currentDate = new Date();
+            const currentMonthStr = `${currentDate.getFullYear()}-${String(currentDate.getMonth() + 1).padStart(2, '0')}`;
+            const RMInventoryMonthly = req.getModel("RMInventoryMonthly", rmInventoryMonthlySchema);
             await RMInventoryMonthly.findOneAndUpdate(
               { company: companyId, material: itemId, month: currentMonthStr },
               { $inc: { totalInwardQuantity: acceptedQtyNum } },
-              { new: true, upsert: true }
+              sOpts({ new: true, upsert: true })
             );
-          } catch (mErr) {
-            console.error("Error updating RM monthly inward quantity on JW QC:", mErr);
           }
         }
       } else if (isWipWorkflow) {
-        const qcItemType = (resolvedType === "rm" || resolvedType === "rawmaterial") ? "RawMaterial" : (resolvedType === "bo" || resolvedType === "boughtout" ? "BoughtOut" : (resolvedType === "fg" ? "FGItem" : "Component"));
+        const qcItemType = (resolvedType === "rm" || resolvedType === "rawmaterial")
+          ? "RawMaterial"
+          : (resolvedType === "bo" || resolvedType === "boughtout"
+            ? "BoughtOut"
+            : (resolvedType === "consumable" || resolvedType === "consumableitem"
+              ? "ConsumableItem"
+              : (resolvedType === "fg" ? "FGItem" : "Component")));
         await recordStockTransaction(req, {
           itemType: qcItemType,
           item: itemId,
@@ -255,23 +287,19 @@ export const createJobWorkQC = asyncHandler(async (req, res) => {
           referenceDocNumber: challanNumber,
           recipientOrSource: "Shopfloor Active WIP",
           purpose: remarks || `Job Work QC Release to Shopfloor Active WIP (${processType})`,
-          performedBy: req.user?._id || req.user?.id
+          performedBy: req.user?._id || req.user?.id,
+          session,
         });
       } else if (isRouteCard && resolvedRouteCardRef?.job) {
-        // PPC Route-Card Subcontracting
-        try {
-          const jobDoc = await Job.findById(resolvedRouteCardRef.job);
-          if (jobDoc && Array.isArray(jobDoc.processHistory)) {
-            const seq = resolvedRouteCardRef.operationSequence;
-            const op = jobDoc.processHistory.find((p) => p.sequence === seq || p.isJobWork);
-            if (op) {
-              op.status = "Completed";
-              op.endTime = new Date();
-              await jobDoc.save();
-            }
+        const jobDoc = await Job.findById(resolvedRouteCardRef.job).session(session || null);
+        if (jobDoc && Array.isArray(jobDoc.processHistory)) {
+          const seq = resolvedRouteCardRef.operationSequence;
+          const op = jobDoc.processHistory.find((p) => p.sequence === seq || p.isJobWork);
+          if (op) {
+            op.status = "Completed";
+            op.endTime = new Date();
+            await jobDoc.save(sOpts());
           }
-        } catch (jobErr) {
-          console.warn("[createJobWorkQC] Error updating PPC Job status:", jobErr);
         }
 
         await recordStockTransaction(req, {
@@ -289,18 +317,15 @@ export const createJobWorkQC = asyncHandler(async (req, res) => {
           referenceDocNumber: challanNumber,
           recipientOrSource: "Shopfloor Active WIP",
           purpose: remarks || `Job Work QC Passed -> PPC Shopfloor WIP (${processType})`,
-          performedBy: req.user?._id || req.user?.id
+          performedBy: req.user?._id || req.user?.id,
+          session,
         });
       }
-    } catch (stockErr) {
-      console.error("[createJobWorkQC] Error releasing stock:", stockErr);
     }
-  }
 
-  // Record Rejection / Rework in Stock Ledger & Move into WIP Job Work Rejection Bin
-  if ((rejectedQtyNum > 0 || reworkQtyNum > 0) && itemId) {
-    try {
-      const totalDefect = rejectedQtyNum + reworkQtyNum;
+    // 3. Record Rejection / Rework in Stock Ledger & Move into WIP Job Work Rejection Bin
+    if ((rejectedQtyNum > 0 || reworkQtyNum > 0) && itemId) {
+      const totalDefect = parseFloat((rejectedQtyNum + reworkQtyNum).toFixed(4));
       await recordStockTransaction(req, {
         itemType: "Component",
         item: itemId,
@@ -318,10 +343,13 @@ export const createJobWorkQC = asyncHandler(async (req, res) => {
         referenceDocNumber: challanNumber,
         recipientOrSource: `Subcontractor Rejection (${vendorName || "Subcontractor"})`,
         purpose: rejectionReason || defectCategory || `Returnable DC Quality Rejection (${totalDefect} ${unit || 'Nos'} held in WIP Rejection Bin)`,
-        performedBy: req.user?._id || req.user?.id
+        performedBy: req.user?._id || req.user?.id,
+        session,
       });
-    } catch (e) { }
-  }
+    }
+
+    return createdQc;
+  });
 
   return res.status(201).json(new ApiResponse(201, jwQCRecord, "Job Work Quality Inspection recorded and respective stock synchronized successfully"));
 });

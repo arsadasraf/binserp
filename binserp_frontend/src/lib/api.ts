@@ -121,6 +121,9 @@ export const apiRequest = async (
 
     return response;
   } catch (error: any) {
+    if (error?.name === "AbortError" || options?.signal?.aborted) {
+      throw error;
+    }
     console.warn("API Request Error:", error?.message || error);
     throw new Error(error?.message || "Network error. Please check your connection and try again.");
   }

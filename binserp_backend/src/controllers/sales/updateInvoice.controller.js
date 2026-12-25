@@ -143,10 +143,23 @@ export const updateInvoice = async (req, res) => {
       roundingMode
     });
 
+    const nextPartyType = req.body.partyType === "vendor"
+      ? "vendor"
+      : (req.body.partyType === "customer" ? "customer" : (existingInvoice.partyType || "customer"));
+    const normalizedCustomer = nextPartyType === "vendor"
+      ? undefined
+      : (req.body.customer && mongoose.Types.ObjectId.isValid(req.body.customer) ? req.body.customer : existingInvoice.customer);
+    const normalizedVendor = nextPartyType === "vendor"
+      ? (req.body.vendor && mongoose.Types.ObjectId.isValid(req.body.vendor) ? req.body.vendor : existingInvoice.vendor)
+      : undefined;
+
     const updatedInvoice = await Invoice.findByIdAndUpdate(
       id,
       {
         ...req.body,
+        partyType: nextPartyType,
+        customer: normalizedCustomer,
+        vendor: normalizedVendor,
         invoiceType: nextInvoiceType,
         subtotal,
         taxAmount,

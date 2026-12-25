@@ -34,6 +34,7 @@ import {
 import * as XLSX from 'xlsx';
 import { PurchaseBill, PurchaseBillMetrics } from '@/src/features/purchase/types/purchaseBill.types';
 import ColumnFilter from './ColumnFilter';
+import { getCurrentFinancialYear, getFinancialYearOptions, getFinancialYearYmdRange } from '@/src/utils/financialYearHelper';
 import SearchableSelect, { SearchableOption } from '../SearchableSelect';
 import { apiGet, apiPut } from '@/src/lib/api';
 import RecordPaymentModal from '../modals/RecordPaymentModal';
@@ -702,6 +703,7 @@ export default function PurchaseBillTable({
 
   // Explicit Custom Range mode flag so picking "Custom Range..." stays open even if current dates match a preset
   const [isCustomDateMode, setIsCustomDateMode] = useState<boolean>(false);
+  const financialYearOptions = useMemo(() => getFinancialYearOptions(5, true), []);
 
   // Active date preset for dropdown select
   const activeDatePreset = useMemo(() => {
@@ -720,8 +722,13 @@ export default function PurchaseBillTable({
     if (startDate === lastMonthStart && endDate === lastMonthEnd) return 'lastMonth';
     const past30 = formatLocalYMD(new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000));
     if (startDate === past30 && endDate === todayStr) return 'last30Days';
+    const matchedFy = financialYearOptions.find((opt) => {
+      const r = getFinancialYearYmdRange(opt.value);
+      return r && r.start === startDate && r.end === endDate;
+    });
+    if (matchedFy) return matchedFy.value;
     return 'custom';
-  }, [isCustomDateMode, startDate, endDate]);
+  }, [isCustomDateMode, startDate, endDate, financialYearOptions]);
 
   const handleDateDropdownChange = (val: string) => {
     const now = new Date();
@@ -730,6 +737,11 @@ export default function PurchaseBillTable({
       return;
     }
     setIsCustomDateMode(false);
+    if (val.startsWith('FY-')) {
+      const r = getFinancialYearYmdRange(val);
+      if (r) onDateChange(r.start, r.end);
+      return;
+    }
     if (val === 'all') {
       onDateChange('', '');
     } else if (val === 'today') {
@@ -1258,6 +1270,11 @@ export default function PurchaseBillTable({
                 <option value="thisMonth">This Month</option>
                 <option value="lastMonth">Last Month</option>
                 <option value="last30Days">Last 30 Days</option>
+                <optgroup label="Financial Year (Apr - Mar)">
+                  {financialYearOptions.map((opt) => (
+                    <option key={opt.value} value={opt.value}>{opt.label}</option>
+                  ))}
+                </optgroup>
                 <option value="custom">Custom Range...</option>
               </select>
               <Calendar className="absolute left-2.5 top-1/2 -translate-y-1/2 text-indigo-600 dark:text-indigo-400 pointer-events-none" size={13} />

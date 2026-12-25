@@ -12,6 +12,7 @@ import { showDestructiveConfirm, showSuccessToast, showErrorDialog } from '@/src
 import TablePaginationBar from '@/src/components/TablePaginationBar';
 import ColumnFilter from '../tables/ColumnFilter';
 import { exportInwardRfqsToExcel } from '@/src/utils/salesTabsExcelHelper';
+import { getFinancialYearOptions, isDateInFinancialYear } from '@/src/utils/financialYearHelper';
 
 interface InwardRfqTabProps {
     token: string | null;
@@ -34,6 +35,8 @@ export default function InwardRfqTab({ token, onError, onSuccess }: InwardRfqTab
     const [filterCustomers, setFilterCustomers] = useState<string[]>([]);
     const [filterDateType, setFilterDateType] = useState<'entry' | 'expected' | 'either'>('entry');
     const [filterMonth, setFilterMonth] = useState<string>(''); // format: 'YYYY-MM'
+    const [filterFy, setFilterFy] = useState<string>('');
+    const financialYearOptions = useMemo(() => getFinancialYearOptions(5, true), []);
     const [showDashboard, setShowDashboard] = useState<boolean>(false);
     const [showFilters, setShowFilters] = useState<boolean>(false);
     const [currentPage, setCurrentPage] = useState<number>(1);
@@ -471,6 +474,14 @@ export default function InwardRfqTab({ token, onError, onSuccess }: InwardRfqTab
                 } else {
                     matchDate = entryYm === filterMonth || expectedYm === filterMonth;
                 }
+            } else if (filterFy) {
+                if (filterDateType === 'entry') {
+                    matchDate = isDateInFinancialYear(rfq.date || rfq.createdAt, filterFy);
+                } else if (filterDateType === 'expected') {
+                    matchDate = isDateInFinancialYear(rfq.expectedDeliveryDate || rfq.dueDate, filterFy);
+                } else {
+                    matchDate = isDateInFinancialYear(rfq.date || rfq.createdAt, filterFy) || isDateInFinancialYear(rfq.expectedDeliveryDate || rfq.dueDate, filterFy);
+                }
             }
 
             if (!matchSearch || !matchStatus || !matchCustomer || !matchDate) return false;
@@ -483,7 +494,7 @@ export default function InwardRfqTab({ token, onError, onSuccess }: InwardRfqTab
             }
             return true;
         });
-    }, [rfqs, searchTerm, filterStatus, filterCustomers, filterMonth, filterDateType, colFilters]);
+    }, [rfqs, searchTerm, filterStatus, filterCustomers, filterMonth, filterFy, filterDateType, colFilters]);
 
     const sortedFilteredRfqs = useMemo(() => {
         if (!sortConfig) return filteredRfqs;
@@ -504,7 +515,7 @@ export default function InwardRfqTab({ token, onError, onSuccess }: InwardRfqTab
 
     useEffect(() => {
         setCurrentPage(1);
-    }, [searchTerm, filterStatus, filterCustomers, filterMonth, filterDateType, colFilters, sortConfig, pageSize]);
+    }, [searchTerm, filterStatus, filterCustomers, filterMonth, filterFy, filterDateType, colFilters, sortConfig, pageSize]);
 
     const paginatedRfqs = useMemo(() => {
         if (pageSize <= 0) return sortedFilteredRfqs;
@@ -516,10 +527,10 @@ export default function InwardRfqTab({ token, onError, onSuccess }: InwardRfqTab
         let count = 0;
         if (filterStatus !== 'All') count++;
         if (filterCustomers.length > 0 && !filterCustomers.includes('All') && !filterCustomers.includes('all')) count++;
-        if (filterMonth) count++;
+        if (filterMonth || filterFy) count++;
         if (searchTerm.trim()) count++;
         return count;
-    }, [filterStatus, filterCustomers, filterMonth, searchTerm]);
+    }, [filterStatus, filterCustomers, filterMonth, filterFy, searchTerm]);
 
     const hasActiveFilters = activeFilterCount > 0;
 
@@ -561,11 +572,19 @@ export default function InwardRfqTab({ token, onError, onSuccess }: InwardRfqTab
                 } else {
                     matchDate = entryYm === filterMonth || expectedYm === filterMonth;
                 }
+            } else if (filterFy) {
+                if (filterDateType === 'entry') {
+                    matchDate = isDateInFinancialYear(rfq.date || rfq.createdAt, filterFy);
+                } else if (filterDateType === 'expected') {
+                    matchDate = isDateInFinancialYear(rfq.expectedDeliveryDate || rfq.dueDate, filterFy);
+                } else {
+                    matchDate = isDateInFinancialYear(rfq.date || rfq.createdAt, filterFy) || isDateInFinancialYear(rfq.expectedDeliveryDate || rfq.dueDate, filterFy);
+                }
             }
 
             return matchSearch && matchCustomer && matchDate;
         });
-    }, [rfqs, searchTerm, filterCustomers, filterMonth, filterDateType]);
+    }, [rfqs, searchTerm, filterCustomers, filterMonth, filterFy, filterDateType]);
 
     // Live RFQ count per status for the dropdown (dynamically scoped)
     const statusCounts = useMemo(() => {
@@ -661,6 +680,7 @@ export default function InwardRfqTab({ token, onError, onSuccess }: InwardRfqTab
         setFilterStatus('All');
         setFilterCustomers([]);
         setFilterMonth('');
+        setFilterFy('');
         setFilterDateType('entry');
     };
 
@@ -885,7 +905,7 @@ export default function InwardRfqTab({ token, onError, onSuccess }: InwardRfqTab
                                 <option value="Rejected">Rejected ({statusCounts.Rejected || 0})</option>
                             </select>
 
-                            {/* Month Filter */}
+                            {/* Month / Financial Year Filter */}
                             <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-800 px-2 py-1 rounded-xl border border-slate-200 dark:border-slate-700 text-xs">
                                 <Calendar size={13} className="text-indigo-500 shrink-0" />
                                 <select
@@ -898,19 +918,30 @@ export default function InwardRfqTab({ token, onError, onSuccess }: InwardRfqTab
                                     <option value="expected">Due</option>
                                     <option value="either">Any</option>
                                 </select>
+                                <select
+                                    value={filterFy}
+                                    onChange={(e) => { setFilterFy(e.target.value); if (e.target.value) setFilterMonth(''); }}
+                                    className="px-1.5 py-0.5 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-800 dark:text-slate-200 rounded border border-slate-200 dark:border-slate-700 outline-none cursor-pointer"
+                                    title="Filter by Financial Year (Apr–Mar)"
+                                >
+                                    <option value="">All FY</option>
+                                    {financialYearOptions.map((fy) => (
+                                        <option key={fy.value} value={fy.value}>{fy.label}</option>
+                                    ))}
+                                </select>
                                 <input
                                     type="month"
                                     value={filterMonth}
-                                    onChange={(e) => setFilterMonth(e.target.value)}
+                                    onChange={(e) => { setFilterMonth(e.target.value); if (e.target.value) setFilterFy(''); }}
                                     className="px-1.5 py-0.5 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-800 dark:text-slate-200 rounded border border-slate-200 dark:border-slate-700 outline-none cursor-pointer text-center"
                                     title="Choose month"
                                 />
-                                {filterMonth && (
+                                {(filterMonth || filterFy) && (
                                     <button
                                         type="button"
-                                        onClick={() => setFilterMonth('')}
+                                        onClick={() => { setFilterMonth(''); setFilterFy(''); }}
                                         className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-0.5 cursor-pointer"
-                                        title="Clear month"
+                                        title="Clear date filter"
                                     >
                                         <X size={12} />
                                     </button>
@@ -984,7 +1015,7 @@ export default function InwardRfqTab({ token, onError, onSuccess }: InwardRfqTab
                                         filters: {
                                             searchTerm,
                                             status: filterStatus,
-                                            month: filterMonth,
+                                            month: filterMonth || (filterFy ? filterFy.replace('FY-', 'FY ') : ''),
                                             customerCount: filterCustomers.length,
                                         },
                                     });
@@ -1058,28 +1089,38 @@ export default function InwardRfqTab({ token, onError, onSuccess }: InwardRfqTab
                                 </select>
                             </div>
 
-                            {/* Mobile Month Filter */}
-                            <div className="sm:col-span-2 flex items-center gap-1.5 bg-slate-100 dark:bg-slate-800 p-1.5 rounded-xl border border-slate-200 dark:border-slate-700">
+                            {/* Mobile Month / Financial Year Filter */}
+                            <div className="sm:col-span-2 flex flex-wrap items-center gap-1.5 bg-slate-100 dark:bg-slate-800 p-1.5 rounded-xl border border-slate-200 dark:border-slate-700">
                                 <Calendar size={13} className="text-indigo-500 shrink-0" />
                                 <select
                                     value={filterDateType}
                                     onChange={(e) => setFilterDateType(e.target.value as any)}
                                     className="bg-transparent text-xs font-bold text-slate-700 dark:text-slate-300 outline-none"
                                 >
-                                    <option value="entry">RFQ / Log Month</option>
-                                    <option value="expected">Expected Month</option>
-                                    <option value="either">Either Month</option>
+                                    <option value="entry">RFQ / Log Date</option>
+                                    <option value="expected">Expected Date</option>
+                                    <option value="either">Either Date</option>
+                                </select>
+                                <select
+                                    value={filterFy}
+                                    onChange={(e) => { setFilterFy(e.target.value); if (e.target.value) setFilterMonth(''); }}
+                                    className="px-2 py-0.5 bg-white dark:bg-slate-900 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 outline-none"
+                                >
+                                    <option value="">All FY</option>
+                                    {financialYearOptions.map((fy) => (
+                                        <option key={fy.value} value={fy.value}>{fy.label}</option>
+                                    ))}
                                 </select>
                                 <input
                                     type="month"
                                     value={filterMonth}
-                                    onChange={(e) => setFilterMonth(e.target.value)}
+                                    onChange={(e) => { setFilterMonth(e.target.value); if (e.target.value) setFilterFy(''); }}
                                     className="flex-1 px-2 py-0.5 bg-white dark:bg-slate-900 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 outline-none"
                                 />
-                                {filterMonth && (
+                                {(filterMonth || filterFy) && (
                                     <button
                                         type="button"
-                                        onClick={() => setFilterMonth('')}
+                                        onClick={() => { setFilterMonth(''); setFilterFy(''); }}
                                         className="text-slate-400 p-0.5"
                                     >
                                         <X size={13} />

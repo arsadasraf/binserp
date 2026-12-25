@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import { generateMaterialRequestReportPDF } from '@/src/utils/generateMaterialRequestReportPDF';
 import { isSpaceFreeMatch } from '@/src/utils/spaceFreeSearchHelper';
+import { getCurrentFinancialYear, getFinancialYearOptions, isDateInFinancialYear } from '@/src/utils/financialYearHelper';
 import { showWarningToast } from '@/src/features/store/utils/storeDialogHelper';
 import { formatPrimaryQty, convertPrimaryToSecondaryQty } from '@/src/utils/dualUomHelper';
 import TablePaginationBar from '@/src/components/TablePaginationBar';
@@ -45,7 +46,9 @@ export default function MaterialRequestLedgerTable({
   const [statusFilter, setStatusFilter] = useState<string>('All');
   const [userFilter, setUserFilter] = useState<string>('All');
   const [departmentFilter, setDepartmentFilter] = useState<string>('All');
-  const [dateFilter, setDateFilter] = useState<'all' | 'today' | 'yesterday' | '7days' | 'thisMonth' | 'custom'>('all');
+  const [dateFilter, setDateFilter] = useState<'all' | 'today' | 'yesterday' | '7days' | 'thisMonth' | 'fy' | 'custom'>('all');
+  const [selectedFy, setSelectedFy] = useState<string>(() => getCurrentFinancialYear());
+  const financialYearOptions = useMemo(() => getFinancialYearOptions(5, true), []);
   const [startDate, setStartDate] = useState<string>('');
   const [endDate, setEndDate] = useState<string>('');
   const [showFiltersMobile, setShowFiltersMobile] = useState<boolean>(false);
@@ -102,6 +105,9 @@ export default function MaterialRequestLedgerTable({
     }
     if (dateFilter === 'thisMonth') {
       return d.getMonth() === today.getMonth() && d.getFullYear() === today.getFullYear();
+    }
+    if (dateFilter === 'fy') {
+      return isDateInFinancialYear(d, selectedFy);
     }
     if (dateFilter === 'custom') {
       if (startDate) {
@@ -384,7 +390,7 @@ export default function MaterialRequestLedgerTable({
 
           {/* Quick Date Range Pills (Horizontal Scroll on Mobile) */}
           <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl overflow-x-auto no-scrollbar pb-1 sm:pb-1">
-            {(['all', 'today', 'yesterday', '7days', 'thisMonth', 'custom'] as const).map(pill => (
+            {(['all', 'today', 'yesterday', '7days', 'thisMonth', 'fy', 'custom'] as const).map(pill => (
               <button
                 key={pill}
                 type="button"
@@ -400,6 +406,7 @@ export default function MaterialRequestLedgerTable({
                 {pill === 'yesterday' && 'Yesterday'}
                 {pill === '7days' && 'Last 7 Days'}
                 {pill === 'thisMonth' && 'This Month'}
+                {pill === 'fy' && 'Financial Year'}
                 {pill === 'custom' && 'Custom'}
               </button>
             ))}
@@ -425,6 +432,22 @@ export default function MaterialRequestLedgerTable({
             </button>
           </div>
         </div>
+
+        {/* Financial Year Selector if 'fy' is active */}
+        {dateFilter === 'fy' && (
+          <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+            <span className="text-xs font-medium text-slate-500">Financial Year (Apr - Mar):</span>
+            <select
+              value={selectedFy}
+              onChange={(e) => setSelectedFy(e.target.value)}
+              className="px-2.5 py-1 text-xs font-bold rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200 cursor-pointer"
+            >
+              {financialYearOptions.map((opt) => (
+                <option key={opt.value} value={opt.value}>{opt.label}</option>
+              ))}
+            </select>
+          </div>
+        )}
 
         {/* Custom Date Pickers if 'custom' is active */}
         {dateFilter === 'custom' && (

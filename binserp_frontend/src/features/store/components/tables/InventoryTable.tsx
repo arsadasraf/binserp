@@ -1818,9 +1818,14 @@ export default function InventoryTable({
                                                     <div className="flex flex-col">
                                                         <span className={`font-bold ${isLowStock ? "text-rose-600 dark:text-rose-400" : "text-emerald-600 dark:text-emerald-400"}`}>
                                                             {formatQty(item.currentStock)} {item.unit || ''}
-                                                            {item.qcPendingStock ? (
-                                                                <span className="text-gray-400 text-xs ml-1 font-normal" title="Pending QC">
+                                                            {Number(item.qcPendingStock) > 0 ? (
+                                                                <span className="text-amber-600 dark:text-amber-400 text-xs ml-1 font-semibold" title="Quantity awaiting QC inspection">
                                                                     (+{formatQty(item.qcPendingStock)} QC)
+                                                                </span>
+                                                            ) : null}
+                                                            {Number(item.rejectedStock) > 0 ? (
+                                                                <span className="text-rose-600 dark:text-rose-400 text-xs ml-1 font-semibold" title="Quarantined / Rejected in QC (MRB)">
+                                                                    ({formatQty(item.rejectedStock)} QC Rej)
                                                                 </span>
                                                             ) : null}
                                                         </span>
@@ -1973,7 +1978,7 @@ export default function InventoryTable({
                                             </div>
                                             <div className="flex flex-col items-end gap-1 shrink-0">
                                                 <span className={`px-2 py-1 rounded-full text-xs font-bold font-mono ${isLowStock ? "bg-rose-100 text-rose-700 dark:bg-rose-950/50 dark:text-rose-300" : "bg-emerald-100 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300"}`}>
-                                                    {formatQty(item.currentStock)} {item.qcPendingStock ? `(+${formatQty(item.qcPendingStock)} QC)` : ''} {item.unit}
+                                                    {formatQty(item.currentStock)} {Number(item.qcPendingStock) > 0 ? `(+${formatQty(item.qcPendingStock)} QC)` : ''} {Number(item.rejectedStock) > 0 ? `(${formatQty(item.rejectedStock)} QC Rej)` : ''} {item.unit}
                                                 </span>
                                                 {(() => {
                                                     const { wipStock, shopfloorWip, jobWorkWip } = getItemWipDetails(item);
@@ -2281,6 +2286,16 @@ export default function InventoryTable({
                                                     <div className="flex flex-col">
                                                         <span className={`font-bold ${item.quantity <= (item.reorderLevel || 0) ? "text-rose-600 dark:text-rose-400" : "text-emerald-600 dark:text-emerald-400"}`}>
                                                             {formatQty(item.quantity)} {item.unit || 'Nos'}
+                                                            {Number(item.qcPendingStock) > 0 ? (
+                                                                <span className="text-amber-600 dark:text-amber-400 text-xs ml-1 font-semibold" title="Quantity awaiting FG QC inspection">
+                                                                    (+{formatQty(item.qcPendingStock)} QC)
+                                                                </span>
+                                                            ) : null}
+                                                            {Number(item.rejectedStock) > 0 ? (
+                                                                <span className="text-rose-600 dark:text-rose-400 text-xs ml-1 font-semibold" title="Quarantined / Rejected in FG QC (MRB)">
+                                                                    ({formatQty(item.rejectedStock)} QC Rej)
+                                                                </span>
+                                                            ) : null}
                                                         </span>
                                                         {item.hasSecondaryUnit && item.secondaryUnit && (item.conversionFactor || 0) > 0 && (
                                                             <span className="text-[10px] text-indigo-500/80 dark:text-indigo-400/80 font-mono font-medium" title={formatUomConversionTooltip(item) || `1 ${item.unit || 'Nos'} = ${item.conversionFactor} ${item.secondaryUnit}`}>
@@ -2423,7 +2438,7 @@ export default function InventoryTable({
                                             </div>
                                             <div className="flex flex-col items-end gap-1">
                                                 <span className={`px-2 py-1 rounded-full text-xs font-bold ${item.quantity <= (item.reorderLevel || 0) ? "bg-rose-100 text-rose-700 dark:bg-rose-950/50 dark:text-rose-300" : "bg-emerald-100 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300"}`}>
-                                                    {formatQty(item.quantity)} {item.unit || ''}
+                                                    {formatQty(item.quantity)} {Number(item.qcPendingStock) > 0 ? `(+${formatQty(item.qcPendingStock)} QC)` : ''} {Number(item.rejectedStock) > 0 ? `(${formatQty(item.rejectedStock)} QC Rej)` : ''} {item.unit || ''}
                                                 </span>
                                                 {(() => {
                                                     const { wipStock, shopfloorWip, jobWorkWip } = getItemWipDetails(item);

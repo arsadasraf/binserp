@@ -13,6 +13,7 @@ import { showDestructiveConfirm, showSuccessToast } from '@/src/features/store/u
 import { matchesAnyField } from '@/src/utils/spaceFreeSearchHelper';
 import { exportSalesDCsToExcel } from '@/src/utils/salesTabsExcelHelper';
 import ColumnFilter from './ColumnFilter';
+import { getFinancialYearOptions, isDateInFinancialYear } from '@/src/utils/financialYearHelper';
 
 interface DCTableProps {
     data: any[];
@@ -71,7 +72,7 @@ const getLastMonthRange = () => {
     return { from: formatLocalYMD(start), to: formatLocalYMD(end) };
 };
 
-type DateFilterPreset = 'last2months' | 'thisMonth' | 'lastMonth' | 'all' | 'specificMonth' | 'specificDay' | 'custom';
+type DateFilterPreset = 'last2months' | 'thisMonth' | 'lastMonth' | 'all' | 'specificMonth' | 'specificDay' | 'custom' | string;
 
 export default function DCTable({ data = [], companyInfo, onEdit, onDelete, onCreateDC }: DCTableProps) {
     const { exchangeRates, convertToINR } = useExchangeRates();
@@ -81,6 +82,7 @@ export default function DCTable({ data = [], companyInfo, onEdit, onDelete, onCr
     const [selectedDcType, setSelectedDcType] = useState<'all' | 'sales' | 'jobwork' | 'service'>('all');
     const [selectedCustomerFilters, setSelectedCustomerFilters] = useState<string[]>([]);
     const [dateFilterPreset, setDateFilterPreset] = useState<DateFilterPreset>('last2months');
+    const financialYearOptions = useMemo(() => getFinancialYearOptions(5, true), []);
     const [selectedMonth, setSelectedMonth] = useState(getCurrentMonth);
     const [selectedDay, setSelectedDay] = useState("");
     const [customStartDate, setCustomStartDate] = useState("");
@@ -283,6 +285,8 @@ export default function DCTable({ data = [], companyInfo, onEdit, onDelete, onCr
                             if (itemYmd.slice(0, 7) !== selectedMonth) return false;
                         } else if (dateFilterPreset === 'specificDay' && selectedDay) {
                             if (itemYmd !== selectedDay) return false;
+                        } else if (dateFilterPreset.startsWith('FY-')) {
+                            if (!isDateInFinancialYear(d, dateFilterPreset)) return false;
                         } else if (activeRange) {
                             if (activeRange.from && itemYmd < activeRange.from) return false;
                             if (activeRange.to && itemYmd > activeRange.to) return false;
@@ -728,6 +732,11 @@ export default function DCTable({ data = [], companyInfo, onEdit, onDelete, onCr
                                     <option value="thisMonth" className="dark:bg-slate-900">This Month</option>
                                     <option value="lastMonth" className="dark:bg-slate-900">Last Month</option>
                                     <option value="all" className="dark:bg-slate-900">All Time</option>
+                                    <optgroup label="Financial Year (Apr - Mar)">
+                                        {financialYearOptions.map((opt) => (
+                                            <option key={opt.value} value={opt.value} className="dark:bg-slate-900">{opt.label}</option>
+                                        ))}
+                                    </optgroup>
                                     <option value="specificMonth" className="dark:bg-slate-900">Specific Month...</option>
                                     <option value="specificDay" className="dark:bg-slate-900">Specific Day...</option>
                                     <option value="custom" className="dark:bg-slate-900">Custom Range...</option>
@@ -925,6 +934,11 @@ export default function DCTable({ data = [], companyInfo, onEdit, onDelete, onCr
                                         <option value="thisMonth">This Month</option>
                                         <option value="lastMonth">Last Month</option>
                                         <option value="all">All Time</option>
+                                        <optgroup label="Financial Year (Apr - Mar)">
+                                            {financialYearOptions.map((opt) => (
+                                                <option key={opt.value} value={opt.value}>{opt.label}</option>
+                                            ))}
+                                        </optgroup>
                                         <option value="specificMonth">Specific Month...</option>
                                         <option value="specificDay">Specific Day...</option>
                                         <option value="custom">Custom Range...</option>
@@ -1064,7 +1078,16 @@ export default function DCTable({ data = [], companyInfo, onEdit, onDelete, onCr
                                                 return poList[0] || "-";
                                             })()}
                                         </td>
-                                        <td className="px-6 py-4 text-sm font-medium text-slate-800 dark:text-slate-200">{item.customerName || "-"}</td>
+                                        <td className="px-6 py-4 text-sm font-medium text-slate-800 dark:text-slate-200">
+                                            <div className="flex items-center gap-1.5 flex-wrap">
+                                                <span>{item.customerName || item.vendor?.name || "-"}</span>
+                                                {(item.partyType === 'vendor' || (!item.customer && item.vendor)) && (
+                                                    <span className="px-1.5 py-0.2 rounded text-[10px] font-bold bg-amber-100 text-amber-700 border border-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800">
+                                                        Vendor
+                                                    </span>
+                                                )}
+                                            </div>
+                                        </td>
                                         <td className="px-6 py-4 text-sm text-slate-600 dark:text-slate-300">
                                             <div className="max-w-[240px]">
                                                 <div className="font-bold text-xs sm:text-sm text-slate-900 dark:text-white">
@@ -1183,7 +1206,14 @@ export default function DCTable({ data = [], companyInfo, onEdit, onDelete, onCr
                                 <div className="flex justify-between items-start border-b border-slate-100 dark:border-slate-800 pb-2">
                                     <div>
                                         <span onClick={() => setSelectedDCPreview(item)} className="text-xs font-mono text-blue-600 dark:text-blue-400 font-bold block mb-0.5 cursor-pointer hover:underline">DC #{item.dcNumber}</span>
-                                        <h4 className="font-bold text-slate-900 dark:text-white">{item.customerName || "Customer"}</h4>
+                                        <h4 className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5 flex-wrap">
+                                            <span>{item.customerName || item.vendor?.name || "Customer"}</span>
+                                            {(item.partyType === 'vendor' || (!item.customer && item.vendor)) && (
+                                                <span className="px-1.5 py-0.2 rounded text-[10px] font-bold bg-amber-100 text-amber-700 border border-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800">
+                                                    Vendor
+                                                </span>
+                                            )}
+                                        </h4>
                                     </div>
                                     <div className="flex flex-col items-end gap-1">
                                         {renderDcTypeBadge(item)}

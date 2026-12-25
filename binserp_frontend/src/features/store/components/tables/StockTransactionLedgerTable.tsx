@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback, useMemo } from "react";
 import { getApiBaseUrl } from "@/src/utils/config";
+import { getCurrentFinancialYear, getFinancialYearOptions, getFinancialYearYmdRange } from "@/src/utils/financialYearHelper";
 import {
   Search,
   ArrowDownLeft,
@@ -75,7 +76,7 @@ const CATEGORY_LABELS: Record<string, { label: string; color: string }> = {
   STOCK_ADJUSTMENT: { label: "Stock Adjustment", color: "bg-gray-100 text-gray-800 dark:bg-gray-800 dark:text-gray-300" },
 };
 
-type DateFilterMode = "preset" | "day" | "month" | "range";
+type DateFilterMode = "preset" | "day" | "month" | "fy" | "range";
 
 export default function StockTransactionLedgerTable({ token }: StockTransactionLedgerTableProps) {
   const formatPrimary = (v: any): number => {
@@ -101,6 +102,8 @@ export default function StockTransactionLedgerTable({ token }: StockTransactionL
   
   // Date Filtering Mode & Inputs
   const [dateMode, setDateMode] = useState<DateFilterMode>("preset");
+  const [selectedFy, setSelectedFy] = useState<string>(() => getCurrentFinancialYear());
+  const financialYearOptions = useMemo(() => getFinancialYearOptions(5, true), []);
   const [activePreset, setActivePreset] = useState<string>("all");
   const [singleDate, setSingleDate] = useState<string>("");
   const [selectedMonth, setSelectedMonth] = useState<string>("");
@@ -174,6 +177,12 @@ export default function StockTransactionLedgerTable({ token }: StockTransactionL
         queryParams.append("date", singleDate);
       } else if (dateMode === "month" && selectedMonth) {
         queryParams.append("month", selectedMonth);
+      } else if (dateMode === "fy" && selectedFy) {
+        const fyRange = getFinancialYearYmdRange(selectedFy);
+        if (fyRange) {
+          queryParams.append("startDate", fyRange.start);
+          queryParams.append("endDate", fyRange.end);
+        }
       } else if (dateMode === "range") {
         if (startDate) queryParams.append("startDate", startDate);
         if (endDate) queryParams.append("endDate", endDate);
@@ -219,7 +228,7 @@ export default function StockTransactionLedgerTable({ token }: StockTransactionL
     } finally {
       setLoading(false);
     }
-  }, [token, page, search, itemTypeFilter, movementFilter, categoryFilter, dateMode, activePreset, singleDate, selectedMonth, startDate, endDate]);
+  }, [token, page, search, itemTypeFilter, movementFilter, categoryFilter, dateMode, activePreset, singleDate, selectedMonth, selectedFy, startDate, endDate]);
 
   useEffect(() => {
     fetchTransactions();
@@ -601,6 +610,7 @@ export default function StockTransactionLedgerTable({ token }: StockTransactionL
               <option value="preset">⚡ Quick Presets</option>
               <option value="day">📅 Single Day</option>
               <option value="month">🗓️ Month-wise</option>
+              <option value="fy">📊 Financial Year</option>
               <option value="range">📆 Custom Range</option>
             </select>
 
@@ -689,6 +699,22 @@ export default function StockTransactionLedgerTable({ token }: StockTransactionL
                   Clear
                 </button>
               )}
+            </div>
+          )}
+
+          {dateMode === "fy" && (
+            <div className="flex items-center gap-2">
+              <span className="text-gray-500 font-medium">Financial Year (Apr - Mar):</span>
+              <select
+                value={selectedFy}
+                onChange={(e) => { setSelectedFy(e.target.value); setPage(1); }}
+                className="px-3 py-1.5 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl text-xs font-semibold text-gray-800 dark:text-gray-200 cursor-pointer"
+              >
+                <option value="">All Financial Years</option>
+                {financialYearOptions.map((opt) => (
+                  <option key={opt.value} value={opt.value}>{opt.label}</option>
+                ))}
+              </select>
             </div>
           )}
 

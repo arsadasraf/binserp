@@ -61,8 +61,18 @@ export const createInvoice = async (req, res) => {
       : "sales";
     const isNonInventoryInvoice = invoiceType === "jobwork" || invoiceType === "service";
 
-    if (!customer || customer === "" || !mongoose.Types.ObjectId.isValid(customer)) {
+    const resolvedPartyType = req.body.partyType === "vendor" ? "vendor" : "customer";
+    req.body.partyType = resolvedPartyType;
+    if (resolvedPartyType === "vendor") {
       req.body.customer = undefined;
+      if (!req.body.vendor || req.body.vendor === "" || !mongoose.Types.ObjectId.isValid(req.body.vendor)) {
+        req.body.vendor = undefined;
+      }
+    } else {
+      req.body.vendor = undefined;
+      if (!customer || customer === "" || !mongoose.Types.ObjectId.isValid(customer)) {
+        req.body.customer = undefined;
+      }
     }
 
     // Clean items payload

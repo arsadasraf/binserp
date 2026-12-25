@@ -512,6 +512,23 @@ export const executeMRBDisposition = asyncHandler(async (req, res) => {
   await withAcidTransaction(req, async (session) => {
     const sOpts = (extra = {}) => sessionOpts(session, extra);
 
+    const decrementRejectedStockSafely = async (matId, matCode, decQty) => {
+      const matchClauses = [];
+      if (matId) matchClauses.push({ materialId: matId });
+      if (matCode && String(matCode).trim()) matchClauses.push({ materialCode: String(matCode).trim() });
+      if (matchClauses.length === 0) return;
+
+      const Inventory = req.getModel("Inventory", inventorySchema);
+      const inv = await Inventory.findOneAndUpdate(
+        { company: companyId, $or: matchClauses },
+        { $inc: { rejectedStock: -Math.abs(Number(decQty) || 0) } },
+        sOpts({ new: true })
+      );
+      if (inv && Number(inv.rejectedStock) < 0) {
+        await Inventory.updateOne({ _id: inv._id }, { $set: { rejectedStock: 0 } }, sOpts());
+      }
+    };
+
   if (dispositionAction === "Added to Main Stock" || resolutionType === "ADD_TO_INVENTORY") {
     ticket.status = "Completed";
     ticket.dispositionAction = "Added to Main Stock";
@@ -522,66 +539,29 @@ export const executeMRBDisposition = asyncHandler(async (req, res) => {
     ticket.documentType = "MainStockCredit";
     ticket.documentNumber = await getNextDocNumber(MRBDisposition, companyId, "STK-CREDIT");
 
-    // 1. Decrement rejectedStock in Inventory
-    if (ticket.materialId) {
-      try {
-        const Inventory = req.getModel("Inventory", inventorySchema);
-        await Inventory.findOneAndUpdate(
-          { company: companyId, $or: [{ materialId: ticket.materialId }, { materialCode: ticket.materialCode }] },
-          { $inc: { rejectedStock: -ticket.rejectedQuantity } }
-        );
-      } catch (invDecErr) {
-        console.warn("Could not decrement rejectedStock on Main Stock clearance:", invDecErr.message);
-      }
-    }
+    // 1. Safely decrement rejectedStock in Inventory (clamped >= 0)
+    await decrementRejectedStockSafely(ticket.materialId, ticket.materialCode, ticket.rejectedQuantity);
 
-    // 2. Add directly into Main Inventory Usable Stock (currentStock)
+    // 2. Add directly into Main Inventory Usable Stock (currentStock) — also logs REJECTION_CLEARED_TO_MAIN_STOCK atomically
     if (ticket.materialId) {
-      try {
-        await updateInventoryStock(
-          req,
-          ticket.materialId,
-          ticket.rejectedQuantity,
-          ticket.unit,
-          null,
-          {
-            isQCRelease: false,
-            itemType: (ticket.itemType === "Bought Out" || ticket.itemType === "BO") ? "BoughtOut" : ((ticket.itemType === "Consumable" || ticket.itemType === "ConsumableItem") ? "ConsumableItem" : ((ticket.itemType === "Component" || ticket.itemType === "inhouse") ? "Component" : (ticket.itemType === "Finished Goods" || ticket.itemType === "FG") ? "FinishedGoods" : "RawMaterial")),
-            transactionCategory: "REJECTION_CLEARED_TO_MAIN_STOCK",
-            referenceDocType: "STOCK_CREDIT",
-            referenceDocNumber: ticket.documentNumber,
-            purpose: `Cleared to Main Stock (${ticket.resolutionReasonCategory}: ${ticket.resolutionReason})`,
-            performedBy: req.user?._id,
-            performedByName: userName,
-          }
-        );
-      } catch (invRelErr) {
-        console.error("Error releasing rejected stock into main inventory:", invRelErr.message);
-      }
-    }
-
-    // 3. Log StockTransaction (INWARD)
-    try {
-      await recordStockTransaction(req, {
-        itemType: (ticket.itemType === "Bought Out" || ticket.itemType === "BO") ? "BoughtOut" : ((ticket.itemType === "Consumable" || ticket.itemType === "ConsumableItem") ? "ConsumableItem" : ((ticket.itemType === "Component" || ticket.itemType === "inhouse") ? "Component" : (ticket.itemType === "Finished Goods" || ticket.itemType === "FG") ? "FinishedGoods" : "RawMaterial")),
-        item: ticket.materialId,
-        itemName: ticket.materialName,
-        itemCode: ticket.materialCode,
-        category: ticket.itemType === "Bought Out" ? "BO" : (ticket.itemType === "Consumable" ? "Consumable" : (ticket.itemType === "Finished Goods" ? "FG" : "RM")),
-        movementType: "INWARD",
-        transactionCategory: "REJECTION_CLEARED_TO_MAIN_STOCK",
-        quantity: ticket.rejectedQuantity,
-        unit: ticket.unit,
-        sourceLocation: "Rejection Bay",
-        destinationLocation: "Main Store",
-        referenceDocType: "STOCK_CREDIT",
-        referenceDocNumber: ticket.documentNumber,
-        performedBy: req.user?._id,
-        performedByName: userName,
-        remarks: `Cleared to Main Stock (${ticket.resolutionReasonCategory}): ${ticket.resolutionReason}`,
-      });
-    } catch (stErr) {
-      console.error("Error recording Main Stock StockTransaction:", stErr.message);
+      await updateInventoryStock(
+        req,
+        ticket.materialId,
+        ticket.rejectedQuantity,
+        ticket.unit,
+        null,
+        {
+          isQCRelease: false,
+          itemType: (ticket.itemType === "Bought Out" || ticket.itemType === "BO") ? "BoughtOut" : ((ticket.itemType === "Consumable" || ticket.itemType === "ConsumableItem") ? "Consumable" : ((ticket.itemType === "Component" || ticket.itemType === "inhouse") ? "Component" : (ticket.itemType === "Finished Goods" || ticket.itemType === "FG") ? "FinishedGoods" : "RawMaterial")),
+          transactionCategory: "REJECTION_CLEARED_TO_MAIN_STOCK",
+          referenceDocType: "STOCK_CREDIT",
+          referenceDocNumber: ticket.documentNumber,
+          purpose: `Cleared to Main Stock (${ticket.resolutionReasonCategory}: ${ticket.resolutionReason})`,
+          performedBy: req.user?._id,
+          performedByName: userName,
+          session,
+        }
+      );
     }
 
   } else if (dispositionAction === "Return to Vendor" || resolutionType === "RETURN_TO_VENDOR") {
@@ -644,6 +624,7 @@ export const executeMRBDisposition = asyncHandler(async (req, res) => {
         performedBy: req.user?._id,
         performedByName: userName,
         remarks: `Return to Vendor (${ticket.returnDocType}: ${ticket.returnDocNumber}): ${ticket.resolutionReason}`,
+        session,
       });
     } catch (stErr) {
       console.error("Error recording RTV StockTransaction:", stErr.message);
@@ -728,16 +709,8 @@ export const executeMRBDisposition = asyncHandler(async (req, res) => {
       }
     }
 
-    // Decrement rejectedStock in Inventory if materialId exists
-    if (ticket.materialId) {
-      try {
-        const Inventory = req.getModel("Inventory", inventorySchema);
-        await Inventory.findOneAndUpdate(
-          { company: companyId, $or: [{ materialId: ticket.materialId }, { materialCode: ticket.materialCode }] },
-          { $inc: { rejectedStock: -ticket.rejectedQuantity } }
-        );
-      } catch (invErr) { }
-    }
+    // Decrement rejectedStock in Inventory safely (clamped >= 0)
+    await decrementRejectedStockSafely(ticket.materialId, ticket.materialCode, ticket.rejectedQuantity);
 
   } else if (dispositionAction === "Vendor Replacement") {
     ticket.status = "In Progress";
@@ -769,6 +742,7 @@ export const executeMRBDisposition = asyncHandler(async (req, res) => {
         performedBy: req.user?._id,
         performedByName: userName,
         remarks: `Dispatched for FOC Replacement (${ticket.documentNumber})`,
+        session,
       });
     } catch (stErr) {
       console.error("Error recording Replacement StockTransaction:", stErr.message);
@@ -804,18 +778,8 @@ export const executeMRBDisposition = asyncHandler(async (req, res) => {
       console.warn("Could not create DeliveryChallan for MRB replacement:", dcErr);
     }
 
-    // Decrement rejectedStock in Inventory because defective goods left the factory under Replacement DC
-    if (ticket.materialId) {
-      try {
-        const Inventory = req.getModel("Inventory", inventorySchema);
-        await Inventory.findOneAndUpdate(
-          { company: companyId, $or: [{ materialId: ticket.materialId }, { materialCode: ticket.materialCode }] },
-          { $inc: { rejectedStock: -ticket.rejectedQuantity } }
-        );
-      } catch (invErr) {
-        console.warn("Could not decrement rejectedStock on Replacement DC dispatch:", invErr.message);
-      }
-    }
+    // Decrement rejectedStock in Inventory safely because defective goods left the factory under Replacement DC
+    await decrementRejectedStockSafely(ticket.materialId, ticket.materialCode, ticket.rejectedQuantity);
 
   } else if (dispositionAction === "Internal Rework" || dispositionAction === "External Rework") {
     ticket.status = "In Progress";
@@ -896,10 +860,14 @@ export const executeMRBDisposition = asyncHandler(async (req, res) => {
         performedBy: req.user?._id,
         performedByName: userName,
         remarks: `Scrapped & Written Off (${ticket.documentNumber}): ${actionNotes || ticket.rejectionReason}`,
+        session,
       });
     } catch (stErr) {
       console.error("Error recording Scrap StockTransaction:", stErr.message);
     }
+
+    // Safely decrement rejectedStock in Inventory on Scrap Write-Off (clamped >= 0)
+    await decrementRejectedStockSafely(ticket.materialId, ticket.materialCode, ticket.rejectedQuantity);
 
   } else if (dispositionAction === "Accept on Deviation") {
     ticket.status = "Completed";
@@ -914,42 +882,29 @@ export const executeMRBDisposition = asyncHandler(async (req, res) => {
       usageConditions: concessionPayload?.usageConditions || "Use As Is",
     };
 
-    // 1. Decrement rejectedStock in Inventory because deviation accepts item into good inventory
-    if (ticket.materialId) {
-      try {
-        const Inventory = req.getModel("Inventory", inventorySchema);
-        await Inventory.findOneAndUpdate(
-          { company: companyId, $or: [{ materialId: ticket.materialId }, { materialCode: ticket.materialCode }] },
-          { $inc: { rejectedStock: -ticket.rejectedQuantity } }
-        );
-      } catch (invDecErr) {
-        console.warn("Could not decrement rejectedStock on Deviation Concession:", invDecErr.message);
-      }
-    }
+    // 1. Safely decrement rejectedStock in Inventory because deviation accepts item into good inventory
+    await decrementRejectedStockSafely(ticket.materialId, ticket.materialCode, ticket.rejectedQuantity);
 
     // 2. Add directly into Main Inventory Usable Stock (currentStock)
     if (ticket.materialId) {
-      try {
-        await updateInventoryStock(
-          req,
-          ticket.materialId,
-          ticket.rejectedQuantity,
-          ticket.unit,
-          null,
-          {
-            isQCRelease: false,
-            itemType: (ticket.itemType === "Bought Out" || ticket.itemType === "BO") ? "BoughtOut" : ((ticket.itemType === "Consumable" || ticket.itemType === "ConsumableItem") ? "ConsumableItem" : ((ticket.itemType === "Component" || ticket.itemType === "inhouse") ? "Component" : "RawMaterial")),
-            transactionCategory: "CONCESSION_RELEASE",
-            referenceDocType: "CONCESSION",
-            referenceDocNumber: ticket.documentNumber,
-            purpose: `Released to Main Stock on Deviation Concession (${ticket.documentNumber})`,
-            performedBy: req.user?._id,
-            performedByName: userName,
-          }
-        );
-      } catch (invRelErr) {
-        console.error("Error releasing Concession stock into main inventory:", invRelErr.message);
-      }
+      await updateInventoryStock(
+        req,
+        ticket.materialId,
+        ticket.rejectedQuantity,
+        ticket.unit,
+        null,
+        {
+          isQCRelease: false,
+          itemType: (ticket.itemType === "Bought Out" || ticket.itemType === "BO") ? "BoughtOut" : ((ticket.itemType === "Consumable" || ticket.itemType === "ConsumableItem") ? "Consumable" : ((ticket.itemType === "Component" || ticket.itemType === "inhouse") ? "Component" : "RawMaterial")),
+          transactionCategory: "CONCESSION_RELEASE",
+          referenceDocType: "CONCESSION",
+          referenceDocNumber: ticket.documentNumber,
+          purpose: `Released to Main Stock on Deviation Concession (${ticket.documentNumber})`,
+          performedBy: req.user?._id,
+          performedByName: userName,
+          session,
+        }
+      );
     }
   }
 
