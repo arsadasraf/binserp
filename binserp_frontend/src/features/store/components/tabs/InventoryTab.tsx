@@ -102,15 +102,21 @@ export default function InventoryTab({ storeData, token, masterTab, setMasterTab
         return inv;
     }, [data, inventoryList]);
 
-    // Filtered master raw materials list (combines rawMaterials + materials)
+    // Filtered master raw materials list (combines rawMaterials + legacy RmBoItem, deduped by _id AND normalized name)
     const effectiveRmList = useMemo(() => {
         const list: any[] = [];
         const seenIds = new Set<string>();
+        const seenNames = new Set<string>();
+        const normName = (n: any) => String(n || '').trim().replace(/\s+/g, ' ').toLowerCase();
 
         if (Array.isArray(rawMaterials) && rawMaterials.length > 0) {
             rawMaterials.forEach((m: any) => {
-                if (m && m._id && !seenIds.has(String(m._id))) {
-                    seenIds.add(String(m._id));
+                if (!m || !m._id) return;
+                const idKey = String(m._id);
+                const nameKey = normName(m.name);
+                if (!seenIds.has(idKey)) {
+                    seenIds.add(idKey);
+                    if (nameKey) seenNames.add(nameKey);
                     list.push(m);
                 }
             });
@@ -123,8 +129,12 @@ export default function InventoryTab({ storeData, token, masterTab, setMasterTab
                     return type !== 'bought out' && type !== 'bo';
                 })
                 .forEach((m: any) => {
-                    if (m && m._id && !seenIds.has(String(m._id))) {
-                        seenIds.add(String(m._id));
+                    if (!m || !m._id) return;
+                    const idKey = String(m._id);
+                    const nameKey = normName(m.name);
+                    if (!seenIds.has(idKey) && (!nameKey || !seenNames.has(nameKey))) {
+                        seenIds.add(idKey);
+                        if (nameKey) seenNames.add(nameKey);
                         list.push(m);
                     }
                 });
@@ -133,15 +143,21 @@ export default function InventoryTab({ storeData, token, masterTab, setMasterTab
         return list;
     }, [rawMaterials, materials]);
 
-    // Filtered master bought-out list (combines boughtOuts + materials)
+    // Filtered master bought-out list (combines boughtOuts + legacy RmBoItem, deduped by _id AND normalized name)
     const effectiveBoList = useMemo(() => {
         const list: any[] = [];
         const seenIds = new Set<string>();
+        const seenNames = new Set<string>();
+        const normName = (n: any) => String(n || '').trim().replace(/\s+/g, ' ').toLowerCase();
 
         if (Array.isArray(boughtOuts) && boughtOuts.length > 0) {
             boughtOuts.forEach((m: any) => {
-                if (m && m._id && !seenIds.has(String(m._id))) {
-                    seenIds.add(String(m._id));
+                if (!m || !m._id) return;
+                const idKey = String(m._id);
+                const nameKey = normName(m.name);
+                if (!seenIds.has(idKey)) {
+                    seenIds.add(idKey);
+                    if (nameKey) seenNames.add(nameKey);
                     list.push(m);
                 }
             });
@@ -154,8 +170,12 @@ export default function InventoryTab({ storeData, token, masterTab, setMasterTab
                     return type === 'bought out' || type === 'bo';
                 })
                 .forEach((m: any) => {
-                    if (m && m._id && !seenIds.has(String(m._id))) {
-                        seenIds.add(String(m._id));
+                    if (!m || !m._id) return;
+                    const idKey = String(m._id);
+                    const nameKey = normName(m.name);
+                    if (!seenIds.has(idKey) && (!nameKey || !seenNames.has(nameKey))) {
+                        seenIds.add(idKey);
+                        if (nameKey) seenNames.add(nameKey);
                         list.push(m);
                     }
                 });

@@ -6,6 +6,7 @@ import {
   getMRPPlanById,
   deleteMRPPlan,
   updateMRPPlan,
+  updateMRPPlanName,
   updateMRPPlanStatus,
   updateMRPTargetExpense,
   updateMRPRequirementItemStatus,
@@ -95,6 +96,10 @@ router.route("/plan/:id/target-expense")
 
 router.route("/plan/:id/status")
   .put(updateMRPPlanStatus);
+
+router.route("/plan/:id/name")
+  .patch(updateMRPPlanName)
+  .put(updateMRPPlanName);
 
 // Legacy MRP Routes
 router.route("/")

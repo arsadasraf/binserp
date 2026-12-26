@@ -37,7 +37,11 @@ export function calculateMRPLockStatus(plan: any, currentTime: number = Date.now
     plan.ppcStatus === 'Sent'
   );
 
-  const canEdit = !isExpired && !hasTransactions;
+  const isClosed = plan?.status === 'Completed' || plan?.status === 'Cancelled';
+
+  // Edit follows the company Time-Lock Policy (e.g. Unlimited or 24h) and remains allowed after POs/transactions
+  // as long as the plan is not Completed/Cancelled. Delete is strictly blocked once any transaction occurs.
+  const canEdit = !isExpired && !isClosed;
   const canDelete = !isExpired && !hasTransactions;
 
   return {
@@ -47,6 +51,7 @@ export function calculateMRPLockStatus(plan: any, currentTime: number = Date.now
     isImmediatelyLocked,
     isExpired,
     is24hExpired: isExpired,
+    isClosed,
     countdownText,
     hasTransactions,
     canEdit,

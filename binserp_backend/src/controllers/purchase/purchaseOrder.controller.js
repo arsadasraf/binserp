@@ -5,6 +5,7 @@ import { ApiError } from "../../utils/ApiError.js";
 import { ApiResponse } from "../../utils/ApiResponse.js";
 import { checkTimeLockGovernance } from "../../utils/timeLockGovernance.js";
 import { syncMRPPlanFinancials } from "./mrpPlan.controller.js";
+import { enrichDocsWithMrpPlanNames } from "../../utils/mrpPlanNameEnricher.js";
 import { computeDualUomLinePricing, computePOTaxAndGrandTotals } from "../../utils/dualUomHelper.js";
 import { reconcileOutwardPOs } from "../../services/outwardPoReconciler.service.js";
 
@@ -570,7 +571,8 @@ export const getAllPOs = asyncHandler(async (req, res) => {
     return poObj;
   });
 
-  res.status(200).json({ pos: posWithVendorName, data: posWithVendorName, count: pos.length });
+  const enrichedPos = await enrichDocsWithMrpPlanNames(req, companyId, posWithVendorName);
+  res.status(200).json({ pos: enrichedPos, data: enrichedPos, count: pos.length });
 });
 
 export const getVendorActivePOs = asyncHandler(async (req, res) => {

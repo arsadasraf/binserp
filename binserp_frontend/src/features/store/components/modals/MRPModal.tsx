@@ -51,6 +51,7 @@ interface FGRow {
     fgItemCode: string;
     description: string;
     quantity: number;
+    receivedQuantity?: number;
     unit: string;
     sellingPrice?: number;
     totalPrice?: number;
@@ -190,6 +191,7 @@ export default function MRPModal({ isOpen, onClose, onSuccess, token, initialDat
 
     // Form State
     const [mrpNumber, setMrpNumber] = useState('');
+    const [planName, setPlanName] = useState('');
     const [selectedCustomerId, setSelectedCustomerId] = useState('');
     const [customerName, setCustomerName] = useState('');
     const [selectedPOId, setSelectedPOId] = useState('');
@@ -785,6 +787,7 @@ export default function MRPModal({ isOpen, onClose, onSuccess, token, initialDat
                     setSelectedMultiPoIds(preselectedPoIds);
                 }
                 setMrpNumber(initialData.mrpNumber || '');
+                setPlanName(initialData.planName || '');
                 setSelectedCustomerId(initialData.customer || '');
                 setCustomerName(initialData.customerName || '');
                 setCustomerSearch(initialData.customerName || '');
@@ -828,6 +831,7 @@ export default function MRPModal({ isOpen, onClose, onSuccess, token, initialDat
                             fgItemCode: f.fgItemCode || f.fgItem?.code || '',
                             description: f.description || '',
                             quantity: Number(f.quantity) || 1,
+                            receivedQuantity: Number(f.receivedQuantity) || 0,
                             unit: f.unit || 'PCS',
                             sellingPrice: Number(f.sellingPrice) || 0,
                             totalPrice: Number(f.totalPrice) || Math.round((Number(f.quantity) || 1) * (Number(f.sellingPrice) || 0) * 100) / 100,
@@ -854,6 +858,7 @@ export default function MRPModal({ isOpen, onClose, onSuccess, token, initialDat
                 const dateStr = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`;
                 const randomSuffix = Math.floor(1000 + Math.random() * 9000);
                 setMrpNumber(`MRP-BATCH-${dateStr}-${randomSuffix}`);
+                setPlanName('');
                 setSelectedCustomerId('');
                 setCustomerName('');
                 setCustomerSearch('');
@@ -872,6 +877,7 @@ export default function MRPModal({ isOpen, onClose, onSuccess, token, initialDat
                 const dateStr = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`;
                 const randomSuffix = Math.floor(1000 + Math.random() * 9000);
                 setMrpNumber(`MRP-${dateStr}-${randomSuffix}`);
+                setPlanName('');
                 setSelectedCustomerId('');
                 setCustomerName('');
                 setCustomerSearch('');
@@ -1598,6 +1604,15 @@ export default function MRPModal({ isOpen, onClose, onSuccess, token, initialDat
     };
 
     const handleRemoveRow = (index: number) => {
+        const targetRow = fgRows[index];
+        if (targetRow && Number(targetRow.receivedQuantity || 0) > 0) {
+            Swal.fire({
+                icon: 'warning',
+                title: 'Cannot Remove Received FG Item',
+                text: `"${targetRow.fgItemName || 'This FG item'}" already has ${targetRow.receivedQuantity} ${targetRow.unit || 'PCS'} received via FG GRN and cannot be removed from this MRP.`
+            });
+            return;
+        }
         if (fgRows.length <= 1) {
             setFgRows([
                 {
@@ -1728,6 +1743,7 @@ export default function MRPModal({ isOpen, onClose, onSuccess, token, initialDat
             const validMultiPoIds = selectedMultiPoIds.filter(isHexId);
             const payload: any = {
                 mrpNumber,
+                planName: planName.trim(),
                 isConsolidated,
                 targetDate,
                 remarks,
@@ -1823,6 +1839,19 @@ export default function MRPModal({ isOpen, onClose, onSuccess, token, initialDat
 
                 {/* Form Body */}
                 <form onSubmit={handleSubmit} className="p-3.5 sm:p-6 overflow-y-auto flex-1 space-y-4 sm:space-y-5">
+                    {/* Post-PO Edit Notice Banner */}
+                    {initialData && (initialData.hasTransactions || Number(initialData.linkedPOCount || 0) > 0 || (initialData.fgItems || []).some((f: any) => Number(f.receivedQuantity || 0) > 0)) && (
+                        <div className="flex items-start gap-2.5 p-3.5 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-200 text-xs">
+                            <AlertTriangle size={16} className="text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                            <div>
+                                <div className="font-extrabold">Editing Active MRP with Linked Transactions{Number(initialData.linkedPOCount || 0) > 0 ? ` (${initialData.linkedPOCount} Linked PO${Number(initialData.linkedPOCount) > 1 ? 's' : ''})` : ''}</div>
+                                <p className="text-[11px] text-amber-800/90 dark:text-amber-300/90 mt-0.5 leading-relaxed">
+                                    Existing Purchase Orders, GRNs, and received FG quantities will stay linked and untouched. RM/BO shortages and budget metrics will recalculate automatically. FG items with received GRN quantities cannot be removed or reduced below their received quantity.
+                                </p>
+                            </div>
+                        </div>
+                    )}
+
                     {/* Plan Mode Switcher: Single Customer PO vs Consolidated Multi-PO */}
                     <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 bg-slate-100/90 dark:bg-slate-850 p-2 sm:p-2.5 rounded-2xl border border-slate-200 dark:border-slate-800">
                         <div className="flex items-center gap-1.5 p-1 bg-white dark:bg-slate-900 rounded-xl border border-slate-200/80 dark:border-slate-750 shadow-2xs">
@@ -1879,6 +1908,32 @@ export default function MRPModal({ isOpen, onClose, onSuccess, token, initialDat
                                 <span>Batch Mode: Combines multiple customer orders into a single consolidated purchase demand.</span>
                             </div>
                         )}
+                    </div>
+
+                    {/* MRP Plan Name (Optional, Editable Anytime) */}
+                    <div className="bg-white dark:bg-slate-900/70 p-3.5 rounded-2xl border border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center gap-3">
+                        <div className="sm:w-56 shrink-0">
+                            <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
+                                MRP Plan Name <span className="text-[10px] font-medium text-slate-400">(Optional)</span>
+                            </label>
+                            <p className="text-[10.5px] text-slate-400 dark:text-slate-500 mt-0.5">
+                                Shown everywhere before MRP number. Editable anytime.
+                            </p>
+                        </div>
+                        <div className="flex-1 flex items-center gap-2">
+                            <input
+                                type="text"
+                                value={planName}
+                                onChange={(e) => setPlanName(e.target.value)}
+                                placeholder="e.g., April Export Batch, Siemens Panel Lot, Urgent Spares..."
+                                className="w-full px-3 py-2 text-xs sm:text-sm font-semibold rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent transition-all shadow-2xs"
+                            />
+                            {mrpNumber && (
+                                <span className="hidden md:inline-flex items-center px-2.5 py-2 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 font-mono text-[11px] font-bold whitespace-nowrap shrink-0">
+                                    {mrpNumber}
+                                </span>
+                            )}
+                        </div>
                     </div>
 
                     {/* Top Bar: Customer Search & Open PO Quick Selector (Single Mode) */}

@@ -6,6 +6,7 @@ import { storePrefixSchema } from "../../models/store/index.js";
 import { componentSchema, jobSchema, processSchema } from "../../models/ppc/index.js";
 import { userSchema } from "../../models/user/index.js";
 import { uploadOnS3, deleteFromS3, signPhotos } from "../../utils/s3.js";
+import { enrichDocsWithMrpPlanNames } from "../../utils/mrpPlanNameEnricher.js";
 import fs from 'fs';
 import path from 'path';
 
@@ -136,6 +137,8 @@ export const getAllJobWorkChallans = async (req, res) => {
     } catch (poErr) {
       console.warn("JobWork Challans PO enrichment warning:", poErr.message);
     }
+
+    enrichedChallans = await enrichDocsWithMrpPlanNames(req, companyId, enrichedChallans);
 
     res.status(200).json({ challans: enrichedChallans });
   } catch (error) {

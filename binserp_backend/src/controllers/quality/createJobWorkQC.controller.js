@@ -141,6 +141,12 @@ export const createJobWorkQC = asyncHandler(async (req, res) => {
       }
     }
 
+    const jwHasSec = Boolean(req.body.hasSecondaryUnit && req.body.secondaryUnit);
+    const jwSecUnit = jwHasSec ? String(req.body.secondaryUnit).trim() : "";
+    const jwConv = Number(req.body.conversionFactor) || 1;
+    const jwPriUnit = unit || "PCS";
+    const jwSelUnit = String(req.body.selectedUnit || jwPriUnit).trim();
+
     const createdArr = await JobWorkQC.create([{
       company: companyId,
       jobWorkChallanId,
@@ -157,7 +163,11 @@ export const createJobWorkQC = asyncHandler(async (req, res) => {
       itemType: (itemType || "fg").toLowerCase(),
       processType: processType || "Conversion / Machining",
       jobWorkType: resolvedJobWorkType,
-      unit: unit || "PCS",
+      unit: jwPriUnit,
+      selectedUnit: jwSelUnit,
+      hasSecondaryUnit: jwHasSec,
+      secondaryUnit: jwSecUnit,
+      conversionFactor: jwConv,
       quantitySent: Number(quantitySent) || 0,
       receivedQuantity: recQtyNum,
       inspectedQuantity: Number(inspectedQuantity) || processedQtyNum || recQtyNum,
@@ -165,6 +175,10 @@ export const createJobWorkQC = asyncHandler(async (req, res) => {
       rejectedQuantity: rejectedQtyNum,
       reworkQuantity: reworkQtyNum,
       scrapQuantity: scrapQtyNum,
+      secondaryReceivedQuantity: jwHasSec ? parseFloat((recQtyNum * jwConv).toFixed(4)) : 0,
+      secondaryAcceptedQuantity: jwHasSec ? parseFloat((acceptedQtyNum * jwConv).toFixed(4)) : 0,
+      secondaryRejectedQuantity: jwHasSec ? parseFloat((rejectedQtyNum * jwConv).toFixed(4)) : 0,
+      secondaryReworkQuantity: jwHasSec ? parseFloat((reworkQtyNum * jwConv).toFixed(4)) : 0,
       inspectionResults: Array.isArray(inspectionResults) ? inspectionResults : [],
       overallStatus: overallStatus || (rejectedQtyNum > 0 ? (acceptedQtyNum > 0 ? "Conditional" : "Rejected") : (reworkQtyNum > 0 ? "Rework" : "Accepted")),
       certificateNumber: certNumber,

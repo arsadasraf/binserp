@@ -13,6 +13,7 @@ import QuickItemMasterModal from './QuickItemMasterModal';
 import QuickVendorMasterModal from './QuickVendorMasterModal';
 import { apiGet } from '@/src/lib/api';
 import { computeDualUomLinePricing, syncQuantities, switchRateUnit, computePOTaxAndGrandTotals } from '@/src/utils/dualUomHelper';
+import { formatMrpDisplay } from '@/src/utils/mrpDisplayHelper';
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000';
 
@@ -529,7 +530,7 @@ export default function POModal({
             })
             .map((p: any) => ({
                 value: p.mrpNumber || String(p._id),
-                label: `${p.mrpNumber} — ${p.customerName || 'Internal Demand'} (${p.status || 'Active'})`,
+                label: `${formatMrpDisplay(p)} — ${p.customerName || 'Internal Demand'} (${p.status || 'Active'})`,
                 planId: String(p._id),
                 mrpNumber: p.mrpNumber
             }));
@@ -611,14 +612,47 @@ export default function POModal({
     // Unified All-Item Lookup Map (RM + BO + Consumable + FG) & Badged Searchable Options
     const effectiveFgList = useMemo(() => {
         const merged = [...fgItemsList, ...(inHouseItems || [])];
-        const seen = new Set<string>();
+        const seenIds = new Set<string>();
+        const seenNames = new Set<string>();
+        const activeIds = new Set(
+            (materialEntries || []).map((it: any) => (it?.material ? String(it.material) : '')).filter(Boolean)
+        );
         return merged.filter((item: any) => {
             const id = (item?._id || item?.id)?.toString();
-            if (!id || seen.has(id)) return false;
-            seen.add(id);
+            if (!id || seenIds.has(id)) return false;
+            const normName = String(item.name || item.componentName || '').trim().replace(/\s+/g, ' ').toLowerCase();
+            if (normName && seenNames.has(normName) && !activeIds.has(id)) return false;
+            seenIds.add(id);
+            if (normName) seenNames.add(normName);
             return true;
         });
-    }, [fgItemsList, inHouseItems]);
+    }, [fgItemsList, inHouseItems, materialEntries]);
+
+    const dedupeCategoryOptions = (list: any[], fallbackLabel: string, badge: string) => {
+        const seenIds = new Set<string>();
+        const seenKeys = new Set<string>();
+        const activeIds = new Set(
+            (materialEntries || []).map((it: any) => (it?.material ? String(it.material) : '')).filter(Boolean)
+        );
+        const result: any[] = [];
+        (list || []).forEach((item: any) => {
+            const id = String(item?._id || item?.id || '');
+            if (!id || seenIds.has(id)) return;
+            const nameRaw = String(item.name || item.componentName || fallbackLabel).trim();
+            const descRaw = String(item.description || item.descriptions || '').trim();
+            const key = `${nameRaw.replace(/\s+/g, ' ').toLowerCase()}||${descRaw.replace(/\s+/g, ' ').toLowerCase()}`;
+            if (seenKeys.has(key) && !activeIds.has(id)) return;
+            seenIds.add(id);
+            seenKeys.add(key);
+            result.push({
+                value: id,
+                label: `${nameRaw}${descRaw ? ` — ${descRaw}` : ''}`,
+                description: descRaw,
+                badge,
+            });
+        });
+        return result;
+    };
 
     const allItemsById = useMemo(() => {
         const map = new Map<string, { item: any; resolvedType: POItemCategoryType }>();
@@ -641,41 +675,13 @@ export default function POModal({
         return map;
     }, [rawMaterialsList, boughtOutsList, consumablesList, effectiveFgList]);
 
-    const rmOptions = useMemo(() => {
-        return rawMaterialsList.map(item => ({
-            value: String(item._id),
-            label: `${item.name || 'Raw Material'}${item.description || item.descriptions ? ` — ${item.description || item.descriptions}` : ''}`,
-            description: item.description || item.descriptions || '',
-            badge: 'RM',
-        }));
-    }, [rawMaterialsList]);
+    const rmOptions = useMemo(() => dedupeCategoryOptions(rawMaterialsList, 'Raw Material', 'RM'), [rawMaterialsList, materialEntries]);
 
-    const boOptions = useMemo(() => {
-        return boughtOutsList.map(item => ({
-            value: String(item._id),
-            label: `${item.name || 'Bought Out'}${item.description || item.descriptions ? ` — ${item.description || item.descriptions}` : ''}`,
-            description: item.description || item.descriptions || '',
-            badge: 'BO',
-        }));
-    }, [boughtOutsList]);
+    const boOptions = useMemo(() => dedupeCategoryOptions(boughtOutsList, 'Bought Out', 'BO'), [boughtOutsList, materialEntries]);
 
-    const consumableOptions = useMemo(() => {
-        return consumablesList.map(item => ({
-            value: String(item._id),
-            label: `${item.name || 'Consumable'}${item.description || item.descriptions ? ` — ${item.description || item.descriptions}` : ''}`,
-            description: item.description || item.descriptions || '',
-            badge: 'Consumable',
-        }));
-    }, [consumablesList]);
+    const consumableOptions = useMemo(() => dedupeCategoryOptions(consumablesList, 'Consumable', 'Consumable'), [consumablesList, materialEntries]);
 
-    const fgOptions = useMemo(() => {
-        return effectiveFgList.map((item: any) => ({
-            value: String(item._id || item.id),
-            label: `${item.name || item.componentName || 'Finished Good'}${item.description || item.descriptions ? ` — ${item.description || item.descriptions}` : ''}`,
-            description: item.description || item.descriptions || '',
-            badge: 'FG',
-        })).filter((o: any) => o.value);
-    }, [effectiveFgList]);
+    const fgOptions = useMemo(() => dedupeCategoryOptions(effectiveFgList, 'Finished Good', 'FG'), [effectiveFgList, materialEntries]);
 
     // Unified options across ALL 4 types (RM, BO, Consumable, FG) with the active PO category listed first
     const currentOptionsToUse = useMemo(() => {
@@ -1563,7 +1569,11 @@ export default function POModal({
                                 <SearchableSelect
                                     options={mrpPlanOptions}
                                     value={mrpNumber}
-                                    displayLabel={mrpNumber ? `${mrpNumber}${mrpPlanList.find(p => p.mrpNumber === mrpNumber)?.customerName ? ` — ${mrpPlanList.find(p => p.mrpNumber === mrpNumber)?.customerName}` : ''}` : undefined}
+                                    displayLabel={mrpNumber ? (() => {
+                                        const matched = mrpPlanList.find(p => p.mrpNumber === mrpNumber);
+                                        const label = matched ? formatMrpDisplay(matched) : mrpNumber;
+                                        return `${label}${matched?.customerName ? ` (${matched.customerName})` : ''}`;
+                                    })() : undefined}
                                     allowCustom={true}
                                     onCreateCustom={(typedQuery) => {
                                         setMrpNumber(typedQuery);

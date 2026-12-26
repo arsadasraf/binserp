@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useMemo } from 'react';
 import { useRouter } from 'next/navigation';
+import { formatMrpDisplay } from '@/src/utils/mrpDisplayHelper';
 import { 
   Layers, 
   Search, 
@@ -1718,8 +1719,8 @@ export default function WipInventoryTab({
                                                         <div className="w-7 h-7 rounded-lg bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0 group-hover:bg-indigo-600 group-hover:text-white transition-colors">
                                                             <Boxes size={14} />
                                                         </div>
-                                                        <span className="font-mono font-black text-slate-900 dark:text-white text-xs group-hover:text-indigo-600 transition-colors">
-                                                            {bucket.mrpNumber}
+                                                        <span className="font-black text-slate-900 dark:text-white text-xs group-hover:text-indigo-600 transition-colors">
+                                                            {formatMrpDisplay(bucket) || bucket.mrpNumber}
                                                         </span>
                                                     </div>
                                                 </td>
@@ -1866,8 +1867,8 @@ export default function WipInventoryTab({
                                                 </td>
                                                 <td className="px-5 py-3.5">
                                                     {tx.mrpNumber ? (
-                                                        <span className="font-mono font-bold text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/80 px-2 py-0.5 rounded border border-indigo-200 dark:border-indigo-800">
-                                                            {tx.mrpNumber}
+                                                        <span className="font-bold text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/80 px-2 py-0.5 rounded border border-indigo-200 dark:border-indigo-800 inline-block max-w-[200px] truncate" title={formatMrpDisplay(tx) || tx.mrpNumber}>
+                                                            {formatMrpDisplay(tx) || tx.mrpNumber}
                                                         </span>
                                                     ) : (
                                                         <span className="text-slate-400 italic">Direct Store Issue</span>

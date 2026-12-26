@@ -15,6 +15,7 @@ import JobWorkPreviewModal from '../modals/JobWorkPreviewModal';
 import JobWorkPOModal from '../modals/JobWorkPOModal';
 import { useStoreApprovalSettings } from '@/src/hooks/useStoreApprovalSettings';
 import RejectionReworkHub from './RejectionReworkHub';
+import { formatMrpDisplay } from '@/src/utils/mrpDisplayHelper';
 
 import { apiGet, apiDelete } from '@/src/lib/api';
 import { generateDocument } from '@/src/utils/documentHelper';
@@ -506,6 +507,7 @@ export default function JobWorkStore({
                 isSpaceFreeMatch((c as any).poNumber, term) ||
                 isSpaceFreeMatch(c.vendor?.name, term) ||
                 isSpaceFreeMatch(c.mrpNumber, term) ||
+                isSpaceFreeMatch((c as any).mrpPlanName, term) ||
                 (c.items || []).some((it: any) =>
                     isSpaceFreeMatch(it.itemName, term) ||
                     isSpaceFreeMatch(it.description, term) ||
@@ -2324,8 +2326,8 @@ export default function JobWorkStore({
                                                             </button>
                                                         )}
                                                         {challan.mrpNumber && (
-                                                            <span className="px-2 py-0.5 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 rounded text-[11px] font-mono font-bold">
-                                                                MRP: {challan.mrpNumber}
+                                                            <span className="px-2 py-0.5 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 rounded text-[11px] font-bold max-w-[200px] truncate" title={`MRP: ${formatMrpDisplay(challan)}`}>
+                                                                MRP: {formatMrpDisplay(challan)}
                                                             </span>
                                                         )}
                                                         {!(challan as any).poNumber && !challan.mrpNumber && (
@@ -2629,8 +2631,8 @@ export default function JobWorkStore({
                                                 )}
                                             </div>
                                             {challan.mrpNumber && (
-                                                <span className="text-[10px] font-mono font-semibold text-slate-500">
-                                                    MRP: {challan.mrpNumber}
+                                                <span className="text-[10px] font-semibold text-slate-500 truncate max-w-[180px]" title={`MRP: ${formatMrpDisplay(challan)}`}>
+                                                    MRP: {formatMrpDisplay(challan)}
                                                 </span>
                                             )}
                                             {(challan as any).poNumber && (

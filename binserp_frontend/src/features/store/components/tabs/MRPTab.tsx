@@ -56,6 +56,52 @@ export default function MRPTab({ token: propToken, onError, onSuccess }: MRPTabP
   const [mrpPlans, setMrpPlans] = useState<any[]>([]);
   const [selectedDemandPlan, setSelectedDemandPlan] = useState<any | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
+  const [editingNamePlanId, setEditingNamePlanId] = useState<string | null>(null);
+  const [editingNameDraft, setEditingNameDraft] = useState<string>('');
+  const [savingPlanName, setSavingPlanName] = useState<boolean>(false);
+
+  const handleStartRenamePlan = (plan: any, e?: React.MouseEvent) => {
+    if (e) e.stopPropagation();
+    setEditingNamePlanId(String(plan._id));
+    setEditingNameDraft(plan.planName || '');
+  };
+
+  const handleCancelRenamePlan = (e?: React.MouseEvent) => {
+    if (e) e.stopPropagation();
+    setEditingNamePlanId(null);
+    setEditingNameDraft('');
+  };
+
+  const handleSavePlanName = async (planId: string, e?: React.MouseEvent | React.KeyboardEvent) => {
+    if (e) e.stopPropagation();
+    const token = propToken || getSessionAuthFlag() || '';
+    if (!token || !planId || savingPlanName) return;
+    try {
+      setSavingPlanName(true);
+      const trimmed = editingNameDraft.trim();
+      const res = await apiPut(`/api/purchase/mrp/plan/${planId}/name`, { planName: trimmed }, token);
+      const updatedName = res?.mrpPlan?.planName ?? trimmed;
+      setMrpPlans((prev) =>
+        prev.map((p) => (String(p._id) === String(planId) ? { ...p, planName: updatedName } : p))
+      );
+      if (selectedDemandPlan && String(selectedDemandPlan._id) === String(planId)) {
+        setSelectedDemandPlan((prev: any) => (prev ? { ...prev, planName: updatedName } : prev));
+      }
+      if (selectedPlanForDetails && String(selectedPlanForDetails._id) === String(planId)) {
+        setSelectedPlanForDetails((prev: any) => (prev ? { ...prev, planName: updatedName } : prev));
+      }
+      setEditingNamePlanId(null);
+      setEditingNameDraft('');
+      if (onSuccess) {
+        onSuccess(updatedName ? `MRP renamed to "${updatedName}"` : 'MRP Plan Name cleared');
+      }
+      window.dispatchEvent(new CustomEvent('mrpPlanUpdated', { detail: { planId, planName: updatedName } }));
+    } catch (err: any) {
+      Swal.fire('Rename Failed', err.message || 'Could not update MRP Plan Name', 'error');
+    } finally {
+      setSavingPlanName(false);
+    }
+  };
 
   // Linked Customer POs Popup Modal State
   const [isLinkedPoModalOpen, setIsLinkedPoModalOpen] = useState(false);
@@ -613,6 +659,7 @@ export default function MRPTab({ token: propToken, onError, onSuccess }: MRPTabP
       if (searchTerm && searchTerm.trim()) {
         const s = searchTerm.trim();
         const matchesSearch =
+          isSpaceFreeMatch(plan.planName, s) ||
           isSpaceFreeMatch(plan.mrpNumber, s) ||
           isSpaceFreeMatch(plan.customerName, s) ||
           isSpaceFreeMatch(plan.customerPoNumber, s) ||
@@ -2028,11 +2075,10 @@ export default function MRPTab({ token: propToken, onError, onSuccess }: MRPTabP
                               ) : null}
                             </button>
                           </th>
-                          <th className="p-3.5">MRP Number</th>
+                          <th className="p-3.5 min-w-[210px]">MRP Name & Number</th>
                           <th className="p-3.5">Customer & Order Ref</th>
                           <th className="p-3.5 text-center">Plan Date & User</th>
                           <th className="p-3.5 text-center">Committed Date</th>
-                          <th className="p-3.5 text-center">24h Window / Lock Status</th>
                           <th className="p-3.5">Finished Goods (FG) Demand</th>
                           <th className="p-3.5 text-center min-w-[160px]">Financials & Budget</th>
                           <th className="p-3.5 text-center">Total Order vs GRN Received</th>
@@ -2081,23 +2127,88 @@ export default function MRPTab({ token: propToken, onError, onSuccess }: MRPTabP
                                 </button>
                               </td>
 
-                              {/* MRP Number */}
-                              <td className="p-3.5">
-                                <div className="flex items-center gap-1.5 flex-wrap">
-                                  <span className="font-mono text-xs font-black text-indigo-600 bg-indigo-50 dark:bg-indigo-950/60 px-2.5 py-1 rounded-lg border border-indigo-200 dark:border-indigo-800">
-                                    {plan.mrpNumber}
-                                  </span>
-                                  {plan.isBOMOutdated && (
-                                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300 border border-amber-300 animate-pulse" title="Finished Goods BOM was modified in catalog. Click Sync BOM to update requirements.">
-                                      <RefreshCw size={9} /> BOM Changed
+                              {/* MRP Name & Number (Always Inline Editable) */}
+                              <td className="p-3.5" onClick={(e) => { if (editingNamePlanId === String(plan._id)) e.stopPropagation(); }}>
+                                {editingNamePlanId === String(plan._id) ? (
+                                  <div className="space-y-1.5" onClick={(e) => e.stopPropagation()}>
+                                    <div className="flex items-center gap-1">
+                                      <input
+                                        type="text"
+                                        autoFocus
+                                        value={editingNameDraft}
+                                        onChange={(e) => setEditingNameDraft(e.target.value)}
+                                        onKeyDown={(e) => {
+                                          if (e.key === 'Enter') handleSavePlanName(plan._id, e);
+                                          if (e.key === 'Escape') handleCancelRenamePlan(e as any);
+                                        }}
+                                        placeholder="Enter MRP Name..."
+                                        className="w-40 px-2 py-1 text-xs font-bold rounded-lg border border-indigo-400 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                                      />
+                                      <button
+                                        type="button"
+                                        disabled={savingPlanName}
+                                        onClick={(e) => handleSavePlanName(plan._id, e)}
+                                        className="p-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer disabled:opacity-50"
+                                        title="Save Name"
+                                      >
+                                        <Check size={12} />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={(e) => handleCancelRenamePlan(e)}
+                                        className="p-1 rounded-lg bg-slate-200 hover:bg-slate-300 dark:bg-slate-700 text-slate-700 dark:text-slate-200 cursor-pointer"
+                                        title="Cancel"
+                                      >
+                                        <X size={12} />
+                                      </button>
+                                    </div>
+                                    <span className="font-mono text-[10.5px] font-bold text-indigo-600 dark:text-indigo-400 block">
+                                      {plan.mrpNumber}
                                     </span>
-                                  )}
-                                  {plan.isConsolidated && (
-                                    <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300 border border-amber-200 dark:border-amber-800" title={`Consolidated from ${plan.customerPOs?.length || 'multiple'} Customer POs`}>
-                                      Consolidated ({plan.customerPOs?.length || 2} POs)
-                                    </span>
-                                  )}
-                                </div>
+                                  </div>
+                                ) : (
+                                  <div className="space-y-1">
+                                    <div className="flex items-center gap-1.5 group/name">
+                                      {plan.planName ? (
+                                        <span className="font-extrabold text-xs sm:text-[13px] text-slate-900 dark:text-white leading-snug line-clamp-1" title={plan.planName}>
+                                          {plan.planName}
+                                        </span>
+                                      ) : (
+                                        <button
+                                          type="button"
+                                          onClick={(e) => handleStartRenamePlan(plan, e)}
+                                          className="text-[11px] font-semibold italic text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 cursor-pointer transition-colors"
+                                          title="Click to give this MRP a custom name"
+                                        >
+                                          + Add MRP Name
+                                        </button>
+                                      )}
+                                      <button
+                                        type="button"
+                                        onClick={(e) => handleStartRenamePlan(plan, e)}
+                                        className="p-1 rounded-md text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-950/60 transition-colors cursor-pointer shrink-0"
+                                        title="Rename MRP Plan (editable anytime)"
+                                      >
+                                        <Edit2 size={11} />
+                                      </button>
+                                    </div>
+                                    <div className="flex items-center gap-1.5 flex-wrap">
+                                      <span className="font-mono text-[11px] font-black text-indigo-600 bg-indigo-50 dark:bg-indigo-950/60 px-2 py-0.5 rounded-lg border border-indigo-200 dark:border-indigo-800">
+                                        {plan.mrpNumber}
+                                      </span>
+                                      {plan.isBOMOutdated && (
+                                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300 border border-amber-300 animate-pulse" title="Finished Goods BOM was modified in catalog. Click Sync BOM to update requirements.">
+                                          <RefreshCw size={9} /> BOM Changed
+                                        </span>
+                                      )}
+                                      {plan.isConsolidated && (
+                                        <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300 border border-amber-200 dark:border-amber-800" title={`Consolidated from ${plan.customerPOs?.length || 'multiple'} Customer POs`}>
+                                          Consolidated ({plan.customerPOs?.length || 2} POs)
+                                        </span>
+                                      )}
+                                    </div>
+                                  </div>
+                                )}
                               </td>
 
                               {/* Customer & Order Ref */}
@@ -2181,31 +2292,6 @@ export default function MRPTab({ token: propToken, onError, onSuccess }: MRPTabP
                                   </div>
                                 ) : (
                                   <span className="text-slate-400 font-medium">-</span>
-                                )}
-                              </td>
-
-                              {/* Time-Lock Countdown Window / Lock Status */}
-                              <td className="p-3.5 text-center min-w-[170px]">
-                                {lockStatus.hasTransactions ? (
-                                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10.5px] font-bold bg-blue-50 text-blue-800 dark:bg-blue-950/60 dark:text-blue-300 border border-blue-200" title="Locked: Downstream transactions created against this MRP">
-                                    <ShieldCheck size={11} className="text-blue-600" /> Locked (Txns Active)
-                                  </span>
-                                ) : lockStatus.isImmediatelyLocked ? (
-                                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10.5px] font-bold bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400 border border-slate-200" title="Locked immediately upon creation by company policy">
-                                    <Lock size={11} /> Locked
-                                  </span>
-                                ) : lockStatus.isExpired ? (
-                                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10.5px] font-bold bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400 border border-slate-200" title={`Locked: ${getPolicyHours('mrpPlan')}h edit/delete window has expired`}>
-                                    <Clock size={11} /> Policy Expired ({getPolicyHours('mrpPlan')}h)
-                                  </span>
-                                ) : lockStatus.isUnlimited ? (
-                                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10.5px] font-mono font-extrabold bg-emerald-50 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-300 shadow-2xs" title="Unlimited edit/delete window by company policy">
-                                    <CheckCircle2 size={11} className="text-emerald-600" /> Unlimited
-                                  </span>
-                                ) : (
-                                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10.5px] font-mono font-extrabold bg-emerald-50 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-300 shadow-2xs">
-                                    <Clock size={11} className="animate-spin text-emerald-600" /> ⏳ {lockStatus.countdownText}
-                                  </span>
                                 )}
                               </td>
 
@@ -2400,8 +2486,8 @@ export default function MRPTab({ token: propToken, onError, onSuccess }: MRPTabP
                                         Swal.fire({
                                           icon: 'info',
                                           title: 'Editing Locked',
-                                          text: lockStatus.hasTransactions
-                                            ? `Cannot edit MRP Plan ${plan.mrpNumber}: Downstream transactions have already been initiated.`
+                                          text: lockStatus.isClosed
+                                            ? `Cannot edit MRP Plan ${plan.mrpNumber}: Plan is already ${plan.status}.`
                                             : hrs <= 0
                                             ? `Cannot edit MRP Plan ${plan.mrpNumber}: It is locked immediately upon creation by company policy.`
                                             : `Cannot edit MRP Plan ${plan.mrpNumber}: The ${hrs}-hour edit window has expired.`
@@ -2480,9 +2566,44 @@ export default function MRPTab({ token: propToken, onError, onSuccess }: MRPTabP
                               >
                                 {isCardSelected && <Check size={11} className="stroke-[3]" />}
                               </button>
-                              <span className="font-mono text-xs font-black text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-950/70 px-2.5 py-1 rounded-xl border border-indigo-200 dark:border-indigo-800">
-                                {plan.mrpNumber}
-                              </span>
+                              <div className="flex flex-col gap-0.5 min-w-0">
+                                {plan.planName && (
+                                  <span className="text-xs font-extrabold text-slate-900 dark:text-white truncate">
+                                    {plan.planName}
+                                  </span>
+                                )}
+                                <div className="flex items-center gap-1">
+                                  <span className="font-mono text-[11px] font-black text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-950/70 px-2 py-0.5 rounded-lg border border-indigo-200 dark:border-indigo-800">
+                                    {plan.mrpNumber}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      Swal.fire({
+                                        title: 'Rename MRP Plan',
+                                        input: 'text',
+                                        inputValue: plan.planName || '',
+                                        inputPlaceholder: 'Enter MRP Plan Name (e.g., April Export Batch)',
+                                        showCancelButton: true,
+                                        confirmButtonText: 'Save Name',
+                                      }).then(async (res) => {
+                                        if (res.isConfirmed) {
+                                          const token = propToken || getSessionAuthFlag() || '';
+                                          const trimmed = String(res.value || '').trim();
+                                          const apiRes = await apiPut(`/api/purchase/mrp/plan/${plan._id}/name`, { planName: trimmed }, token);
+                                          const updatedName = apiRes?.mrpPlan?.planName ?? trimmed;
+                                          setMrpPlans((prev) => prev.map((p) => (String(p._id) === String(plan._id) ? { ...p, planName: updatedName } : p)));
+                                        }
+                                      });
+                                    }}
+                                    className="p-1 rounded-md text-slate-400 hover:text-indigo-600 cursor-pointer"
+                                    title="Rename MRP Plan"
+                                  >
+                                    <Edit2 size={11} />
+                                  </button>
+                                </div>
+                              </div>
                               {plan.isBOMOutdated && (
                                 <span className="px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300 border border-amber-300 flex items-center gap-1 animate-pulse">
                                   <RefreshCw size={9} /> BOM Changed
@@ -2677,8 +2798,8 @@ export default function MRPTab({ token: propToken, onError, onSuccess }: MRPTabP
                                     Swal.fire({
                                       icon: 'info',
                                       title: 'Editing Locked',
-                                      text: lockStatus.hasTransactions
-                                        ? `Cannot edit MRP Plan ${plan.mrpNumber}: Downstream transactions have already been initiated.`
+                                      text: lockStatus.isClosed
+                                        ? `Cannot edit MRP Plan ${plan.mrpNumber}: Plan is already ${plan.status}.`
                                         : hrs <= 0
                                         ? `Cannot edit MRP Plan ${plan.mrpNumber}: It is locked immediately upon creation by company policy.`
                                         : `Cannot edit MRP Plan ${plan.mrpNumber}: The ${hrs}-hour edit window has expired.`
@@ -2764,9 +2885,58 @@ export default function MRPTab({ token: propToken, onError, onSuccess }: MRPTabP
                     <span>All Plans</span>
                   </button>
 
-                  <span className="px-2.5 py-1 bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 rounded-lg text-xs font-mono font-bold">
-                    {selectedDemandPlan.mrpNumber}
-                  </span>
+                  {editingNamePlanId === String(selectedDemandPlan._id) ? (
+                    <div className="flex items-center gap-1">
+                      <input
+                        type="text"
+                        autoFocus
+                        value={editingNameDraft}
+                        onChange={(e) => setEditingNameDraft(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') handleSavePlanName(selectedDemandPlan._id, e);
+                          if (e.key === 'Escape') handleCancelRenamePlan(e as any);
+                        }}
+                        placeholder="Enter MRP Name..."
+                        className="w-44 px-2 py-1 text-xs font-bold rounded-lg border border-indigo-400 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                      />
+                      <button
+                        type="button"
+                        disabled={savingPlanName}
+                        onClick={(e) => handleSavePlanName(selectedDemandPlan._id, e)}
+                        className="p-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer disabled:opacity-50"
+                        title="Save Name"
+                      >
+                        <Check size={12} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => handleCancelRenamePlan(e)}
+                        className="p-1 rounded-lg bg-slate-200 hover:bg-slate-300 dark:bg-slate-700 text-slate-700 dark:text-slate-200 cursor-pointer"
+                        title="Cancel"
+                      >
+                        <X size={12} />
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="flex items-center gap-1.5">
+                      {selectedDemandPlan.planName && (
+                        <span className="text-sm font-black text-slate-900 dark:text-white">
+                          {selectedDemandPlan.planName}
+                        </span>
+                      )}
+                      <span className="px-2.5 py-1 bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 rounded-lg text-xs font-mono font-bold">
+                        {selectedDemandPlan.mrpNumber}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={(e) => handleStartRenamePlan(selectedDemandPlan, e)}
+                        className="p-1 rounded-lg text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-950/60 transition-colors cursor-pointer"
+                        title="Rename MRP Plan (editable anytime)"
+                      >
+                        <Edit2 size={12} />
+                      </button>
+                    </div>
+                  )}
 
                   <span className={`px-2 py-0.5 rounded-md text-[11px] font-bold border ${
                     selectedDemandPlan.status === 'Completed' ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800' :
@@ -2990,8 +3160,8 @@ export default function MRPTab({ token: propToken, onError, onSuccess }: MRPTabP
                             Swal.fire({
                               icon: 'info',
                               title: 'Editing Locked',
-                              text: lockStatus.hasTransactions
-                                ? `Cannot edit MRP Plan ${selectedDemandPlan.mrpNumber}: Downstream transactions have already been initiated.`
+                              text: lockStatus.isClosed
+                                ? `Cannot edit MRP Plan ${selectedDemandPlan.mrpNumber}: Plan is already ${selectedDemandPlan.status}.`
                                 : hrs <= 0
                                 ? `Cannot edit MRP Plan ${selectedDemandPlan.mrpNumber}: It is locked immediately upon creation by company policy.`
                                 : `Cannot edit MRP Plan ${selectedDemandPlan.mrpNumber}: The ${hrs}-hour edit window has expired.`

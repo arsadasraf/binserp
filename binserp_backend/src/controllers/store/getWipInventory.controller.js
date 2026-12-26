@@ -318,6 +318,8 @@ export const getWipInventory = async (req, res) => {
           const firstFg = (plan.fgItems && plan.fgItems[0]) || {};
           mrpBucketMap.set(mrpKey, {
             mrpNumber: mrpNum,
+            planName: plan.planName || "",
+            mrpPlanName: plan.planName || "",
             mrpPlanId: plan._id,
             productName: firstFg.fgItemName || plan.remarks || "Finished Goods",
             orderQuantity: Number(firstFg.quantity) || 0,
@@ -1384,6 +1386,16 @@ export const getWipInventory = async (req, res) => {
         netPendingWipCount,
         status: finalStatus
       };
+    });
+
+    // Attach live MRP Plan Name to ledger transactions
+    allTransactionsLedger.forEach((tx) => {
+      if (tx.mrpNumber && !tx.mrpPlanName) {
+        const matchedPlan = mrpPlanByNum.get(String(tx.mrpNumber).trim().toLowerCase());
+        if (matchedPlan?.planName) {
+          tx.mrpPlanName = matchedPlan.planName;
+        }
+      }
     });
 
     // Sort transactions ledger newest first

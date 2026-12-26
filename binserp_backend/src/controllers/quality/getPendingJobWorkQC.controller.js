@@ -77,6 +77,14 @@ export const getPendingJobWorkQC = asyncHandler(async (req, res) => {
               }
             }
 
+            const retPrimaryUnit = matchedRet?.receivingUnit || matchedItem?.receivingUnit || matchedItem?.unit || "PCS";
+            const retHasSec = Boolean(matchedRet?.hasSecondaryUnit || matchedItem?.hasSecondaryUnit);
+            const retSecUnit = (matchedRet?.secondaryUnit || matchedItem?.secondaryUnit || "").trim();
+            const retConv = Number(matchedRet?.conversionFactor || matchedItem?.conversionFactor) || 1;
+            const retSelUnit = (matchedRet?.selectedUnit || matchedItem?.selectedUnit || retPrimaryUnit).trim();
+            const effRecvQty = remaining > 0 ? remaining : totalQty;
+            const retSecRecvQty = retHasSec && retSecUnit ? parseFloat((effRecvQty * retConv).toFixed(4)) : 0;
+
             pendingLots.push({
               sourceType: "JOBWORK_RECEIPT",
               jobWorkChallanId: jw._id,
@@ -101,9 +109,14 @@ export const getPendingJobWorkQC = asyncHandler(async (req, res) => {
               mrpNumber,
               mrpPlan,
               quantitySent: matchedItem?.quantitySent || totalQty,
-              receivedQuantity: remaining > 0 ? remaining : totalQty,
+              receivedQuantity: effRecvQty,
               totalReceivedQuantity: totalQty,
-              unit: matchedRet?.receivingUnit || matchedItem?.receivingUnit || matchedItem?.unit || "PCS"
+              unit: retPrimaryUnit,
+              selectedUnit: retSelUnit,
+              hasSecondaryUnit: retHasSec && Boolean(retSecUnit),
+              secondaryUnit: retSecUnit,
+              conversionFactor: retConv,
+              secondaryReceivedQuantity: retSecRecvQty,
             });
           }
         });
@@ -117,6 +130,11 @@ export const getPendingJobWorkQC = asyncHandler(async (req, res) => {
               const recQty = Number(ret.quantityReceived) || 0;
               if (recQty > 0) {
                 const retPartNo = ret.partNumber || ret.itemCode || ret.code || item.partNumber || item.itemCode || item.code || item.componentCode || "";
+                const retPriUnit = ret.receivingUnit || item.unit || "PCS";
+                const retHasSec = Boolean(ret.hasSecondaryUnit || item.hasSecondaryUnit);
+                const retSecUnit = (ret.secondaryUnit || item.secondaryUnit || "").trim();
+                const retConv = Number(ret.conversionFactor || item.conversionFactor) || 1;
+                const retSelUnit = (ret.selectedUnit || item.selectedUnit || retPriUnit).trim();
                 pendingLots.push({
                   sourceType: "JOBWORK_RETURNING_ITEM",
                   jobWorkChallanId: jw._id,
@@ -141,7 +159,12 @@ export const getPendingJobWorkQC = asyncHandler(async (req, res) => {
                   quantitySent: item.quantitySent || recQty,
                   receivedQuantity: recQty,
                   totalReceivedQuantity: recQty,
-                  unit: ret.receivingUnit || item.unit || "PCS"
+                  unit: retPriUnit,
+                  selectedUnit: retSelUnit,
+                  hasSecondaryUnit: retHasSec && Boolean(retSecUnit),
+                  secondaryUnit: retSecUnit,
+                  conversionFactor: retConv,
+                  secondaryReceivedQuantity: retHasSec && retSecUnit ? parseFloat((recQty * retConv).toFixed(4)) : 0,
                 });
               }
             });

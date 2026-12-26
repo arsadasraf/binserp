@@ -1,4 +1,5 @@
 import Swal from 'sweetalert2';
+import { humanizeErrorMessage } from '@/src/utils/errorDisplayHelper';
 
 /**
  * Returns dark-mode aware default styling options for SweetAlert2
@@ -163,7 +164,7 @@ export async function showWarningDialog(title: string, text: string): Promise<vo
   await Swal.fire({
     ...base,
     title,
-    text,
+    text: humanizeErrorMessage(text),
     icon: 'warning',
     confirmButtonColor: '#4f46e5',
     confirmButtonText: 'Understood'
@@ -178,7 +179,7 @@ export async function showErrorDialog(title: string, text: string): Promise<void
   await Swal.fire({
     ...base,
     title,
-    text,
+    text: humanizeErrorMessage(text),
     icon: 'error',
     confirmButtonColor: '#e11d48',
     confirmButtonText: 'Dismiss'

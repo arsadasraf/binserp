@@ -1,6 +1,6 @@
 import mongoose from "mongoose";
 import { mrpPlanSchema, purchaseOrderSchema, purchaseBillSchema, vendorPriceListSchema } from "../../models/purchase/index.js";
-import { bomSchema, inventorySchema, rmBoItemSchema, categorySchema, fgItemSchema, rawMaterialSchema, boughtOutSchema, storePrefixSchema, vendorSchema } from "../../models/store/index.js";
+import { bomSchema, inventorySchema, rmBoItemSchema, categorySchema, fgItemSchema, rawMaterialSchema, boughtOutSchema, storePrefixSchema, vendorSchema, materialRequestSchema, materialIssueSchema, jobWorkSchema, fgGRNSchema } from "../../models/store/index.js";
 import { incomingPOSchema, priceListSchema } from "../../models/sales/index.js";
 import { componentSchema } from "../../models/ppc/index.js";
 import { userSchema } from "../../models/user/index.js";
@@ -70,6 +70,7 @@ export const createMRPPlan = async (req, res) => {
     const companyId = getCompanyId(req);
     const {
       mrpNumber: customMrpNumber,
+      planName = "",
       customerPoNumber = "",
       customerPo,
       customerName = "",
@@ -1327,6 +1328,7 @@ export const createMRPPlan = async (req, res) => {
     const newPlan = await MRPPlan.create({
       company: companyId,
       mrpNumber,
+      planName: String(planName || "").trim(),
       customerPoNumber: displayPoNumber,
       customerPo: resolvedCustomerPOs.length === 1 ? toValidObjectId(resolvedCustomerPOs[0].customerPo) : undefined,
       customerName: displayCustomerName,
@@ -2003,7 +2005,8 @@ export const getAllMRPPlans = async (req, res) => {
         policyHours,
         is24hExpired: isExpired,
         isTimeLockExpired: isExpired,
-        canEdit: !isExpired && !hasTransactions,
+        isClosed: p.status === 'Completed' || p.status === 'Cancelled',
+        canEdit: !isExpired && p.status !== 'Completed' && p.status !== 'Cancelled',
         canDelete: !isExpired && !hasTransactions,
         createdByName: p.createdByName || p.createdBy?.name || p.createdBy?.username || p.createdBy?.email || "Planner",
         updatedByName: p.updatedByName || p.updatedBy?.name || p.updatedBy?.username || p.updatedBy?.email || ""
@@ -2337,7 +2340,8 @@ export const getMRPPlanById = async (req, res) => {
         policyHours,
         is24hExpired: isExpired,
         isTimeLockExpired: isExpired,
-        canEdit: !isExpired && !hasTransactions,
+        isClosed: p.status === 'Completed' || p.status === 'Cancelled',
+        canEdit: !isExpired && p.status !== 'Completed' && p.status !== 'Cancelled',
         canDelete: !isExpired && !hasTransactions,
         isBOMOutdated,
         createdByName: mrpPlan.createdByName || mrpPlan.createdBy?.name || mrpPlan.createdBy?.username || mrpPlan.createdBy?.email || "Planner",
@@ -2371,11 +2375,22 @@ export const deleteMRPPlan = async (req, res) => {
       });
     }
 
-    // 2. Check for linked transactions
-    const linkedPOCount = await PurchaseOrder.countDocuments({
-      company: companyId,
-      $or: [{ mrpPlanId: id }, { mrpNumber: plan.mrpNumber }]
-    }).catch(() => 0);
+    // 2. Check for ANY linked downstream transactions (strictly block deletion once any transaction exists)
+    const PurchaseBill = req.getModel("PurchaseBill", purchaseBillSchema);
+    const MaterialRequest = req.getModel("MaterialRequest", materialRequestSchema);
+    const MaterialIssue = req.getModel("MaterialIssue", materialIssueSchema);
+    const JobWork = req.getModel("JobWork", jobWorkSchema);
+    const FGGRN = req.getModel("FGGRN", fgGRNSchema);
+
+    const mrpLinkQuery = { company: companyId, $or: [{ mrpPlanId: id }, { mrpPlan: id }, { mrpNumber: plan.mrpNumber }] };
+    const [linkedPOCount, linkedBillCount, linkedReqCount, linkedIssueCount, linkedJwCount, linkedFgGrnCount] = await Promise.all([
+      PurchaseOrder.countDocuments({ company: companyId, $or: [{ mrpPlanId: id }, { mrpNumber: plan.mrpNumber }] }).catch(() => 0),
+      PurchaseBill.countDocuments({ company: companyId, $or: [{ mrpPlanId: id }, { mrpNumber: plan.mrpNumber }] }).catch(() => 0),
+      MaterialRequest.countDocuments(mrpLinkQuery).catch(() => 0),
+      MaterialIssue.countDocuments(mrpLinkQuery).catch(() => 0),
+      JobWork.countDocuments(mrpLinkQuery).catch(() => 0),
+      FGGRN.countDocuments({ company: companyId, $or: [{ mrpPlanId: id }, { mrpPlan: id }, { mrpNumber: plan.mrpNumber }] }).catch(() => 0),
+    ]);
 
     const hasActiveRequirements = 
       (plan.rmRequirements || []).some(r => r.status === 'PO Raised' || (r.orderedQuantity && r.orderedQuantity > 0) || (r.receivedQuantity && r.receivedQuantity > 0)) ||
@@ -2383,11 +2398,20 @@ export const deleteMRPPlan = async (req, res) => {
       (plan.fgItems || []).some(f => (f.receivedQuantity && f.receivedQuantity > 0));
 
     const isProductionStarted = plan.status !== 'Planned' || plan.ppcStatus === 'Sent';
+    const totalDownstreamCount = linkedPOCount + linkedBillCount + linkedReqCount + linkedIssueCount + linkedJwCount + linkedFgGrnCount;
 
-    if (linkedPOCount > 0 || hasActiveRequirements || isProductionStarted) {
+    if (totalDownstreamCount > 0 || hasActiveRequirements || isProductionStarted) {
+      const reasons = [];
+      if (linkedPOCount > 0) reasons.push(`${linkedPOCount} Purchase Order(s)`);
+      if (linkedBillCount > 0) reasons.push(`${linkedBillCount} Purchase Bill(s)`);
+      if (linkedReqCount > 0) reasons.push(`${linkedReqCount} Material Request(s)`);
+      if (linkedIssueCount > 0) reasons.push(`${linkedIssueCount} Material Issue(s)`);
+      if (linkedJwCount > 0) reasons.push(`${linkedJwCount} Job Work Challan(s)`);
+      if (linkedFgGrnCount > 0) reasons.push(`${linkedFgGrnCount} FG GRN(s)`);
+      const detail = reasons.length > 0 ? reasons.join(", ") : "downstream procurement or production operations";
       return res.status(400).json({
         success: false,
-        message: `Cannot delete MRP Plan ${plan.mrpNumber}: Active transactions (${linkedPOCount > 0 ? `${linkedPOCount} Purchase Order(s)` : 'downstream procurement or production operations'}) are linked to this plan.`
+        message: `Cannot delete MRP Plan ${plan.mrpNumber}: Active transactions (${detail}) are linked to this plan.`
       });
     }
 
@@ -2546,7 +2570,7 @@ export const updateMRPPlan = async (req, res) => {
       return res.status(404).json({ message: "MRP Plan not found" });
     }
 
-    // 1. Check Dynamic Time Lock Policy (Master > Store Settings)
+    // 1. Check Dynamic Time Lock Policy (Master > Store Settings — applies to Edit as well, e.g. Unlimited or 24h)
     const lockCheck = await checkTimeLockGovernance(req, 'mrpPlan', plan.createdAt, 'edit');
     if (!lockCheck.allowed) {
       return res.status(403).json({
@@ -2555,38 +2579,77 @@ export const updateMRPPlan = async (req, res) => {
       });
     }
 
-    // 2. Check for linked transactions
+    // 2. Keep Completed / Cancelled plans read-only so closed historical records cannot drift
+    if (plan.status === 'Completed' || plan.status === 'Cancelled') {
+      return res.status(400).json({
+        success: false,
+        message: `Cannot edit MRP Plan ${plan.mrpNumber}: Plan is already ${plan.status}.`
+      });
+    }
+
+    // Check linked PO count strictly for audit logging (editing is allowed after PO as long as time policy permits)
     const linkedPOCount = await PurchaseOrder.countDocuments({
       company: companyId,
       $or: [{ mrpPlanId: id }, { mrpNumber: plan.mrpNumber }]
     }).catch(() => 0);
 
-    const hasActiveRequirements = 
-      (plan.rmRequirements || []).some(r => r.status === 'PO Raised' || (r.orderedQuantity && r.orderedQuantity > 0) || (r.receivedQuantity && r.receivedQuantity > 0)) ||
-      (plan.boRequirements || []).some(b => b.status === 'PO Raised' || (b.orderedQuantity && b.orderedQuantity > 0) || (b.receivedQuantity && b.receivedQuantity > 0)) ||
-      (plan.fgItems || []).some(f => (f.receivedQuantity && f.receivedQuantity > 0));
+    const { planName, customerName, customerPoNumber, poDate, targetDate, remarks, fgItems } = req.body;
 
-    const isProductionStarted = plan.status !== 'Planned' || plan.ppcStatus === 'Sent';
+    // 3. FG GRN Receipt Protection:
+    //    - Never allow removing an FG item that already has receivedQuantity > 0
+    //    - Never allow reducing an FG item's quantity below its receivedQuantity
+    //    - Preserve existing receivedQuantity on edited fgItems so recalculateMRPWithLatestBOM never resets it to 0
+    let safeFgItems = Array.isArray(fgItems) && fgItems.length > 0 ? fgItems.map((f) => ({ ...f })) : null;
+    if (safeFgItems && Array.isArray(plan.fgItems) && plan.fgItems.length > 0) {
+      const matchExistingFg = (incoming, existing) => {
+        const incId = incoming.fgItem?._id ? String(incoming.fgItem._id) : String(incoming.fgItem || "").trim();
+        const extId = existing.fgItem?._id ? String(existing.fgItem._id) : String(existing.fgItem || "").trim();
+        if (incId && extId && incId === extId) return true;
+        const incName = cleanStr(incoming.fgItemName || incoming.fgItem?.name);
+        const extName = cleanStr(existing.fgItemName || existing.fgItem?.name);
+        return Boolean(incName && extName && incName === extName);
+      };
 
-    if (linkedPOCount > 0 || hasActiveRequirements || isProductionStarted) {
-      return res.status(400).json({
-        success: false,
-        message: `Cannot edit MRP Plan ${plan.mrpNumber}: Active transactions (${linkedPOCount > 0 ? `${linkedPOCount} Purchase Order(s)` : 'downstream procurement or production operations'}) have already been initiated.`
-      });
+      const usedIncomingIdx = new Set();
+      for (const existingFg of plan.fgItems) {
+        const rcvd = Number(existingFg.receivedQuantity || 0);
+        const matchedIdx = safeFgItems.findIndex((inc, i) => !usedIncomingIdx.has(i) && matchExistingFg(inc, existingFg));
+
+        if (rcvd > 0) {
+          const fgLabel = existingFg.fgItemName || existingFg.fgItem?.name || "Finished Good";
+          if (matchedIdx === -1) {
+            return res.status(400).json({
+              success: false,
+              message: `Cannot remove "${fgLabel}" from MRP Plan ${plan.mrpNumber} because ${rcvd} ${existingFg.unit || 'PCS'} has already been received via FG GRN.`
+            });
+          }
+          const newQty = Number(safeFgItems[matchedIdx].quantity || 0);
+          if (newQty < rcvd) {
+            return res.status(400).json({
+              success: false,
+              message: `Cannot reduce "${fgLabel}" quantity to ${newQty} because ${rcvd} ${existingFg.unit || 'PCS'} has already been received via FG GRN.`
+            });
+          }
+        }
+
+        if (matchedIdx !== -1) {
+          usedIncomingIdx.add(matchedIdx);
+          safeFgItems[matchedIdx].receivedQuantity = rcvd;
+        }
+      }
     }
 
-    const { customerName, customerPoNumber, poDate, targetDate, remarks, fgItems } = req.body;
-
+    if (planName !== undefined) plan.planName = String(planName || "").trim();
     if (customerName !== undefined) plan.customerName = customerName;
     if (customerPoNumber !== undefined) plan.customerPoNumber = customerPoNumber;
     if (poDate !== undefined) plan.poDate = poDate ? new Date(poDate) : plan.poDate;
     if (targetDate !== undefined) plan.targetDate = targetDate ? new Date(targetDate) : plan.targetDate;
     if (remarks !== undefined) plan.remarks = remarks;
 
-    // Recalculate BOM requirements with the shared multi-level explosion engine
+    // Recalculate BOM requirements & re-link active PO commitments with the shared multi-level explosion engine
     const recalcOptions = {};
-    if (Array.isArray(fgItems) && fgItems.length > 0) {
-      recalcOptions.fgItems = fgItems;
+    if (safeFgItems && safeFgItems.length > 0) {
+      recalcOptions.fgItems = safeFgItems;
     }
     if (req.body.customMaterialPrices && typeof req.body.customMaterialPrices === "object") {
       recalcOptions.customMaterialPrices = req.body.customMaterialPrices;
@@ -2618,11 +2681,57 @@ export const updateMRPPlan = async (req, res) => {
       updatedBy: req.user?.id || req.user?._id,
       updatedByName: userName,
       updatedAt: new Date(),
-      action: "Edited MRP Demand Plan",
+      action: linkedPOCount > 0 ? `Edited MRP Demand Plan (Post-PO: ${linkedPOCount} linked POs)` : "Edited MRP Demand Plan",
       remarks: remarks || "Updated Finished Goods / Plan Parameters"
     });
 
     await plan.save();
+
+    // 4. Safely reconcile linked Customer PO (IncomingPO) plannedQuantity when FG quantities changed
+    if (safeFgItems && (plan.customerPo || (Array.isArray(plan.customerPOs) && plan.customerPOs.length > 0))) {
+      try {
+        const IncomingPO = req.getModel("IncomingPO", incomingPOSchema);
+        const poIds = new Set();
+        if (plan.customerPo && mongoose.Types.ObjectId.isValid(plan.customerPo)) poIds.add(String(plan.customerPo));
+        (plan.customerPOs || []).forEach((p) => {
+          if (p.customerPo && mongoose.Types.ObjectId.isValid(p.customerPo)) poIds.add(String(p.customerPo));
+        });
+        if (poIds.size > 0) {
+          const poDocs = await IncomingPO.find({ company: companyId, _id: { $in: Array.from(poIds) } });
+          for (const poDoc of poDocs) {
+            let totalDemanded = 0;
+            let totalPlanned = 0;
+            (poDoc.items || []).forEach((it) => {
+              const demanded = Number(it.quantity || 0);
+              totalDemanded += demanded;
+              const matchedFg = (plan.fgItems || []).find((f) => {
+                const fId = f.fgItem?._id ? String(f.fgItem._id) : String(f.fgItem || "");
+                const itId = it.fgItem?._id ? String(it.fgItem._id) : String(it.fgItem || "");
+                if (fId && itId && fId === itId) return true;
+                return cleanStr(f.fgItemName) && cleanStr(f.fgItemName) === cleanStr(it.fgItemName || it.itemName);
+              });
+              if (matchedFg && Array.isArray(it.linkedMrps) && it.linkedMrps.length > 0) {
+                const entry = it.linkedMrps.find(
+                  (lm) => (lm.mrpPlan && String(lm.mrpPlan) === String(plan._id)) || lm.mrpNumber === plan.mrpNumber
+                );
+                if (entry) {
+                  entry.quantity = Number(matchedFg.quantity || 0);
+                  it.plannedQuantity = it.linkedMrps.reduce((s, lm) => s + Number(lm.quantity || 0), 0);
+                }
+              }
+              totalPlanned += Number(it.plannedQuantity || 0);
+            });
+            if (totalDemanded > 0 && poDoc.status !== "Completed" && poDoc.status !== "Cancelled") {
+              if (totalPlanned >= totalDemanded) poDoc.status = "MRP Done";
+              else if (totalPlanned > 0) poDoc.status = "Partially Planned";
+            }
+            await poDoc.save();
+          }
+        }
+      } catch (reconcileErr) {
+        console.warn("Non-blocking IncomingPO plannedQuantity reconcile warning:", reconcileErr.message);
+      }
+    }
 
     res.status(200).json({
       success: true,
@@ -2632,6 +2741,52 @@ export const updateMRPPlan = async (req, res) => {
   } catch (error) {
     console.error("Error updating MRP plan:", error);
     res.status(500).json({ message: error.message || "Failed to update MRP plan" });
+  }
+};
+
+/**
+ * Always-editable MRP Plan Name endpoint.
+ * Intentionally bypasses 24h time-lock and linked-transaction locks so planners can
+ * name or rename any MRP Demand Plan at any time without affecting procurement or WIP.
+ */
+export const updateMRPPlanName = async (req, res) => {
+  try {
+    const MRPPlan = req.getModel("MRPPlan", mrpPlanSchema);
+    const companyId = getCompanyId(req);
+    const { id } = req.params;
+    const userName = req.user?.name || req.user?.username || req.user?.email || "Planner";
+    const nextName = String(req.body?.planName ?? "").trim();
+
+    const plan = await MRPPlan.findOne({ _id: id, company: companyId });
+    if (!plan) {
+      return res.status(404).json({ message: "MRP Plan not found" });
+    }
+
+    const prevName = plan.planName || "";
+    plan.planName = nextName;
+    plan.updatedBy = req.user?.id || req.user?._id;
+    plan.updatedByName = userName;
+    plan.updatedAt = new Date();
+
+    if (!Array.isArray(plan.editHistory)) plan.editHistory = [];
+    plan.editHistory.push({
+      updatedBy: req.user?.id || req.user?._id,
+      updatedByName: userName,
+      updatedAt: new Date(),
+      action: "Renamed MRP Plan",
+      remarks: prevName ? `Renamed from "${prevName}" to "${nextName || "(Cleared)"}"` : `Named MRP Plan "${nextName || "(Cleared)"}"`
+    });
+
+    await plan.save();
+
+    res.status(200).json({
+      success: true,
+      message: nextName ? `MRP Plan renamed to "${nextName}"` : `MRP Plan name cleared`,
+      mrpPlan: plan
+    });
+  } catch (error) {
+    console.error("Error renaming MRP plan:", error);
+    res.status(500).json({ message: error.message || "Failed to rename MRP plan" });
   }
 };
 

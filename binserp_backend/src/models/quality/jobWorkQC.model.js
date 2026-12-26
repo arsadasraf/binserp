@@ -42,7 +42,7 @@ export const JobWorkQCSchema = new mongoose.Schema({
   partNumber: String,
   itemType: {
     type: String,
-    enum: ["rm", "bo", "fg", "inhouse", "Component", "SubAssembly", "Assembly", "custom"],
+    enum: ["rm", "bo", "consumable", "Consumable", "fg", "inhouse", "Component", "SubAssembly", "Assembly", "custom"],
     default: "fg"
   },
   processType: {
@@ -58,6 +58,22 @@ export const JobWorkQCSchema = new mongoose.Schema({
   unit: {
     type: String,
     default: "PCS"
+  },
+  selectedUnit: {
+    type: String,
+    default: ""
+  },
+  hasSecondaryUnit: {
+    type: Boolean,
+    default: false
+  },
+  secondaryUnit: {
+    type: String,
+    default: ""
+  },
+  conversionFactor: {
+    type: Number,
+    default: 1
   },
 
   // Quantities
@@ -86,6 +102,22 @@ export const JobWorkQCSchema = new mongoose.Schema({
     default: 0
   },
   scrapQuantity: {
+    type: Number,
+    default: 0
+  },
+  secondaryReceivedQuantity: {
+    type: Number,
+    default: 0
+  },
+  secondaryAcceptedQuantity: {
+    type: Number,
+    default: 0
+  },
+  secondaryRejectedQuantity: {
+    type: Number,
+    default: 0
+  },
+  secondaryReworkQuantity: {
     type: Number,
     default: 0
   },

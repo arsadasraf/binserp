@@ -3,6 +3,7 @@
 import { getSessionAuthFlag } from "@/src/lib/session";
 import React, { useState, useEffect, useMemo } from "react";
 import axios from "axios";
+import { getQcUomInfo, fmtQcQty } from "@/src/utils/qcDualUomHelper";
 import {
   Wrench,
   Search,
@@ -279,9 +280,10 @@ export default function JobWorkQC() {
   const handleOpenInspect = (lot: PendingJWLot) => {
     setSelectedLot(lot);
     setSelectedTemplateId("");
-    const recQty = Number(lot.receivedQuantity) || 0;
+    const uom = getQcUomInfo(lot);
+    const recDisplayQty = uom.toDisplayQty(Number(lot.receivedQuantity) || 0);
     setFormData({
-      acceptedQuantity: recQty,
+      acceptedQuantity: recDisplayQty,
       rejectedQuantity: 0,
       reworkQuantity: 0,
       scrapQuantity: 0,
@@ -347,11 +349,17 @@ export default function JobWorkQC() {
     setSubmitting(true);
     try {
       const token = getSessionAuthFlag();
-      const recQty = Number(selectedLot.receivedQuantity || 0);
-      const rejQty = Math.max(0, Math.min(recQty, Number(formData.rejectedQuantity || 0)));
-      const rewQty = Math.max(0, Math.min(recQty - rejQty, Number(formData.reworkQuantity || 0)));
-      const scrQty = Math.max(0, Math.min(rejQty, Number(formData.scrapQuantity || 0)));
-      const accQty = Math.max(0, recQty - rejQty - rewQty);
+      const uom = getQcUomInfo(selectedLot);
+      const recQtyPrimary = Number(selectedLot.receivedQuantity || 0);
+      const recQtyDisplay = uom.toDisplayQty(recQtyPrimary);
+      const rejDisplay = Math.max(0, Math.min(recQtyDisplay, Number(formData.rejectedQuantity || 0)));
+      const rewDisplay = Math.max(0, Math.min(recQtyDisplay - rejDisplay, Number(formData.reworkQuantity || 0)));
+      const scrDisplay = Math.max(0, Math.min(rejDisplay, Number(formData.scrapQuantity || 0)));
+
+      const rejQty = Math.max(0, Math.min(recQtyPrimary, uom.displayToPrimaryQty(rejDisplay)));
+      const rewQty = Math.max(0, Math.min(recQtyPrimary - rejQty, uom.displayToPrimaryQty(rewDisplay)));
+      const scrQty = Math.max(0, Math.min(rejQty, uom.displayToPrimaryQty(scrDisplay)));
+      const accQty = Math.max(0, parseFloat((recQtyPrimary - rejQty - rewQty).toFixed(4)));
 
       const status = rejQty > 0 ? (accQty > 0 ? "Conditional" : "Rejected") : (rewQty > 0 ? "Rework" : "Accepted");
 
@@ -372,10 +380,14 @@ export default function JobWorkQC() {
         itemType: selectedLot.itemType || "rm",
         processType: selectedLot.processType,
         jobWorkType: selectedLot.jobWorkType || "store-conversion",
-        unit: selectedLot.unit || "PCS",
+        unit: uom.primaryUnit,
+        selectedUnit: uom.selectedUnit,
+        hasSecondaryUnit: uom.hasSecondaryUnit,
+        secondaryUnit: uom.secondaryUnit,
+        conversionFactor: uom.conversionFactor,
         quantitySent: selectedLot.quantitySent,
-        receivedQuantity: recQty,
-        inspectedQuantity: recQty,
+        receivedQuantity: recQtyPrimary,
+        inspectedQuantity: recQtyPrimary,
         acceptedQuantity: accQty,
         rejectedQuantity: rejQty,
         reworkQuantity: rewQty,
@@ -406,13 +418,13 @@ export default function JobWorkQC() {
         jobWorkType: savedRecord.jobWorkType,
         processType: savedRecord.processType,
         quantitySent: savedRecord.quantitySent,
-        receivedQuantity: recQty,
-        inspectedQuantity: recQty,
-        acceptedQuantity: accQty,
-        rejectedQuantity: rejQty,
-        reworkQuantity: rewQty,
-        scrapQuantity: scrQty,
-        unit: savedRecord.unit,
+        receivedQuantity: recQtyDisplay,
+        inspectedQuantity: recQtyDisplay,
+        acceptedQuantity: Math.max(0, parseFloat((recQtyDisplay - rejDisplay - rewDisplay).toFixed(4))),
+        rejectedQuantity: rejDisplay,
+        reworkQuantity: rewDisplay,
+        scrapQuantity: scrDisplay,
+        unit: uom.displayUnit,
         inspectionResults: paramResults,
         overallStatus: status,
         defectCategory: formData.defectCategory,
@@ -834,9 +846,19 @@ export default function JobWorkQC() {
                       <span>Receipt (JWGRN):</span>
                       <strong className="text-slate-700 dark:text-slate-300 font-mono text-[11px]">{lot.grnNumber}</strong>
                     </div>
-                    <div className="flex justify-between">
+                    <div className="flex justify-between items-start">
                       <span>Received Qty:</span>
-                      <strong className="text-teal-600 text-sm font-black">{lot.receivedQuantity} {lot.unit}</strong>
+                      {(() => {
+                        const uom = getQcUomInfo(lot);
+                        return (
+                          <div className="text-right">
+                            <strong className="text-teal-600 text-sm font-black">{fmtQcQty(uom.toDisplayQty(Number(lot.receivedQuantity || 0)))} {uom.displayUnit}</strong>
+                            {uom.hasSecondaryUnit && (
+                              <div className="text-[10px] font-semibold text-indigo-600 dark:text-indigo-400">({fmtQcQty(uom.toPairedQty(Number(lot.receivedQuantity || 0)))} {uom.pairedUnit})</div>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </div>
                   </div>
                 </div>
@@ -874,7 +896,19 @@ export default function JobWorkQC() {
                       <td className="p-3.5 font-medium">{lot.vendorName}</td>
                       <td className="p-3.5 font-bold text-slate-900 dark:text-white">{lot.itemName}</td>
                       <td className="p-3.5 font-semibold text-slate-600">{lot.processType}</td>
-                      <td className="p-3.5 text-center font-bold text-teal-600">{lot.receivedQuantity} {lot.unit}</td>
+                      <td className="p-3.5 text-center font-bold text-teal-600">
+                        {(() => {
+                          const uom = getQcUomInfo(lot);
+                          return (
+                            <>
+                              <div>{fmtQcQty(uom.toDisplayQty(Number(lot.receivedQuantity || 0)))} {uom.displayUnit}</div>
+                              {uom.hasSecondaryUnit && (
+                                <div className="text-[10px] font-semibold text-indigo-600 dark:text-indigo-400">({fmtQcQty(uom.toPairedQty(Number(lot.receivedQuantity || 0)))} {uom.pairedUnit})</div>
+                              )}
+                            </>
+                          );
+                        })()}
+                      </td>
                       <td className="p-3.5 text-right">
                         <button
                           onClick={() => handleOpenInspect(lot)}
@@ -1034,75 +1068,90 @@ export default function JobWorkQC() {
               </div>
 
               {/* Quantity Stepper Breakdown */}
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 bg-slate-50 dark:bg-slate-800/60 p-3 rounded-2xl border border-slate-200 dark:border-slate-700">
-                <div>
-                  <label className="text-[11px] font-bold text-slate-500">Received Lot</label>
-                  <div className="text-base font-black text-slate-900 dark:text-white mt-1">
-                    {selectedLot.receivedQuantity} {selectedLot.unit}
+              {(() => {
+                const uom = getQcUomInfo(selectedLot);
+                const recPrimary = Number(selectedLot.receivedQuantity || 0);
+                const recDisplay = uom.toDisplayQty(recPrimary);
+                return (
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 bg-slate-50 dark:bg-slate-800/60 p-3 rounded-2xl border border-slate-200 dark:border-slate-700">
+                    <div>
+                      <label className="text-[11px] font-bold text-slate-500">Received Lot</label>
+                      <div className="text-base font-black text-slate-900 dark:text-white mt-1">
+                        {fmtQcQty(recDisplay)} {uom.displayUnit}
+                      </div>
+                      {uom.hasSecondaryUnit && (
+                        <div className="text-[10px] font-semibold text-indigo-600 dark:text-indigo-400">
+                          ({fmtQcQty(uom.toPairedQty(recPrimary))} {uom.pairedUnit})
+                        </div>
+                      )}
+                    </div>
+
+                    <div>
+                      <label className="text-[11px] font-bold text-emerald-600">Accepted ({uom.displayUnit})</label>
+                      <input
+                        type="number"
+                        step="any"
+                        min="0"
+                        max={recDisplay}
+                        value={formData.acceptedQuantity}
+                        onChange={(e) => {
+                          const acc = Number(e.target.value) || 0;
+                          const rem = Math.max(0, parseFloat((recDisplay - acc).toFixed(4)));
+                          setFormData({
+                            ...formData,
+                            acceptedQuantity: acc,
+                            rejectedQuantity: rem,
+                            reworkQuantity: 0
+                          });
+                        }}
+                        className="w-full mt-1 px-2.5 py-1.5 font-bold text-emerald-600 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="text-[11px] font-bold text-red-500">Rejected ({uom.displayUnit})</label>
+                      <input
+                        type="number"
+                        step="any"
+                        min="0"
+                        max={recDisplay}
+                        value={formData.rejectedQuantity}
+                        onChange={(e) => {
+                          const rej = Number(e.target.value) || 0;
+                          const acc = Math.max(0, parseFloat((recDisplay - rej - formData.reworkQuantity).toFixed(4)));
+                          setFormData({
+                            ...formData,
+                            rejectedQuantity: rej,
+                            acceptedQuantity: acc
+                          });
+                        }}
+                        className="w-full mt-1 px-2.5 py-1.5 font-bold text-red-500 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="text-[11px] font-bold text-amber-500">Vendor Rework ({uom.displayUnit})</label>
+                      <input
+                        type="number"
+                        step="any"
+                        min="0"
+                        max={recDisplay}
+                        value={formData.reworkQuantity}
+                        onChange={(e) => {
+                          const rew = Number(e.target.value) || 0;
+                          const acc = Math.max(0, parseFloat((recDisplay - formData.rejectedQuantity - rew).toFixed(4)));
+                          setFormData({
+                            ...formData,
+                            reworkQuantity: rew,
+                            acceptedQuantity: acc
+                          });
+                        }}
+                        className="w-full mt-1 px-2.5 py-1.5 font-bold text-amber-500 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl"
+                      />
+                    </div>
                   </div>
-                </div>
-
-                <div>
-                  <label className="text-[11px] font-bold text-emerald-600">Accepted Qty</label>
-                  <input
-                    type="number"
-                    min="0"
-                    max={selectedLot.receivedQuantity}
-                    value={formData.acceptedQuantity}
-                    onChange={(e) => {
-                      const acc = Number(e.target.value) || 0;
-                      const rem = Math.max(0, Number(selectedLot.receivedQuantity) - acc);
-                      setFormData({
-                        ...formData,
-                        acceptedQuantity: acc,
-                        rejectedQuantity: rem,
-                        reworkQuantity: 0
-                      });
-                    }}
-                    className="w-full mt-1 px-2.5 py-1.5 font-bold text-emerald-600 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl"
-                  />
-                </div>
-
-                <div>
-                  <label className="text-[11px] font-bold text-red-500">Rejected Qty</label>
-                  <input
-                    type="number"
-                    min="0"
-                    max={selectedLot.receivedQuantity}
-                    value={formData.rejectedQuantity}
-                    onChange={(e) => {
-                      const rej = Number(e.target.value) || 0;
-                      const acc = Math.max(0, Number(selectedLot.receivedQuantity) - rej - formData.reworkQuantity);
-                      setFormData({
-                        ...formData,
-                        rejectedQuantity: rej,
-                        acceptedQuantity: acc
-                      });
-                    }}
-                    className="w-full mt-1 px-2.5 py-1.5 font-bold text-red-500 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl"
-                  />
-                </div>
-
-                <div>
-                  <label className="text-[11px] font-bold text-amber-500">Vendor Rework</label>
-                  <input
-                    type="number"
-                    min="0"
-                    max={selectedLot.receivedQuantity}
-                    value={formData.reworkQuantity}
-                    onChange={(e) => {
-                      const rew = Number(e.target.value) || 0;
-                      const acc = Math.max(0, Number(selectedLot.receivedQuantity) - formData.rejectedQuantity - rew);
-                      setFormData({
-                        ...formData,
-                        reworkQuantity: rew,
-                        acceptedQuantity: acc
-                      });
-                    }}
-                    className="w-full mt-1 px-2.5 py-1.5 font-bold text-amber-500 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl"
-                  />
-                </div>
-              </div>
+                );
+              })()}
 
               {/* Defect Analysis & Reason if any rejected */}
               {(formData.rejectedQuantity > 0 || formData.reworkQuantity > 0) && (

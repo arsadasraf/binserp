@@ -1,4 +1,5 @@
 import { purchaseBillSchema, purchaseOrderSchema, mrpPlanSchema } from "../../models/purchase/index.js";
+import { enrichDocsWithMrpPlanNames } from "../../utils/mrpPlanNameEnricher.js";
 import { grnSchema, jobWorkSchema, vendorSchema, rmBoItemSchema, storePrefixSchema } from "../../models/store/index.js";
 import { checkTimeLockGovernance } from "../../utils/timeLockGovernance.js";
 import { asyncHandler } from "../../utils/asyncHandler.js";
@@ -525,6 +526,8 @@ export const getPurchaseBills = asyncHandler(async (req, res) => {
       (b) => statusList.includes((b.paymentStatus || "").toLowerCase())
     );
   }
+
+  finalBills = await enrichDocsWithMrpPlanNames(req, companyId, finalBills);
 
   return res.status(200).json(
     new ApiResponse(

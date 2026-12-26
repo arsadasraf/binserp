@@ -5,6 +5,7 @@ import { deliveryChallanSchema, invoiceSchema, quotationSchema } from "../../mod
 import { storePrefixSchema } from "../../models/store/index.js";
 import { componentSchema, jobSchema, processSchema } from "../../models/ppc/index.js";
 import { uploadOnS3, deleteFromS3, signPhotos } from "../../utils/s3.js";
+import { enrichDocsWithMrpPlanNames } from "../../utils/mrpPlanNameEnricher.js";
 import fs from 'fs';
 import path from 'path';
 
@@ -34,7 +35,8 @@ export const getAllMaterialIssues = async (req, res) => {
       .sort({ createdAt: -1 })
       .lean();
 
-    res.status(200).json({ materialIssues, count: materialIssues.length });
+    const enrichedIssues = await enrichDocsWithMrpPlanNames(req, companyId, materialIssues);
+    res.status(200).json({ materialIssues: enrichedIssues, count: enrichedIssues.length });
   } catch (error) {
     res.status(500).json({ message: error.message });
   }

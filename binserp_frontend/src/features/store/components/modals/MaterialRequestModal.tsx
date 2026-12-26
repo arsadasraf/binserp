@@ -7,6 +7,7 @@ import SearchableSelect from "../SearchableSelect";
 import { apiGet } from "@/src/lib/api";
 import { showWarningDialog, showWarningToast } from "@/src/features/store/utils/storeDialogHelper";
 import { formatPrimaryQty, convertPrimaryToSecondaryQty, convertSecondaryToPrimaryQty } from "@/src/utils/dualUomHelper";
+import { formatMrpDisplay } from "@/src/utils/mrpDisplayHelper";
 
 export type RequestInventoryType = "rm" | "bo" | "consumable" | "fg";
 
@@ -268,7 +269,7 @@ export default function MaterialRequestModal({
             const fgNames = (plan.fgItems || []).map((f: any) => f.fgItemName).filter(Boolean).join(', ');
             return {
                 value: plan._id,
-                label: plan.mrpNumber,
+                label: formatMrpDisplay(plan) || plan.mrpNumber,
                 description: `${plan.customerName || 'Internal Demand'}${plan.customerPoNumber ? ` • PO: ${plan.customerPoNumber}` : ''}${fgNames ? ` • FG: ${fgNames}` : ''} (${plan.status || 'Planned'})`,
                 code: plan.mrpNumber
             };

@@ -23,6 +23,7 @@ import MasterExcelImportModal from '../modals/MasterExcelImportModal';
 import { downloadMasterExcelTemplate } from '@/src/utils/excelMasterHelper';
 import OutwardPOItemWiseView from '../views/OutwardPOItemWiseView';
 import ColumnFilter from './ColumnFilter';
+import { formatMrpDisplay, getMrpPlanName } from '@/src/utils/mrpDisplayHelper';
 import { getCurrentFinancialYear, getFinancialYearOptions, isDateInFinancialYear } from '@/src/utils/financialYearHelper';
 import TablePaginationBar from '@/src/components/TablePaginationBar';
 import { useTimeLockPolicy } from '@/src/hooks/useTimeLockPolicy';
@@ -667,6 +668,13 @@ export default function POTable({ data = [], onEdit, onDelete, onCreatePO, vendo
                (`${item.notes || ''} ${item.remarks || ''} ${item.description || ''}`).match(/\bMRP[-/A-Za-z0-9_]+\b/i)?.[0] || '';
     };
 
+    const getResolvedMrpDisplay = (item: any): string => {
+        const num = getResolvedMrp(item);
+        if (!num) return '';
+        const name = getMrpPlanName(item, mrpPlanList);
+        return name ? `${name} — ${num}` : num;
+    };
+
     const mrpPlanOptions = useMemo<SearchableOption[]>(() => {
         const inactiveStatuses = new Set(['completed', 'cancelled', 'closed']);
         return (mrpPlanList || [])
@@ -682,12 +690,12 @@ export default function POTable({ data = [], onEdit, onDelete, onCreatePO, vendo
             })
             .map((plan: any) => {
                 const num = plan.mrpNumber || plan.planNumber || 'MRP';
-                const title = plan.planNumber || plan.title || 'MRP Plan';
+                const display = formatMrpDisplay(plan) || num;
                 const st = plan.status || 'Active';
                 const cust = plan.customerName ? ` (${plan.customerName})` : '';
                 return {
                     value: num,
-                    label: `${num} — ${title}${cust}`,
+                    label: `${display}${cust}`,
                     badge: st,
                     description: plan.description || `Target: ${plan.targetMonth || plan.targetDate || 'N/A'}`
                 };
@@ -1710,7 +1718,7 @@ export default function POTable({ data = [], onEdit, onDelete, onCreatePO, vendo
                                             data={dateFilteredData}
                                             currentFilters={colFilterMrp}
                                             onFilterChange={setColFilterMrp}
-                                            getValue={(item) => getResolvedMrp(item) || 'No MRP'}
+                                            getValue={(item) => getResolvedMrpDisplay(item) || 'No MRP'}
                                             sortConfig={tableSortConfig}
                                             onSortChange={handleSortChange}
                                         />
@@ -1848,15 +1856,16 @@ export default function POTable({ data = [], onEdit, onDelete, onCreatePO, vendo
                                             <td className="px-4 py-4">
                                                 {(() => {
                                                     const currentMrp = getResolvedMrp(item);
+                                                    const currentMrpDisplay = getResolvedMrpDisplay(item);
                                                     return currentMrp ? (
                                                         <button
                                                             type="button"
                                                             onClick={(e) => { e.stopPropagation(); handleOpenLinkMrp(item); }}
-                                                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-mono font-bold bg-indigo-50 text-indigo-700 hover:bg-indigo-100 border border-indigo-200 dark:bg-indigo-950/60 dark:text-indigo-300 dark:border-indigo-800 transition-colors cursor-pointer group shadow-2xs max-w-[165px]"
-                                                            title={`Linked to ${currentMrp} — click to change or unlink`}
+                                                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-indigo-50 text-indigo-700 hover:bg-indigo-100 border border-indigo-200 dark:bg-indigo-950/60 dark:text-indigo-300 dark:border-indigo-800 transition-colors cursor-pointer group shadow-2xs max-w-[200px]"
+                                                            title={`Linked to ${currentMrpDisplay} — click to change or unlink`}
                                                         >
                                                             <Link2 size={11} className="text-indigo-600 dark:text-indigo-400 shrink-0" />
-                                                            <span className="truncate">{currentMrp}</span>
+                                                            <span className="truncate">{currentMrpDisplay}</span>
                                                             <Edit2 size={10} className="opacity-0 group-hover:opacity-100 transition-opacity text-indigo-500 shrink-0" />
                                                         </button>
                                                     ) : (

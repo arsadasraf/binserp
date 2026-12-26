@@ -24,7 +24,7 @@ export const getPendingFGQCJobs = asyncHandler(async (req, res) => {
         { qcStatus: { $exists: false } }
       ]
     })
-    .populate("items.fgItem", "name partNumber drawingNumber unit")
+    .populate("items.fgItem", "name partNumber drawingNumber unit hasSecondaryUnit secondaryUnit conversionFactor")
     .sort({ createdAt: -1 })
     .lean();
 
@@ -45,6 +45,13 @@ export const getPendingFGQCJobs = asyncHandler(async (req, res) => {
           const resolvedItemName = item.itemName || item.fgItem?.name || item.name || "Finished Good";
           const resolvedItemCode = item.fgItem?.partNumber || item.partNumber || item.fgItemCode || item.code || "-";
           const resolvedItemId = item.fgItem?._id || item.fgItem || item._id;
+          const primaryUnit = item.unit || item.fgItem?.unit || "PCS";
+          const hasSec = Boolean(item.hasSecondaryUnit || item.fgItem?.hasSecondaryUnit);
+          const secUnit = (item.secondaryUnit || item.fgItem?.secondaryUnit || "").trim();
+          const convFactor = Number(item.conversionFactor || item.fgItem?.conversionFactor) || 1;
+          const selUnit = (item.selectedUnit || primaryUnit).trim();
+          const effQty = remainingQty > 0 ? remainingQty : totalQty;
+          const secQty = hasSec && secUnit ? parseFloat((effQty * convFactor).toFixed(4)) : 0;
 
           pendingLots.push({
             sourceType: "FG_GRN",
@@ -58,9 +65,14 @@ export const getPendingFGQCJobs = asyncHandler(async (req, res) => {
             itemName: resolvedItemName,
             itemCode: resolvedItemCode,
             batchNumber: item.batchNo || item.heatNo || grn.batchNumber || "-",
-            quantity: remainingQty > 0 ? remainingQty : totalQty,
+            quantity: effQty,
             totalLotQuantity: totalQty,
-            unit: item.unit || item.fgItem?.unit || "PCS",
+            unit: primaryUnit,
+            selectedUnit: selUnit,
+            hasSecondaryUnit: hasSec && Boolean(secUnit),
+            secondaryUnit: secUnit,
+            conversionFactor: convFactor,
+            secondaryQuantity: secQty,
             itemIndex: idx
           });
         }

@@ -18,6 +18,7 @@ import {
 import { Vendor, RmBoItem, JobWorkFormData, JobWorkSupplier, JobWorkReturningItem, JobWorkAssemblyOutputItem, JobWorkAssemblyGroup, JOB_WORK_PURPOSES } from "@/src/features/store/types/store.types";
 import { apiGet, apiPost, apiPut } from '@/src/lib/api';
 import { generateDocument } from '@/src/utils/documentHelper';
+import { formatMrpDisplay } from '@/src/utils/mrpDisplayHelper';
 import { getItemDescription } from '@/src/utils/itemDisplayHelper';
 import SearchableSelect from '../SearchableSelect';
 
@@ -739,6 +740,7 @@ export default function JobWorkForm({
             })
             .map((m: any) => {
                 const num = m.mrpNumber || m.planNumber || m.code || (m._id ? `MRP-${m._id?.slice(-6)}` : 'MRP');
+                const display = formatMrpDisplay(m) || num;
                 const cust = m.customerName || m.customer?.name || m.remarks || '';
                 const fgName = m.productName || m.finishedGood || m.fgItemName || '';
                 const status = m.status || 'In Production';
@@ -746,7 +748,7 @@ export default function JobWorkForm({
                     value: num,
                     id: m._id || m.id,
                     code: num,
-                    label: `${num} ${cust ? `• ${cust}` : ''} ${fgName ? `• FG: ${fgName}` : ''} (${status})`,
+                    label: `${display} ${cust ? `• ${cust}` : ''} ${fgName ? `• FG: ${fgName}` : ''} (${status})`,
                     description: cust ? `Customer: ${cust}` : undefined
                 };
             });

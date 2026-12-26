@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import { generatePDIPDF, PDIReportData, PDIParameterResult } from "@/src/utils/generatePDIPDF";
+import { getQcUomInfo, fmtQcQty } from "@/src/utils/qcDualUomHelper";
 
 const DEFAULT_FG_PARAMETERS: PDIParameterResult[] = [
   { parameterName: "Visual & Surface Finish", specification: "Burr-free, uniform surface, clean coating", tolerance: "No visual defects", actualObserved: "Conforms", status: "Pass", instrumentUsed: "Visual Inspection" },
@@ -258,10 +259,16 @@ export default function FGQC() {
 
     try {
       const token = getSessionAuthFlag();
-      const lotQty = Number(selectedLot.quantity || 0);
-      const rejQty = Math.max(0, Math.min(lotQty, Number(formData.rejectedQuantity || 0)));
-      const rewQty = Math.max(0, Math.min(lotQty - rejQty, Number(formData.reworkQuantity || 0)));
-      const accQty = Math.max(0, lotQty - rejQty - rewQty);
+      const uom = getQcUomInfo(selectedLot);
+      const lotQtyPrimary = Number(selectedLot.quantity || 0);
+      const lotQtyDisplay = uom.toDisplayQty(lotQtyPrimary);
+      const rejDisplay = Math.max(0, Math.min(lotQtyDisplay, Number(formData.rejectedQuantity || 0)));
+      const rewDisplay = Math.max(0, Math.min(lotQtyDisplay - rejDisplay, Number(formData.reworkQuantity || 0)));
+      const accDisplay = Math.max(0, parseFloat((lotQtyDisplay - rejDisplay - rewDisplay).toFixed(4)));
+
+      const rejQty = Math.max(0, Math.min(lotQtyPrimary, uom.displayToPrimaryQty(rejDisplay)));
+      const rewQty = Math.max(0, Math.min(lotQtyPrimary - rejQty, uom.displayToPrimaryQty(rewDisplay)));
+      const accQty = Math.max(0, parseFloat((lotQtyPrimary - rejQty - rewQty).toFixed(4)));
 
       const status = rejQty > 0 ? (accQty > 0 ? "Conditional" : "Rejected") : (rewQty > 0 ? "Rework" : "Accepted");
 
@@ -278,9 +285,13 @@ export default function FGQC() {
         customerPoReference: selectedLot.customerPoReference,
         batchNumber: formData.batchNumber || selectedLot.batchNumber,
         heatNumber: formData.heatNumber,
-        unit: selectedLot.unit || "PCS",
-        lotQuantity: lotQty,
-        inspectedQuantity: lotQty,
+        unit: uom.primaryUnit,
+        selectedUnit: uom.selectedUnit,
+        hasSecondaryUnit: uom.hasSecondaryUnit,
+        secondaryUnit: uom.secondaryUnit,
+        conversionFactor: uom.conversionFactor,
+        lotQuantity: lotQtyPrimary,
+        inspectedQuantity: lotQtyPrimary,
         acceptedQuantity: accQty,
         rejectedQuantity: rejQty,
         reworkQuantity: rewQty,
@@ -295,7 +306,7 @@ export default function FGQC() {
 
       const savedRecord = res.data?.data || payload;
 
-      // Auto-generate PDI Certificate PDF
+      // Auto-generate PDI Certificate PDF (in exact GRN received unit)
       generatePDIPDF({
         certificateNumber: savedRecord.certificateNumber,
         fgItemName: savedRecord.fgItemName,
@@ -303,11 +314,11 @@ export default function FGQC() {
         batchNumber: savedRecord.batchNumber,
         customerName: savedRecord.customerName,
         customerPoReference: savedRecord.customerPoReference,
-        lotQuantity: lotQty,
-        inspectedQuantity: lotQty,
-        acceptedQuantity: accQty,
-        rejectedQuantity: rejQty,
-        unit: savedRecord.unit,
+        lotQuantity: lotQtyDisplay,
+        inspectedQuantity: lotQtyDisplay,
+        acceptedQuantity: accDisplay,
+        rejectedQuantity: rejDisplay,
+        unit: uom.displayUnit,
         inspectionResults: paramResults,
         remarks: formData.remarks,
         companyInfo
@@ -681,7 +692,21 @@ export default function FGQC() {
                         <div className="grid grid-cols-2 gap-2 bg-slate-50 dark:bg-slate-800/50 p-2.5 rounded-xl border border-slate-100 dark:border-slate-800 mb-3.5">
                           <div>
                             <p className="text-[9px] font-bold text-slate-400 uppercase">Lot Quantity</p>
-                            <p className="text-xs font-black text-slate-900 dark:text-white">{lot.quantity} {lot.unit || "PCS"}</p>
+                            {(() => {
+                              const uom = getQcUomInfo(lot);
+                              return (
+                                <>
+                                  <p className="text-xs font-black text-slate-900 dark:text-white">
+                                    {fmtQcQty(uom.toDisplayQty(Number(lot.quantity || 0)))} {uom.displayUnit}
+                                  </p>
+                                  {uom.hasSecondaryUnit && (
+                                    <p className="text-[10px] font-semibold text-indigo-600 dark:text-indigo-400">
+                                      ({fmtQcQty(uom.toPairedQty(Number(lot.quantity || 0)))} {uom.pairedUnit})
+                                    </p>
+                                  )}
+                                </>
+                              );
+                            })()}
                           </div>
                           <div>
                             <p className="text-[9px] font-bold text-slate-400 uppercase">Batch / Heat</p>
@@ -856,9 +881,16 @@ export default function FGQC() {
                   <h3 className="text-sm sm:text-base font-black text-slate-900 dark:text-white">
                     PDI & Final Clearance: {selectedLot.itemName}
                   </h3>
-                  <p className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                    Source: {selectedLot.sourceNumber} • Customer: {selectedLot.customerName} • Lot: {selectedLot.quantity} {selectedLot.unit}
-                  </p>
+                  {(() => {
+                    const uom = getQcUomInfo(selectedLot);
+                    const lotQtyPrimary = Number(selectedLot.quantity || 0);
+                    return (
+                      <p className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                        Source: {selectedLot.sourceNumber} • Customer: {selectedLot.customerName} • Lot: <strong>{fmtQcQty(uom.toDisplayQty(lotQtyPrimary))} {uom.displayUnit}</strong>
+                        {uom.hasSecondaryUnit ? ` (${fmtQcQty(uom.toPairedQty(lotQtyPrimary))} ${uom.pairedUnit})` : ""}
+                      </p>
+                    );
+                  })()}
                 </div>
                 <button onClick={() => setShowModal(false)} className="text-slate-400 hover:text-slate-600 p-2 hover:bg-slate-100 rounded-xl">
                   <X size={18} />
@@ -867,38 +899,53 @@ export default function FGQC() {
 
               <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4">
                 {/* Quantities Row */}
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 bg-slate-50 dark:bg-slate-800/50 p-3 rounded-2xl border border-slate-200 dark:border-slate-700">
-                  <div>
-                    <label className="text-[10px] font-bold text-emerald-600 uppercase">Accepted Qty (Auto)</label>
-                    <p className="text-lg font-black text-emerald-600 mt-1">
-                      {Math.max(0, Number(selectedLot.quantity || 0) - Number(formData.rejectedQuantity || 0) - Number(formData.reworkQuantity || 0))}
-                    </p>
-                  </div>
-                  <div>
-                    <label className="text-[10px] font-bold text-rose-600 uppercase">Rejected Qty</label>
-                    <input
-                      type="number"
-                      min="0"
-                      max={selectedLot.quantity}
-                      value={formData.rejectedQuantity}
-                      onChange={(e) => setFormData({ ...formData, rejectedQuantity: Number(e.target.value) })}
-                      className="w-full mt-1 border border-rose-300 rounded-lg px-2.5 py-1.5 text-xs font-bold text-rose-600 bg-rose-50/50"
-                      placeholder="0"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-[10px] font-bold text-amber-600 uppercase">Rework Qty</label>
-                    <input
-                      type="number"
-                      min="0"
-                      max={selectedLot.quantity}
-                      value={formData.reworkQuantity}
-                      onChange={(e) => setFormData({ ...formData, reworkQuantity: Number(e.target.value) })}
-                      className="w-full mt-1 border border-amber-300 rounded-lg px-2.5 py-1.5 text-xs font-bold text-amber-600 bg-amber-50/50"
-                      placeholder="0"
-                    />
-                  </div>
-                </div>
+                {(() => {
+                  const uom = getQcUomInfo(selectedLot);
+                  const lotQtyPrimary = Number(selectedLot.quantity || 0);
+                  const lotQtyDisplay = uom.toDisplayQty(lotQtyPrimary);
+                  const accDisplay = Math.max(0, parseFloat((lotQtyDisplay - Number(formData.rejectedQuantity || 0) - Number(formData.reworkQuantity || 0)).toFixed(4)));
+                  return (
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 bg-slate-50 dark:bg-slate-800/50 p-3 rounded-2xl border border-slate-200 dark:border-slate-700">
+                      <div>
+                        <label className="text-[10px] font-bold text-emerald-600 uppercase">Accepted Qty ({uom.displayUnit})</label>
+                        <p className="text-lg font-black text-emerald-600 mt-1">
+                          {fmtQcQty(accDisplay)} <span className="text-xs font-bold">{uom.displayUnit}</span>
+                        </p>
+                        {uom.hasSecondaryUnit && (
+                          <p className="text-[10px] font-semibold text-emerald-600/80">
+                            ({fmtQcQty(uom.toPairedQty(uom.displayToPrimaryQty(accDisplay)))} {uom.pairedUnit})
+                          </p>
+                        )}
+                      </div>
+                      <div>
+                        <label className="text-[10px] font-bold text-rose-600 uppercase">Rejected Qty ({uom.displayUnit})</label>
+                        <input
+                          type="number"
+                          step="any"
+                          min="0"
+                          max={lotQtyDisplay}
+                          value={formData.rejectedQuantity}
+                          onChange={(e) => setFormData({ ...formData, rejectedQuantity: Number(e.target.value) })}
+                          className="w-full mt-1 border border-rose-300 rounded-lg px-2.5 py-1.5 text-xs font-bold text-rose-600 bg-rose-50/50"
+                          placeholder="0"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[10px] font-bold text-amber-600 uppercase">Rework Qty ({uom.displayUnit})</label>
+                        <input
+                          type="number"
+                          step="any"
+                          min="0"
+                          max={lotQtyDisplay}
+                          value={formData.reworkQuantity}
+                          onChange={(e) => setFormData({ ...formData, reworkQuantity: Number(e.target.value) })}
+                          className="w-full mt-1 border border-amber-300 rounded-lg px-2.5 py-1.5 text-xs font-bold text-amber-600 bg-amber-50/50"
+                          placeholder="0"
+                        />
+                      </div>
+                    </div>
+                  );
+                })()}
 
                 {/* Parameters Checklist Table */}
                 <div>

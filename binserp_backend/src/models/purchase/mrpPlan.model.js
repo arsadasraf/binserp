@@ -11,6 +11,11 @@ export const mrpPlanSchema = new mongoose.Schema(
       type: String,
       required: true,
     },
+    planName: {
+      type: String,
+      default: "",
+      trim: true,
+    },
     customerPoNumber: {
       type: String,
       default: "",

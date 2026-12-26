@@ -1,5 +1,6 @@
 import { incomingPOSchema, salesOrderSchema, quotationSchema, deliveryChallanSchema, invoiceSchema } from "../../models/sales/index.js";
 import { mrpPlanSchema } from "../../models/purchase/index.js";
+import { enrichDocsWithMrpPlanNames } from "../../utils/mrpPlanNameEnricher.js";
 import { customerSchema, fgItemSchema } from "../../models/store/index.js";
 import { asyncHandler } from "../../utils/asyncHandler.js";
 import { uploadOnS3 } from "../../utils/s3.js";
@@ -15,6 +16,25 @@ const getCompanyId = (req) => {
 export const createIncomingPO = asyncHandler(async (req, res) => {
   const IncomingPO = req.getModel("IncomingPO", incomingPOSchema);
   const companyId = getCompanyId(req);
+
+  // Pre-check duplicate Customer PO Number for the same customer before S3 upload / DB write
+  const trimmedPoNum = String(req.body.poNumber || "").trim();
+  const targetCustomerId = req.body.customer;
+  if (trimmedPoNum && targetCustomerId) {
+    const existingDuplicate = await IncomingPO.findOne({
+      company: companyId,
+      customer: targetCustomerId,
+      poNumber: { $regex: new RegExp(`^${trimmedPoNum.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') }
+    }).select("poNumber customerName").lean();
+
+    if (existingDuplicate) {
+      const custLabel = existingDuplicate.customerName || req.body.customerName || "this customer";
+      return res.status(409).json({
+        success: false,
+        message: `A Customer PO with PO Number "${trimmedPoNum}" already exists for ${custLabel}. Please use a different PO Number or edit the existing Customer PO.`
+      });
+    }
+  }
   
   if (req.body.quotationReference === "") {
     delete req.body.quotationReference;
@@ -251,7 +271,8 @@ export const getAllIncomingPOs = asyncHandler(async (req, res) => {
     });
   }
 
-  res.status(200).json({ pos: filteredPos });
+  const enrichedPos = await enrichDocsWithMrpPlanNames(req, companyId, filteredPos);
+  res.status(200).json({ pos: enrichedPos });
 });
 
 export const updateIncomingPO = asyncHandler(async (req, res) => {

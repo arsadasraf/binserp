@@ -69,12 +69,31 @@ export const createIncomingQC = asyncHandler(async (req, res) => {
             }
         }
 
-        // 2. Create Incoming QC Report atomically
+        // 2. Resolve Dual-UOM & selectedUnit metadata from GRN item (or request body fallback)
+        const resolvedUnit = grnItem?.unit || req.body.unit || "PCS";
+        const resolvedHasSec = Boolean((grnItem?.hasSecondaryUnit && grnItem?.secondaryUnit) || (req.body.hasSecondaryUnit && req.body.secondaryUnit));
+        const resolvedSecUnit = resolvedHasSec ? String(grnItem?.secondaryUnit || req.body.secondaryUnit || "").trim() : "";
+        const resolvedConv = Number(grnItem?.conversionFactor || req.body.conversionFactor) || 1;
+        const resolvedSelUnit = String(grnItem?.selectedUnit || req.body.selectedUnit || resolvedUnit).trim();
+        const recQtyNum = Number(receivedQuantity) || processedQty;
+        const secRecQty = resolvedHasSec ? (Number(req.body.secondaryReceivedQuantity) || parseFloat((recQtyNum * resolvedConv).toFixed(4))) : 0;
+        const secAccQtyReport = resolvedHasSec ? (Number(req.body.secondaryAcceptedQuantity) || parseFloat((accQty * resolvedConv).toFixed(4))) : 0;
+        const secRejQtyReport = resolvedHasSec ? (Number(req.body.secondaryRejectedQuantity) || parseFloat((rejQty * resolvedConv).toFixed(4))) : 0;
+
+        // Create Incoming QC Report atomically
         const createdArr = await IncomingQC.create([{
             company: companyId,
             ...req.body,
+            unit: resolvedUnit,
+            selectedUnit: resolvedSelUnit,
+            hasSecondaryUnit: resolvedHasSec,
+            secondaryUnit: resolvedSecUnit,
+            conversionFactor: resolvedConv,
             acceptedQuantity: accQty,
             rejectedQuantity: rejQty,
+            secondaryReceivedQuantity: secRecQty,
+            secondaryAcceptedQuantity: secAccQtyReport,
+            secondaryRejectedQuantity: secRejQtyReport,
             inspectedQuantity: Number(inspectedQuantity) || processedQty,
             inspector: req.user?._id || req.user?.id
         }], sOpts());

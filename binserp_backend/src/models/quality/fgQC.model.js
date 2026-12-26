@@ -40,6 +40,22 @@ export const FGQCSchema = new mongoose.Schema({
     type: String,
     default: "PCS"
   },
+  selectedUnit: {
+    type: String,
+    default: ""
+  },
+  hasSecondaryUnit: {
+    type: Boolean,
+    default: false
+  },
+  secondaryUnit: {
+    type: String,
+    default: ""
+  },
+  conversionFactor: {
+    type: Number,
+    default: 1
+  },
 
   // Quantities
   lotQuantity: {
@@ -59,6 +75,22 @@ export const FGQCSchema = new mongoose.Schema({
     default: 0
   },
   reworkQuantity: {
+    type: Number,
+    default: 0
+  },
+  secondaryLotQuantity: {
+    type: Number,
+    default: 0
+  },
+  secondaryAcceptedQuantity: {
+    type: Number,
+    default: 0
+  },
+  secondaryRejectedQuantity: {
+    type: Number,
+    default: 0
+  },
+  secondaryReworkQuantity: {
     type: Number,
     default: 0
   },

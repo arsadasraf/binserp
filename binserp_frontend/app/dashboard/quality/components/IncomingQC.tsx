@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import { generateSCNPDF, SCNReportData, SCNItemData } from "@/src/utils/generateSCNPDF";
+import { getQcUomInfo, fmtQcQty } from "@/src/utils/qcDualUomHelper";
 
 const DEFECT_CATEGORIES = [
   "Dimensional Deviation",
@@ -354,12 +355,17 @@ export default function IncomingQC() {
       const token = getSessionAuthFlag();
       const promises = selectedGRN.items.map((item: any) => {
         const data = inspectionData[item._id] || { rejectedQuantity: 0, defectCategory: "", remarks: "" };
+        const uom = getQcUomInfo(item);
         const prevInspected = records
           .filter(r => (r.grnId?._id || r.grnId) === selectedGRN._id && (r.grnItemId === item._id || (r.materialId && (item.material?._id || item.material) && (r.materialId === (item.material?._id || item.material)))))
           .reduce((sum, r) => sum + (Number(r.acceptedQuantity || 0) + Number(r.rejectedQuantity || 0)), 0);
-        const lotQtyToInspect = prevInspected > 0 ? Math.max(0, Number(item.quantity || 0) - prevInspected) : Number(item.quantity || 0);
-        const rejQty = Math.max(0, Math.min(lotQtyToInspect, Number(data.rejectedQuantity || 0)));
-        const acceptedQty = lotQtyToInspect - rejQty;
+        const lotQtyPrimary = prevInspected > 0 ? Math.max(0, Number(item.quantity || 0) - prevInspected) : Number(item.quantity || 0);
+        const lotQtyDisplay = uom.toDisplayQty(lotQtyPrimary);
+        // User enters rejected qty in the exact GRN received unit (`uom.displayUnit`)
+        const rejDisplayQty = Math.max(0, Math.min(lotQtyDisplay, Number(data.rejectedQuantity || 0)));
+        const accDisplayQty = Math.max(0, parseFloat((lotQtyDisplay - rejDisplayQty).toFixed(4)));
+        const rejQty = Math.max(0, Math.min(lotQtyPrimary, uom.displayToPrimaryQty(rejDisplayQty)));
+        const acceptedQty = Math.max(0, parseFloat((lotQtyPrimary - rejQty).toFixed(4)));
         const status = rejQty > 0 ? (acceptedQty > 0 ? "Conditional" : "Rejected") : "Accepted";
 
         let matName = item.materialName;
@@ -384,10 +390,18 @@ export default function IncomingQC() {
           materialName: matName,
           supplierName: selectedGRN.supplierName || selectedGRN.supplier?.name || selectedGRN.customerName || selectedGRN.customer?.name || "Supplier / Vendor",
           batchNumber: item.heatNo || item.batchNo || "",
-          receivedQuantity: lotQtyToInspect,
-          inspectedQuantity: lotQtyToInspect,
+          unit: uom.primaryUnit,
+          selectedUnit: uom.selectedUnit,
+          hasSecondaryUnit: uom.hasSecondaryUnit,
+          secondaryUnit: uom.secondaryUnit,
+          conversionFactor: uom.conversionFactor,
+          receivedQuantity: lotQtyPrimary,
+          inspectedQuantity: lotQtyPrimary,
           acceptedQuantity: acceptedQty,
           rejectedQuantity: rejQty,
+          secondaryReceivedQuantity: uom.hasSecondaryUnit ? (uom.isSecSelected ? lotQtyDisplay : uom.toPairedQty(lotQtyPrimary)) : 0,
+          secondaryAcceptedQuantity: uom.hasSecondaryUnit ? (uom.isSecSelected ? accDisplayQty : uom.toPairedQty(acceptedQty)) : 0,
+          secondaryRejectedQuantity: uom.hasSecondaryUnit ? (uom.isSecSelected ? rejDisplayQty : uom.toPairedQty(rejQty)) : 0,
           remarks: data.remarks ? `${data.defectCategory ? `[${data.defectCategory}] ` : ''}${data.remarks}` : (data.defectCategory || ""),
           inspectionResults: [],
           overallStatus: status
@@ -400,22 +414,24 @@ export default function IncomingQC() {
 
       await Promise.all(promises);
 
-      // Auto-generate SCN PDF for the lot
+      // Auto-generate SCN PDF for the lot (in exact GRN received unit)
       const scnItems: SCNItemData[] = selectedGRN.items.map((item: any) => {
         const data = inspectionData[item._id] || { rejectedQuantity: 0, defectCategory: "", remarks: "" };
+        const uom = getQcUomInfo(item);
         const prevInspected = records
           .filter(r => (r.grnId?._id || r.grnId) === selectedGRN._id && (r.grnItemId === item._id || (r.materialId && (item.material?._id || item.material) && (r.materialId === (item.material?._id || item.material)))))
           .reduce((sum, r) => sum + (Number(r.acceptedQuantity || 0) + Number(r.rejectedQuantity || 0)), 0);
-        const lotQtyToInspect = prevInspected > 0 ? Math.max(0, Number(item.quantity || 0) - prevInspected) : Number(item.quantity || 0);
-        const rejQty = Math.max(0, Math.min(lotQtyToInspect, Number(data.rejectedQuantity || 0)));
-        const acceptedQty = lotQtyToInspect - rejQty;
+        const lotQtyPrimary = prevInspected > 0 ? Math.max(0, Number(item.quantity || 0) - prevInspected) : Number(item.quantity || 0);
+        const lotQtyDisplay = uom.toDisplayQty(lotQtyPrimary);
+        const rejDisplayQty = Math.max(0, Math.min(lotQtyDisplay, Number(data.rejectedQuantity || 0)));
+        const accDisplayQty = Math.max(0, parseFloat((lotQtyDisplay - rejDisplayQty).toFixed(4)));
         return {
           materialName: item.materialName || item.name || "Material",
-          unit: item.unit || "PCS",
-          receivedQuantity: lotQtyToInspect,
-          acceptedQuantity: acceptedQty,
-          rejectedQuantity: rejQty,
-          rejectionReason: data.remarks || data.defectCategory || (rejQty > 0 ? "Defect Found" : "Passed"),
+          unit: uom.displayUnit,
+          receivedQuantity: lotQtyDisplay,
+          acceptedQuantity: accDisplayQty,
+          rejectedQuantity: rejDisplayQty,
+          rejectionReason: data.remarks || data.defectCategory || (rejDisplayQty > 0 ? "Defect Found" : "Passed"),
           defectCategory: data.defectCategory
         };
       });
@@ -852,12 +868,24 @@ export default function IncomingQC() {
                             <span className="font-mono text-indigo-600 dark:text-indigo-400">{totalItems} {totalItems === 1 ? 'Item' : 'Items'}</span>
                           </p>
                           <div className="space-y-1 max-h-20 overflow-y-auto">
-                            {(grn.items || []).slice(0, 3).map((item: any, idx: number) => (
-                              <div key={idx} className="flex justify-between text-xs text-slate-700 dark:text-slate-300 font-medium">
-                                <span className="truncate max-w-[170px]">{item.materialName || item.name || "Item"}</span>
-                                <span className="font-mono font-bold text-slate-900 dark:text-white">+{item.quantity} {item.unit || "PCS"}</span>
-                              </div>
-                            ))}
+                            {(grn.items || []).slice(0, 3).map((item: any, idx: number) => {
+                              const uom = getQcUomInfo(item);
+                              const dispQty = uom.toDisplayQty(Number(item.quantity || 0));
+                              const pairQty = uom.toPairedQty(Number(item.quantity || 0));
+                              return (
+                                <div key={idx} className="flex justify-between items-start gap-2 text-xs text-slate-700 dark:text-slate-300 font-medium">
+                                  <span className="truncate max-w-[165px]">{item.materialName || item.name || "Item"}</span>
+                                  <span className="font-mono font-bold text-slate-900 dark:text-white text-right shrink-0">
+                                    +{fmtQcQty(dispQty)} {uom.displayUnit}
+                                    {uom.hasSecondaryUnit && (
+                                      <span className="block text-[10px] text-indigo-600 dark:text-indigo-400 font-semibold">
+                                        ({fmtQcQty(pairQty)} {uom.pairedUnit})
+                                      </span>
+                                    )}
+                                  </span>
+                                </div>
+                              );
+                            })}
                             {totalItems > 3 && (
                               <p className="text-[10px] text-slate-400 italic text-right">+ {totalItems - 3} more items...</p>
                             )}
@@ -1012,6 +1040,10 @@ export default function IncomingQC() {
                         const inspDate = rec.createdAt ? new Date(rec.createdAt).toLocaleDateString("en-IN", { day: '2-digit', month: 'short', year: 'numeric' }) : "-";
                         const party = rec.supplierName || rec.grnId?.supplierName || rec.grnId?.supplier?.name || rec.grnId?.customerName || "-";
                         const isRejected = Number(rec.rejectedQuantity || 0) > 0 || rec.overallStatus === "Rejected";
+                        const recUom = getQcUomInfo(rec);
+                        const dispRec = recUom.toDisplayQty(Number(rec.receivedQuantity || 0));
+                        const dispAcc = recUom.toDisplayQty(Number(rec.acceptedQuantity || 0));
+                        const dispRej = recUom.toDisplayQty(Number(rec.rejectedQuantity || 0));
 
                         return (
                           <tr
@@ -1032,17 +1064,28 @@ export default function IncomingQC() {
                             <td className="px-4 py-3.5 font-medium text-slate-800 dark:text-slate-200 max-w-[200px] truncate" title={rec.materialName}>
                               {rec.materialName}
                             </td>
-                            <td className="px-4 py-3.5 text-center font-bold text-slate-900 dark:text-white">
-                              {rec.receivedQuantity}
+                            <td className="px-4 py-3.5 text-center font-bold text-slate-900 dark:text-white whitespace-nowrap">
+                              <div>{fmtQcQty(dispRec)} <span className="text-[10px] text-slate-500">{recUom.displayUnit}</span></div>
+                              {recUom.hasSecondaryUnit && (
+                                <div className="text-[10px] font-semibold text-indigo-600 dark:text-indigo-400">({fmtQcQty(recUom.toPairedQty(Number(rec.receivedQuantity || 0)))} {recUom.pairedUnit})</div>
+                              )}
                             </td>
-                            <td className="px-4 py-3.5 text-center font-bold text-emerald-600 dark:text-emerald-400">
-                              {rec.acceptedQuantity}
+                            <td className="px-4 py-3.5 text-center font-bold text-emerald-600 dark:text-emerald-400 whitespace-nowrap">
+                              <div>{fmtQcQty(dispAcc)} <span className="text-[10px] opacity-80">{recUom.displayUnit}</span></div>
+                              {recUom.hasSecondaryUnit && (
+                                <div className="text-[10px] font-semibold opacity-80">({fmtQcQty(recUom.toPairedQty(Number(rec.acceptedQuantity || 0)))} {recUom.pairedUnit})</div>
+                              )}
                             </td>
-                            <td className="px-4 py-3.5 text-center font-bold">
+                            <td className="px-4 py-3.5 text-center font-bold whitespace-nowrap">
                               {Number(rec.rejectedQuantity || 0) > 0 ? (
-                                <span className="text-rose-600 dark:text-rose-400 font-mono font-black">
-                                  {rec.rejectedQuantity}
-                                </span>
+                                <div>
+                                  <span className="text-rose-600 dark:text-rose-400 font-mono font-black">
+                                    {fmtQcQty(dispRej)} {recUom.displayUnit}
+                                  </span>
+                                  {recUom.hasSecondaryUnit && (
+                                    <div className="text-[10px] font-semibold text-rose-500">({fmtQcQty(recUom.toPairedQty(Number(rec.rejectedQuantity || 0)))} {recUom.pairedUnit})</div>
+                                  )}
+                                </div>
                               ) : (
                                 <span className="text-slate-400 font-mono">0</span>
                               )}
@@ -1145,13 +1188,16 @@ export default function IncomingQC() {
                     <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                       {selectedGRN.items.map((item: any) => {
                         const data = inspectionData[item._id] || { rejectedQuantity: 0, defectCategory: "Dimensional Deviation", remarks: "" };
-                        const receivedQty = Number(item.quantity || 0);
+                        const uom = getQcUomInfo(item);
+                        const receivedPrimary = Number(item.quantity || 0);
                         const prevInspected = records
                           .filter(r => (r.grnId?._id || r.grnId) === selectedGRN._id && (r.grnItemId === item._id || (r.materialId && (item.material?._id || item.material) && (r.materialId === (item.material?._id || item.material)))))
                           .reduce((sum, r) => sum + (Number(r.acceptedQuantity || 0) + Number(r.rejectedQuantity || 0)), 0);
-                        const pendingQty = prevInspected > 0 ? Math.max(0, receivedQty - prevInspected) : receivedQty;
-                        const rejQty = Math.max(0, Math.min(pendingQty, Number(data.rejectedQuantity || 0)));
-                        const acceptedQty = pendingQty - rejQty;
+                        const pendingPrimary = prevInspected > 0 ? Math.max(0, receivedPrimary - prevInspected) : receivedPrimary;
+                        const receivedDisplay = uom.toDisplayQty(receivedPrimary);
+                        const pendingDisplay = uom.toDisplayQty(pendingPrimary);
+                        const rejQty = Math.max(0, Math.min(pendingDisplay, Number(data.rejectedQuantity || 0)));
+                        const acceptedQty = Math.max(0, parseFloat((pendingDisplay - rejQty).toFixed(4)));
                         const desc = item.material?.descriptions || item.material?.description || item.description || item.descriptions || item.specification;
 
                         return (
@@ -1159,31 +1205,53 @@ export default function IncomingQC() {
                             <td className="px-3 py-3">
                               <div className="font-bold text-slate-900 dark:text-white">{item.materialName || item.name}</div>
                               {desc && <div className="text-[11px] text-slate-500 italic mt-0.5 line-clamp-2">{desc}</div>}
-                              <div className="text-[10px] text-slate-400 font-mono mt-0.5">Unit: {item.unit || "PCS"}</div>
+                              <div className="text-[10px] text-indigo-600 dark:text-indigo-400 font-mono font-semibold mt-0.5">
+                                GRN Unit: {uom.displayUnit}
+                                {uom.hasSecondaryUnit && (
+                                  <span className="text-slate-400 ml-1">(1 {uom.primaryUnit} = {uom.conversionFactor} {uom.secondaryUnit})</span>
+                                )}
+                              </div>
                             </td>
-                            <td className="px-3 py-3 text-center">
-                              <div className="font-black text-slate-900 dark:text-white">{receivedQty}</div>
+                            <td className="px-3 py-3 text-center whitespace-nowrap">
+                              <div className="font-black text-slate-900 dark:text-white">{fmtQcQty(receivedDisplay)} {uom.displayUnit}</div>
+                              {uom.hasSecondaryUnit && (
+                                <div className="text-[10px] font-semibold text-indigo-600 dark:text-indigo-400">({fmtQcQty(uom.toPairedQty(receivedPrimary))} {uom.pairedUnit})</div>
+                              )}
                               {prevInspected > 0 && (
                                 <div className="text-[9.5px] font-semibold text-amber-600 dark:text-amber-400">
-                                  Pending: {pendingQty}
+                                  Pending: {fmtQcQty(pendingDisplay)} {uom.displayUnit}
                                 </div>
                               )}
                             </td>
-                            <td className="px-3 py-3 text-center">
-                              <span className="font-black text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/60 px-2.5 py-1 rounded-lg border border-emerald-200 dark:border-emerald-800">
-                                {acceptedQty}
+                            <td className="px-3 py-3 text-center whitespace-nowrap">
+                              <span className="font-black text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/60 px-2.5 py-1 rounded-lg border border-emerald-200 dark:border-emerald-800 inline-block">
+                                {fmtQcQty(acceptedQty)} {uom.displayUnit}
                               </span>
+                              {uom.hasSecondaryUnit && (
+                                <div className="text-[10px] font-semibold text-emerald-600/80 dark:text-emerald-400/80 mt-0.5">
+                                  ({fmtQcQty(uom.toPairedQty(uom.displayToPrimaryQty(acceptedQty)))} {uom.pairedUnit})
+                                </div>
+                              )}
                             </td>
                             <td className="px-3 py-3">
-                              <input
-                                type="number"
-                                min="0"
-                                max={pendingQty}
-                                value={data.rejectedQuantity}
-                                onChange={(e) => handleItemChange(item._id, "rejectedQuantity", Number(e.target.value))}
-                                className="w-full border border-rose-300 dark:border-rose-800 rounded-lg px-2.5 py-1.5 text-xs focus:ring-2 focus:ring-rose-500 outline-none font-bold text-rose-600 dark:text-rose-400 bg-rose-50/50 dark:bg-rose-950/30"
-                                placeholder="0"
-                              />
+                              <div className="flex items-center gap-1">
+                                <input
+                                  type="number"
+                                  step="any"
+                                  min="0"
+                                  max={pendingDisplay}
+                                  value={data.rejectedQuantity}
+                                  onChange={(e) => handleItemChange(item._id, "rejectedQuantity", Number(e.target.value))}
+                                  className="w-full border border-rose-300 dark:border-rose-800 rounded-lg px-2.5 py-1.5 text-xs focus:ring-2 focus:ring-rose-500 outline-none font-bold text-rose-600 dark:text-rose-400 bg-rose-50/50 dark:bg-rose-950/30"
+                                  placeholder="0"
+                                />
+                                <span className="text-[10px] font-bold text-rose-500 shrink-0">{uom.displayUnit}</span>
+                              </div>
+                              {uom.hasSecondaryUnit && rejQty > 0 && (
+                                <div className="text-[10px] font-semibold text-rose-500 mt-0.5">
+                                  ({fmtQcQty(uom.toPairedQty(uom.displayToPrimaryQty(rejQty)))} {uom.pairedUnit})
+                                </div>
+                              )}
                             </td>
                             <td className="px-3 py-3">
                               <select
@@ -1221,13 +1289,16 @@ export default function IncomingQC() {
                 <div className="md:hidden space-y-3">
                   {selectedGRN.items.map((item: any, idx: number) => {
                     const data = inspectionData[item._id] || { rejectedQuantity: 0, defectCategory: "Dimensional Deviation", remarks: "" };
-                    const receivedQty = Number(item.quantity || 0);
+                    const uom = getQcUomInfo(item);
+                    const receivedPrimary = Number(item.quantity || 0);
                     const prevInspected = records
                       .filter(r => (r.grnId?._id || r.grnId) === selectedGRN._id && (r.grnItemId === item._id || (r.materialId && (item.material?._id || item.material) && (r.materialId === (item.material?._id || item.material)))))
                       .reduce((sum, r) => sum + (Number(r.acceptedQuantity || 0) + Number(r.rejectedQuantity || 0)), 0);
-                    const pendingQty = prevInspected > 0 ? Math.max(0, receivedQty - prevInspected) : receivedQty;
-                    const rejQty = Math.max(0, Math.min(pendingQty, Number(data.rejectedQuantity || 0)));
-                    const acceptedQty = pendingQty - rejQty;
+                    const pendingPrimary = prevInspected > 0 ? Math.max(0, receivedPrimary - prevInspected) : receivedPrimary;
+                    const receivedDisplay = uom.toDisplayQty(receivedPrimary);
+                    const pendingDisplay = uom.toDisplayQty(pendingPrimary);
+                    const rejQty = Math.max(0, Math.min(pendingDisplay, Number(data.rejectedQuantity || 0)));
+                    const acceptedQty = Math.max(0, parseFloat((pendingDisplay - rejQty).toFixed(4)));
                     const desc = item.material?.descriptions || item.material?.description || item.description || item.descriptions || item.specification;
 
                     return (
@@ -1237,15 +1308,23 @@ export default function IncomingQC() {
                             <span className="text-[10px] font-mono text-slate-400 font-bold">ITEM #{idx + 1}</span>
                             <h4 className="text-xs font-black text-slate-900 dark:text-white">{item.materialName || item.name}</h4>
                             {desc && <p className="text-[11px] text-slate-500 italic mt-0.5">{desc}</p>}
-                            <p className="text-[10px] text-slate-400 font-mono mt-0.5">Unit: {item.unit || "PCS"}</p>
+                            <p className="text-[10px] text-indigo-600 dark:text-indigo-400 font-mono font-semibold mt-0.5">
+                              GRN Unit: {uom.displayUnit}
+                              {uom.hasSecondaryUnit && <span className="text-slate-400 ml-1">(1 {uom.primaryUnit} = {uom.conversionFactor} {uom.secondaryUnit})</span>}
+                            </p>
                           </div>
                           <div className="text-right">
-                            <span className="text-xs font-bold text-slate-500 bg-white dark:bg-slate-900 px-2 py-0.5 rounded-lg border border-slate-200 dark:border-slate-700 inline-block">
-                              Total: {receivedQty}
+                            <span className="text-xs font-bold text-slate-600 bg-white dark:bg-slate-900 px-2 py-0.5 rounded-lg border border-slate-200 dark:border-slate-700 inline-block">
+                              Total: {fmtQcQty(receivedDisplay)} {uom.displayUnit}
                             </span>
+                            {uom.hasSecondaryUnit && (
+                              <div className="text-[10px] font-semibold text-indigo-600 dark:text-indigo-400 mt-0.5">
+                                ({fmtQcQty(uom.toPairedQty(receivedPrimary))} {uom.pairedUnit})
+                              </div>
+                            )}
                             {prevInspected > 0 && (
                               <div className="text-[10px] font-bold text-amber-600 dark:text-amber-400 mt-1">
-                                Pending: {pendingQty}
+                                Pending: {fmtQcQty(pendingDisplay)} {uom.displayUnit}
                               </div>
                             )}
                           </div>
@@ -1254,15 +1333,19 @@ export default function IncomingQC() {
                         {/* Quantities Row */}
                         <div className="grid grid-cols-2 gap-2 bg-white dark:bg-slate-900 p-2.5 rounded-xl border border-slate-200 dark:border-slate-700">
                           <div>
-                            <p className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 uppercase">Accepted Qty</p>
-                            <p className="text-sm font-black text-emerald-600 dark:text-emerald-400">{acceptedQty}</p>
+                            <p className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 uppercase">Accepted ({uom.displayUnit})</p>
+                            <p className="text-sm font-black text-emerald-600 dark:text-emerald-400">{fmtQcQty(acceptedQty)} {uom.displayUnit}</p>
+                            {uom.hasSecondaryUnit && (
+                              <p className="text-[10px] font-semibold text-emerald-600/80">({fmtQcQty(uom.toPairedQty(uom.displayToPrimaryQty(acceptedQty)))} {uom.pairedUnit})</p>
+                            )}
                           </div>
                           <div>
-                            <p className="text-[10px] font-bold text-rose-600 dark:text-rose-400 uppercase">Rejected Qty</p>
+                            <p className="text-[10px] font-bold text-rose-600 dark:text-rose-400 uppercase">Rejected ({uom.displayUnit})</p>
                             <input
                               type="number"
+                              step="any"
                               min="0"
-                              max={pendingQty}
+                              max={pendingDisplay}
                               value={data.rejectedQuantity}
                               onChange={(e) => handleItemChange(item._id, "rejectedQuantity", Number(e.target.value))}
                               className="w-full mt-0.5 border border-rose-300 dark:border-rose-800 rounded-lg px-2 py-1 text-xs font-bold text-rose-600 dark:text-rose-400 bg-rose-50/50 dark:bg-rose-950/30"

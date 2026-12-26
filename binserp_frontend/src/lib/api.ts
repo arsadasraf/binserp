@@ -1,6 +1,7 @@
 import { API_BASE_URL, getApiBaseUrl } from "@/src/utils/config";
 import { COOKIE_AUTH_FLAG, updateRefreshedTokens } from "@/src/lib/session";
 import { notifyDataMutated } from "@/src/lib/cacheBridge";
+import { humanizeErrorMessage } from "@/src/utils/errorDisplayHelper";
 
 interface FetchOptions extends RequestInit {
   token?: string | null;
@@ -125,7 +126,7 @@ export const apiRequest = async (
       throw error;
     }
     console.warn("API Request Error:", error?.message || error);
-    throw new Error(error?.message || "Network error. Please check your connection and try again.");
+    throw new Error(humanizeErrorMessage(error?.message, "Network error. Please check your connection and try again."));
   }
 };
 
@@ -146,7 +147,7 @@ const handleApiResponse = async (response: Response) => {
         if (text && text.length < 200 && !text.includes("<")) errorMsg = text;
       } catch {}
     }
-    throw new Error(errorMsg);
+    throw new Error(humanizeErrorMessage(errorMsg));
   }
 
   if (isJson) {

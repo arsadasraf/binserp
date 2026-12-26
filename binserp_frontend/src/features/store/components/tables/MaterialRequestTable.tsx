@@ -6,6 +6,7 @@ import { useStoreApprovalSettings } from '@/src/hooks/useStoreApprovalSettings';
 import { useTimeLockPolicy } from '@/src/hooks/useTimeLockPolicy';
 import { formatPrimaryQty, convertPrimaryToSecondaryQty } from '@/src/utils/dualUomHelper';
 import TablePaginationBar from '@/src/components/TablePaginationBar';
+import { formatMrpDisplay } from '@/src/utils/mrpDisplayHelper';
 
 interface MaterialRequestTableProps {
     requests: any[];
@@ -141,8 +142,8 @@ export default function MaterialRequestTable({ requests, onIssue, onReject, onVi
                                 <td className="p-4">
                                     {request.mrpNumber ? (
                                         <div className="flex flex-col items-start gap-1">
-                                            <span className="bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 font-mono text-xs px-2.5 py-1 rounded-lg font-bold">
-                                                MRP: {request.mrpNumber}
+                                            <span className="bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 text-xs px-2.5 py-1 rounded-lg font-bold max-w-[220px] truncate" title={`MRP: ${formatMrpDisplay(request)}`}>
+                                                MRP: {formatMrpDisplay(request)}
                                             </span>
                                             {request.targetFgItemName && (
                                                 <span className="bg-purple-50 dark:bg-purple-950/60 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-800 text-[10px] px-2 py-0.5 rounded-md font-bold max-w-[200px] truncate" title={`Target FG: ${request.targetFgItemName}${request.targetFgItemDescription ? ` — ${request.targetFgItemDescription}` : ''}`}>
@@ -382,8 +383,8 @@ export default function MaterialRequestTable({ requests, onIssue, onReject, onVi
                         <div className="flex flex-wrap items-center justify-between text-xs text-gray-500 gap-1.5 pt-0.5">
                             <div>
                                 {request.mrpNumber ? (
-                                    <span className="bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 font-mono text-[11px] px-2 py-0.5 rounded-md font-bold">
-                                        MRP: {request.mrpNumber}
+                                    <span className="bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 text-[11px] px-2 py-0.5 rounded-md font-bold inline-block max-w-[210px] truncate" title={`MRP: ${formatMrpDisplay(request)}`}>
+                                        MRP: {formatMrpDisplay(request)}
                                     </span>
                                 ) : request.soNumber || request.salesOrder?.orderNumber ? (
                                     <span className="bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 border border-slate-200 dark:border-slate-700 font-mono text-[11px] px-2 py-0.5 rounded-md font-bold">

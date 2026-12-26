@@ -14,6 +14,24 @@ const getCompanyId = (req) => {
 };
 
 /**
+ * Escapes special regex characters and collapses internal whitespace into `\s+`
+ * with optional leading/trailing whitespace so `"Motor  2HP "` matches `"Motor 2HP"` case-insensitively.
+ */
+const buildFlexibleNameRegex = (rawName) => {
+  const cleaned = String(rawName || '').trim().replace(/\s+/g, ' ');
+  if (!cleaned) return null;
+  const escaped = cleaned
+    .split(' ')
+    .map(part => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+    .join('\\s+');
+  return new RegExp(`^\\s*${escaped}\\s*$`, 'i');
+};
+
+const hasExplicitNumericValue = (val) => {
+  return val !== undefined && val !== null && String(val).trim() !== '' && !Number.isNaN(Number(val));
+};
+
+/**
  * Pre-check for duplicate item names before importing via Excel.
  * Checks against existing records in the system for the current company.
  */
@@ -61,10 +79,11 @@ export const checkMasterDuplicates = asyncHandler(async (req, res) => {
     Model = req.getModel('RawMaterial', rawMaterialSchema);
   }
 
-  // Case-insensitive match against cleanNames
-  const regexQueries = cleanNames.map(name => ({
-    [nameField]: { $regex: new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') }
-  }));
+  // Case-insensitive & whitespace-tolerant match against cleanNames
+  const regexQueries = cleanNames
+    .map(name => buildFlexibleNameRegex(name))
+    .filter(Boolean)
+    .map(rx => ({ [nameField]: { $regex: rx } }));
 
   const existingDocs = await Model.find(
     { company: companyId, $or: regexQueries },
@@ -83,6 +102,7 @@ export const checkMasterDuplicates = asyncHandler(async (req, res) => {
 
 export const bulkImportMasters = asyncHandler(async (req, res) => {
   const { masterTab, items, overwrite } = req.body;
+  const tab = (masterTab || '').toString().trim().toLowerCase();
   const companyId = getCompanyId(req);
   const { userId, userName } = getUserAudit(req);
 
@@ -128,9 +148,10 @@ export const bulkImportMasters = asyncHandler(async (req, res) => {
       }
 
       if (Model) {
-        const regexQueries = cleanNames.map(name => ({
-          [nameField]: { $regex: new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') }
-        }));
+        const regexQueries = cleanNames
+          .map(name => buildFlexibleNameRegex(name))
+          .filter(Boolean)
+          .map(rx => ({ [nameField]: { $regex: rx } }));
         const existingDocs = await Model.find(
           { company: companyId, $or: regexQueries },
           { [nameField]: 1 }
@@ -148,13 +169,13 @@ export const bulkImportMasters = asyncHandler(async (req, res) => {
   }
 
   if (
-    masterTab === 'rm-bo-item' || masterTab === 'materials' || masterTab === 'rm-item' || masterTab === 'raw-materials' || masterTab === 'raw-material' ||
-    masterTab === 'bo-item' || masterTab === 'bought-out' || masterTab === 'bought-outs' || masterTab === 'bo-items' ||
-    masterTab === 'inventory-bo' || masterTab === 'inventory-rm' ||
-    masterTab === 'consumable-item' || masterTab === 'consumables' || masterTab === 'inventory-consumable'
+    tab === 'rm-bo-item' || tab === 'materials' || tab === 'rm-item' || tab === 'raw-materials' || tab === 'raw-material' ||
+    tab === 'bo-item' || tab === 'bought-out' || tab === 'bought-outs' || tab === 'bo-items' ||
+    tab === 'inventory-bo' || tab === 'inventory-rm' ||
+    tab === 'consumable-item' || tab === 'consumables' || tab === 'consumable' || tab === 'inventory-consumable'
   ) {
-    const isConsumable = masterTab === 'consumable-item' || masterTab === 'consumables' || masterTab === 'inventory-consumable';
-    const isBoughtOut = masterTab === 'bo-item' || masterTab === 'bought-out' || masterTab === 'bought-outs' || masterTab === 'bo-items' || masterTab === 'inventory-bo';
+    const isConsumable = tab === 'consumable-item' || tab === 'consumables' || tab === 'consumable' || tab === 'inventory-consumable';
+    const isBoughtOut = tab === 'bo-item' || tab === 'bought-out' || tab === 'bought-outs' || tab === 'bo-items' || tab === 'inventory-bo';
     
     const RawMaterial = req.getModel('RawMaterial', rawMaterialSchema);
     const BoughtOut = req.getModel('BoughtOut', boughtOutSchema);
@@ -302,7 +323,20 @@ export const bulkImportMasters = asyncHandler(async (req, res) => {
       const defaultPrefix = isConsumable ? 'CON' : (determinedItemType === 'Bought Out' ? 'BO' : 'RM');
       const rawCode = (item.code || item.materialCode || '').toString().trim();
       const isCodeInvalid = !rawCode || isPlaceholderCode(rawCode);
-      const materialCode = isCodeInvalid ? `${defaultPrefix}-${Math.floor(10000 + Math.random() * 90000)}` : rawCode;
+
+      const nameRegex = buildFlexibleNameRegex(itemName);
+      const rmBoQuery = { company: companyId, name: { $regex: nameRegex } };
+      const DedicatedModel = isConsumable ? ConsumableItem : (determinedItemType === 'Bought Out' ? BoughtOut : RawMaterial);
+
+      // Look up existing dedicated record first so we preserve its code and createdBy audit on update
+      let existingDedicated = await DedicatedModel.findOne(rmBoQuery);
+      if (!existingDedicated && !isCodeInvalid) {
+        existingDedicated = await DedicatedModel.findOne({ company: companyId, code: rawCode });
+      }
+
+      const materialCode = !isCodeInvalid
+        ? rawCode
+        : (existingDedicated?.code || `${defaultPrefix}-${Math.floor(10000 + Math.random() * 90000)}`);
 
       const rmBoDoc = {
         company: companyId,
@@ -320,78 +354,121 @@ export const bulkImportMasters = asyncHandler(async (req, res) => {
         hsnCode: rawHsn,
         categoryId: category?._id,
         ...(locationId ? { locationId } : {}),
-        createdBy: userId,
-        createdByName: userName,
         updatedBy: userId,
         updatedByName: userName
       };
 
       let rmBoItem = null;
-      const rmBoQuery = { company: companyId, name: { $regex: new RegExp(`^${itemName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') } };
-
-      const DedicatedModel = isConsumable ? ConsumableItem : (determinedItemType === 'Bought Out' ? BoughtOut : RawMaterial);
 
       if (overwrite) {
-        rmBoItem = await DedicatedModel.findOneAndUpdate(
-          rmBoQuery,
-          { $set: rmBoDoc },
-          { upsert: true, new: true }
-        );
-        if (!isConsumable) {
-          await RmBoItem.findOneAndUpdate(
-            { _id: rmBoItem._id },
-            { $set: { ...rmBoDoc, company: companyId } },
-            { upsert: true, new: true }
+        if (existingDedicated) {
+          rmBoItem = await DedicatedModel.findByIdAndUpdate(
+            existingDedicated._id,
+            { $set: rmBoDoc },
+            { new: true }
           );
+          updatedCount++;
+        } else {
+          rmBoItem = await DedicatedModel.create({
+            ...rmBoDoc,
+            createdBy: userId,
+            createdByName: userName
+          });
+          insertedCount++;
         }
-        updatedCount++;
+
+        if (!isConsumable && rmBoItem) {
+          // Sync to legacy RmBoItem: update by _id OR existing legacy record with same name to avoid shadow duplicates
+          const legacyById = await RmBoItem.findById(rmBoItem._id);
+          if (legacyById) {
+            await RmBoItem.findByIdAndUpdate(rmBoItem._id, { $set: { ...rmBoDoc, company: companyId } });
+          } else {
+            const legacyByName = await RmBoItem.findOne({ company: companyId, name: { $regex: nameRegex } });
+            if (legacyByName) {
+              await RmBoItem.findByIdAndUpdate(legacyByName._id, { $set: { ...rmBoDoc, company: companyId } });
+            } else {
+              await RmBoItem.findOneAndUpdate(
+                { _id: rmBoItem._id },
+                { $set: { ...rmBoDoc, company: companyId, createdBy: userId, createdByName: userName } },
+                { upsert: true, new: true }
+              );
+            }
+          }
+        }
       } else {
-        rmBoItem = await DedicatedModel.findOne(rmBoQuery);
+        rmBoItem = existingDedicated;
         if (!rmBoItem) {
-          rmBoItem = await DedicatedModel.create(rmBoDoc);
+          rmBoItem = await DedicatedModel.create({
+            ...rmBoDoc,
+            createdBy: userId,
+            createdByName: userName
+          });
           if (!isConsumable) {
-            await RmBoItem.findOneAndUpdate(
-              { _id: rmBoItem._id },
-              { $set: { ...rmBoDoc, company: companyId } },
-              { upsert: true, new: true }
-            );
+            const legacyByName = await RmBoItem.findOne({ company: companyId, name: { $regex: nameRegex } });
+            if (legacyByName) {
+              await RmBoItem.findByIdAndUpdate(legacyByName._id, { $set: { ...rmBoDoc, company: companyId } });
+            } else {
+              await RmBoItem.findOneAndUpdate(
+                { _id: rmBoItem._id },
+                { $set: { ...rmBoDoc, company: companyId, createdBy: userId, createdByName: userName } },
+                { upsert: true, new: true }
+              );
+            }
           }
           insertedCount++;
         }
       }
 
-      // 4. Upsert or Create Inventory Record
-      const invDoc = {
+      // 4. Upsert or Update Inventory Record (without creating duplicate Inventory rows or wiping live stock!)
+      const invItemType = isConsumable ? 'Consumable' : determinedItemType;
+      const hasExplicitStock = hasExplicitNumericValue(item.openingStock) || hasExplicitNumericValue(item.currentStock);
+      const explicitStockVal = hasExplicitNumericValue(item.openingStock)
+        ? Number(item.openingStock)
+        : (hasExplicitNumericValue(item.currentStock) ? Number(item.currentStock) : 0);
+
+      const invUpdateFields = {
         company: companyId,
         materialCode,
         materialName: itemName,
-        itemType: isConsumable ? 'Consumable' : determinedItemType,
+        itemType: invItemType,
         unit: baseUnit,
+        hasSecondaryUnit: isDualUnit,
+        secondaryUnit: secUnit,
+        conversionFactor: convFactor,
         status: finalStatus,
         isActive: finalActive,
-        currentStock: Number(item.openingStock ?? item.currentStock ?? 0),
         reorderLevel: Number(item.minStock ?? item.minimumStock ?? 0),
-        reorderQuantity: Number(item.maxStock ?? 0),
-        unitPrice: Number(item.rate ?? 0),
-        location: rawLocation || '',
+        ...(hasExplicitNumericValue(item.maxStock) ? { reorderQuantity: Number(item.maxStock) } : {}),
+        ...(hasExplicitNumericValue(item.rate) ? { unitPrice: Number(item.rate) } : {}),
+        ...(rawLocation ? { location: rawLocation } : {}),
         ...(locationId ? { locationId } : {}),
         ...(category?._id ? { categoryId: category._id } : {}),
-        ...(rmBoItem?._id ? { materialId: rmBoItem._id } : {})
+        ...(rmBoItem?._id ? { materialId: rmBoItem._id } : {}),
+        ...(hasExplicitStock ? { currentStock: explicitStockVal } : {})
       };
 
-      await Inventory.findOneAndUpdate(
-        {
-          company: companyId,
-          $or: [
-            { materialCode },
-            ...(rmBoItem?._id ? [{ materialId: rmBoItem._id }] : [])
-          ]
-        },
-        { $set: invDoc },
-        { upsert: true, new: true }
-      );
+      const existingInv = await Inventory.findOne({
+        company: companyId,
+        $or: [
+          ...(rmBoItem?._id ? [{ materialId: rmBoItem._id }] : []),
+          { materialCode },
+          { materialName: { $regex: nameRegex }, itemType: invItemType }
+        ]
+      });
+
+      if (existingInv) {
+        await Inventory.findByIdAndUpdate(existingInv._id, { $set: invUpdateFields });
+      } else {
+        await Inventory.create({
+          ...invUpdateFields,
+          currentStock: hasExplicitStock ? explicitStockVal : 0,
+          reorderQuantity: Number(item.maxStock ?? 0),
+          unitPrice: Number(item.rate ?? 0),
+          location: rawLocation || ''
+        });
+      }
     }
-  } else if (masterTab === 'fg-items') {
+  } else if (tab === 'fg-items' || tab === 'fg-item' || tab === 'finished-goods') {
     const FGItem = req.getModel('FGItem', fgItemSchema);
     const Location = req.getModel('Location', locationSchema);
     const Category = req.getModel('Category', categorySchema);
@@ -653,15 +730,32 @@ export const bulkImportMasters = asyncHandler(async (req, res) => {
       }
 
       const cleanRev = (item.revisionNumber || '').toString().trim();
-      const escapedName = itemName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      const query = {
+      const fgNameRegex = buildFlexibleNameRegex(itemName);
+      const rawFgCode = (item.code || "").toString().trim();
+      const hasExplicitFgCode = Boolean(rawFgCode && !isPlaceholderCode(rawFgCode));
+
+      // Match existing FG by Name (case-insensitive & whitespace-tolerant) so Update mode never creates duplicates on revisionNumber mismatch
+      const matchingFgs = await FGItem.find({
         company: companyId,
-        name: { $regex: new RegExp(`^${escapedName}$`, 'i') },
-        ...(cleanRev
-          ? { revisionNumber: { $regex: new RegExp(`^${cleanRev.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') } }
-          : { $or: [{ revisionNumber: { $exists: false } }, { revisionNumber: null }, { revisionNumber: "" }] }
-        )
-      };
+        name: { $regex: fgNameRegex }
+      }).sort({ createdAt: 1 });
+
+      let existingFg = null;
+      if (matchingFgs.length > 0) {
+        if (cleanRev) {
+          existingFg = matchingFgs.find(
+            (f) => String(f.revisionNumber || '').trim().toLowerCase() === cleanRev.toLowerCase()
+          ) || matchingFgs[0];
+        } else {
+          existingFg = matchingFgs[0];
+        }
+      } else if (hasExplicitFgCode) {
+        existingFg = await FGItem.findOne({ company: companyId, code: rawFgCode });
+      }
+
+      // Preserve existing code on update when Excel did not supply a custom code
+      const resolvedFgCode = hasExplicitFgCode ? rawFgCode : (existingFg?.code || finalCode);
+
       const rawStatus = (item.status || 'Active').toString().trim();
       const finalStatus = (rawStatus.toLowerCase() === 'deactivated' || rawStatus.toLowerCase() === 'inactive' || item.isActive === false) ? 'Deactivated' : 'Active';
       const finalActive = finalStatus === 'Active';
@@ -674,7 +768,7 @@ export const bulkImportMasters = asyncHandler(async (req, res) => {
       const doc = {
         company: companyId,
         name: itemName,
-        code: finalCode,
+        code: resolvedFgCode,
         type: validType,
         unit: item.unit || 'Nos',
         hasSecondaryUnit: finalHasSec,
@@ -684,35 +778,54 @@ export const bulkImportMasters = asyncHandler(async (req, res) => {
         status: finalStatus,
         isActive: finalActive,
         reorderLevel: Number(item.reorderLevel || 0),
-        revisionNumber: cleanRev,
+        revisionNumber: cleanRev || existingFg?.revisionNumber || '',
         description: item.description || '',
         ...(locationId ? { location: locationId } : {}),
         ...(categoryId ? { category: categoryId, categoryId: categoryId } : {}),
         ...(resolvedBOM.length > 0 ? { bom: resolvedBOM } : {}),
-        createdBy: userId,
-        createdByName: userName,
         updatedBy: userId,
         updatedByName: userName
       };
 
       if (overwrite) {
-        await FGItem.findOneAndUpdate(query, { $set: doc }, { upsert: true, new: true });
-        updatedCount++;
+        if (existingFg) {
+          await FGItem.findByIdAndUpdate(existingFg._id, { $set: doc }, { new: true });
+          updatedCount++;
+        } else {
+          await FGItem.create({
+            ...doc,
+            createdBy: userId,
+            createdByName: userName
+          });
+          insertedCount++;
+        }
       } else {
-        const exists = await FGItem.findOne(query);
-        if (!exists) {
-          await FGItem.create(doc);
+        if (!existingFg) {
+          await FGItem.create({
+            ...doc,
+            createdBy: userId,
+            createdByName: userName
+          });
           insertedCount++;
         }
       }
     }
-  } else if (masterTab === 'vendor') {
+  } else if (tab === 'vendor' || tab === 'vendors') {
     const Vendor = req.getModel('Vendor', vendorSchema);
     for (const item of items) {
       if (!item.name) continue;
       const vendName = item.name.toString().trim();
-      const code = item.code ? String(item.code).trim() : `VEND-${Math.floor(1000 + Math.random() * 9000)}`;
-      const query = { company: companyId, $or: [{ name: vendName }, { code }] };
+      const vendRegex = buildFlexibleNameRegex(vendName);
+      const rawCode = item.code ? String(item.code).trim() : '';
+      const hasExplicitCode = Boolean(rawCode && !isPlaceholderCode(rawCode));
+      const existingVendor = await Vendor.findOne({
+        company: companyId,
+        $or: [
+          { name: { $regex: vendRegex } },
+          ...(hasExplicitCode ? [{ code: rawCode }] : [])
+        ]
+      });
+      const code = hasExplicitCode ? rawCode : (existingVendor?.code || `VEND-${Math.floor(1000 + Math.random() * 9000)}`);
       const rawAddress = item.address || item.billingAddress || '';
       const rawCity = item.city || item.billingCity || '';
       const rawState = item.state || item.billingState || '';
@@ -747,30 +860,41 @@ export const bulkImportMasters = asyncHandler(async (req, res) => {
         district: item.district || item.billingDistrict || '',
         billingDistrict: item.billingDistrict || item.district || '',
         shippingDistrict: item.shippingDistrict || item.district || '',
-        createdBy: userId,
-        createdByName: userName,
         updatedBy: userId,
         updatedByName: userName
       };
 
       if (overwrite) {
-        await Vendor.findOneAndUpdate(query, { $set: doc }, { upsert: true, new: true });
-        updatedCount++;
+        if (existingVendor) {
+          await Vendor.findByIdAndUpdate(existingVendor._id, { $set: doc }, { new: true });
+          updatedCount++;
+        } else {
+          await Vendor.create({ ...doc, createdBy: userId, createdByName: userName });
+          insertedCount++;
+        }
       } else {
-        const exists = await Vendor.findOne(query);
-        if (!exists) {
-          await Vendor.create(doc);
+        if (!existingVendor) {
+          await Vendor.create({ ...doc, createdBy: userId, createdByName: userName });
           insertedCount++;
         }
       }
     }
-  } else if (masterTab === 'customer') {
+  } else if (tab === 'customer' || tab === 'customers') {
     const Customer = req.getModel('Customer', customerSchema);
     for (const item of items) {
       if (!item.name) continue;
       const custName = item.name.toString().trim();
-      const code = item.code ? String(item.code).trim() : `CUST-${Math.floor(1000 + Math.random() * 9000)}`;
-      const query = { company: companyId, $or: [{ name: custName }, { code }] };
+      const custRegex = buildFlexibleNameRegex(custName);
+      const rawCode = item.code ? String(item.code).trim() : '';
+      const hasExplicitCode = Boolean(rawCode && !isPlaceholderCode(rawCode));
+      const existingCustomer = await Customer.findOne({
+        company: companyId,
+        $or: [
+          { name: { $regex: custRegex } },
+          ...(hasExplicitCode ? [{ code: rawCode }] : [])
+        ]
+      });
+      const code = hasExplicitCode ? rawCode : (existingCustomer?.code || `CUST-${Math.floor(1000 + Math.random() * 9000)}`);
       const rawAddress = item.address || item.billingAddress || '';
       const rawCity = item.city || item.billingCity || '';
       const rawState = item.state || item.billingState || '';
@@ -805,30 +929,35 @@ export const bulkImportMasters = asyncHandler(async (req, res) => {
         district: item.district || item.billingDistrict || '',
         billingDistrict: item.billingDistrict || item.district || '',
         shippingDistrict: item.shippingDistrict || item.district || '',
-        createdBy: userId,
-        createdByName: userName,
         updatedBy: userId,
         updatedByName: userName
       };
 
       if (overwrite) {
-        await Customer.findOneAndUpdate(query, { $set: doc }, { upsert: true, new: true });
-        updatedCount++;
+        if (existingCustomer) {
+          await Customer.findByIdAndUpdate(existingCustomer._id, { $set: doc }, { new: true });
+          updatedCount++;
+        } else {
+          await Customer.create({ ...doc, createdBy: userId, createdByName: userName });
+          insertedCount++;
+        }
       } else {
-        const exists = await Customer.findOne(query);
-        if (!exists) {
-          await Customer.create(doc);
+        if (!existingCustomer) {
+          await Customer.create({ ...doc, createdBy: userId, createdByName: userName });
           insertedCount++;
         }
       }
     }
-  } else if (masterTab === 'location') {
+  } else if (tab === 'location' || tab === 'locations') {
     const Location = req.getModel('Location', locationSchema);
     for (const item of items) {
       if (!item.name) continue;
       const locName = item.name.toString().trim();
-      const code = item.code ? String(item.code).trim() : `LOC-${Math.floor(100 + Math.random() * 900)}`;
-      const query = { company: companyId, name: { $regex: new RegExp(`^${locName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') } };
+      const locRegex = buildFlexibleNameRegex(locName);
+      const rawCode = item.code ? String(item.code).trim() : '';
+      const hasExplicitCode = Boolean(rawCode && !isPlaceholderCode(rawCode));
+      const existingLoc = await Location.findOne({ company: companyId, name: { $regex: locRegex } });
+      const code = hasExplicitCode ? rawCode : (existingLoc?.code || `LOC-${Math.floor(100 + Math.random() * 900)}`);
 
       const validTypes = ['Rack', 'Bin', 'Bucket', 'Pallet', 'Table', 'Almirah', 'Shelf', 'Floor', 'Cabinet', 'Box', 'Container'];
       const rawType = (item.type || '').toString().trim();
@@ -840,89 +969,119 @@ export const bulkImportMasters = asyncHandler(async (req, res) => {
         code,
         type: matchedType,
         description: item.description || (item.rackNumber ? `Rack: ${item.rackNumber}${item.binNumber ? `, Bin: ${item.binNumber}` : ''}` : ''),
-        createdBy: userId,
-        createdByName: userName,
         updatedBy: userId,
         updatedByName: userName
       };
 
       if (overwrite) {
-        await Location.findOneAndUpdate(query, { $set: doc }, { upsert: true, new: true });
-        updatedCount++;
+        if (existingLoc) {
+          await Location.findByIdAndUpdate(existingLoc._id, { $set: doc }, { new: true });
+          updatedCount++;
+        } else {
+          await Location.create({ ...doc, createdBy: userId, createdByName: userName });
+          insertedCount++;
+        }
       } else {
-        const exists = await Location.findOne(query);
-        if (!exists) {
-          await Location.create(doc);
+        if (!existingLoc) {
+          await Location.create({ ...doc, createdBy: userId, createdByName: userName });
           insertedCount++;
         }
       }
     }
-  } else if (masterTab === 'category') {
+  } else if (tab === 'category' || tab === 'categories') {
     const Category = req.getModel('Category', categorySchema);
     for (const item of items) {
       if (!item.name) continue;
       const catName = item.name.toString().trim();
-      const code = item.code ? String(item.code).trim() : `CAT-${Math.floor(100 + Math.random() * 900)}`;
-      const query = { company: companyId, name: { $regex: new RegExp(`^${catName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') } };
+      const catRegex = buildFlexibleNameRegex(catName);
+      const rawCode = item.code ? String(item.code).trim() : '';
+      const hasExplicitCode = Boolean(rawCode && !isPlaceholderCode(rawCode));
+      const existingCat = await Category.findOne({ company: companyId, name: { $regex: catRegex } });
+      const code = hasExplicitCode ? rawCode : (existingCat?.code || `CAT-${Math.floor(100 + Math.random() * 900)}`);
       const doc = {
         company: companyId,
         name: catName,
         code,
         description: item.description || '',
-        createdBy: userId,
-        createdByName: userName,
         updatedBy: userId,
         updatedByName: userName
       };
 
       if (overwrite) {
-        await Category.findOneAndUpdate(query, { $set: doc }, { upsert: true, new: true });
-        updatedCount++;
+        if (existingCat) {
+          await Category.findByIdAndUpdate(existingCat._id, { $set: doc }, { new: true });
+          updatedCount++;
+        } else {
+          await Category.create({ ...doc, createdBy: userId, createdByName: userName });
+          insertedCount++;
+        }
       } else {
-        const exists = await Category.findOne(query);
-        if (!exists) {
-          await Category.create(doc);
+        if (!existingCat) {
+          await Category.create({ ...doc, createdBy: userId, createdByName: userName });
           insertedCount++;
         }
       }
     }
-  } else if (masterTab === 'inhouse-items') {
+  } else if (tab === 'inhouse-items') {
     const Component = req.getModel('Component', componentSchema);
     for (const item of items) {
       const compName = (item.name || item.componentName || '').toString().trim();
       if (!compName) continue;
-      const code = (item.code || item.componentCode || '').toString().trim() || `CMP-${Math.floor(1000 + Math.random() * 9000)}`;
-      const query = { company: companyId, $or: [{ componentCode: code }, { componentName: compName }] };
+      const compRegex = buildFlexibleNameRegex(compName);
+      const rawCode = (item.code || item.componentCode || '').toString().trim();
+      const hasExplicitCode = Boolean(rawCode && !isPlaceholderCode(rawCode));
+      const existingComp = await Component.findOne({
+        company: companyId,
+        $or: [
+          { componentName: { $regex: compRegex } },
+          ...(hasExplicitCode ? [{ componentCode: rawCode }] : [])
+        ]
+      });
+      const code = hasExplicitCode ? rawCode : (existingComp?.componentCode || `CMP-${Math.floor(1000 + Math.random() * 9000)}`);
+      const hasExplicitQty = hasExplicitNumericValue(item.openingStock) || hasExplicitNumericValue(item.quantity);
       const doc = {
         company: companyId,
         componentName: compName,
         componentCode: code,
         unit: item.unit || 'PCS',
-        quantity: Number(item.openingStock ?? item.quantity ?? 0),
-        price: Number(item.rate ?? item.price ?? 0),
+        ...(hasExplicitQty ? { quantity: Number(item.openingStock ?? item.quantity ?? 0) } : {}),
+        ...(hasExplicitNumericValue(item.rate) || hasExplicitNumericValue(item.price) ? { price: Number(item.rate ?? item.price ?? 0) } : {}),
         description: item.description || '',
         type: 'Component',
         trackingType: 'Individual'
       };
 
       if (overwrite) {
-        await Component.findOneAndUpdate(query, { $set: doc }, { upsert: true, new: true });
-        updatedCount++;
+        if (existingComp) {
+          await Component.findByIdAndUpdate(existingComp._id, { $set: doc }, { new: true });
+          updatedCount++;
+        } else {
+          await Component.create({ ...doc, quantity: hasExplicitQty ? Number(item.openingStock ?? item.quantity ?? 0) : 0, price: Number(item.rate ?? item.price ?? 0) });
+          insertedCount++;
+        }
       } else {
-        const exists = await Component.findOne(query);
-        if (!exists) {
-          await Component.create(doc);
+        if (!existingComp) {
+          await Component.create({ ...doc, quantity: hasExplicitQty ? Number(item.openingStock ?? item.quantity ?? 0) : 0, price: Number(item.rate ?? item.price ?? 0) });
           insertedCount++;
         }
       }
     }
-  } else if (masterTab === 'job-work-supplier') {
+  } else if (tab === 'job-work-supplier' || tab === 'job-work-suppliers') {
     const JobWorkSupplier = req.getModel('JobWorkSupplier', jobWorkSupplierSchema);
     for (const item of items) {
       if (!item.name) continue;
       const supName = item.name.toString().trim();
-      const code = item.code ? String(item.code).trim() : `JW-${Math.floor(1000 + Math.random() * 9000)}`;
-      const query = { company: companyId, $or: [{ name: supName }, { code }] };
+      const supRegex = buildFlexibleNameRegex(supName);
+      const rawCode = item.code ? String(item.code).trim() : '';
+      const hasExplicitCode = Boolean(rawCode && !isPlaceholderCode(rawCode));
+      const existingSup = await JobWorkSupplier.findOne({
+        company: companyId,
+        $or: [
+          { name: { $regex: supRegex } },
+          ...(hasExplicitCode ? [{ code: rawCode }] : [])
+        ]
+      });
+      const code = hasExplicitCode ? rawCode : (existingSup?.code || `JW-${Math.floor(1000 + Math.random() * 9000)}`);
       const doc = {
         company: companyId,
         name: supName,
@@ -937,11 +1096,15 @@ export const bulkImportMasters = asyncHandler(async (req, res) => {
       };
 
       if (overwrite) {
-        await JobWorkSupplier.findOneAndUpdate(query, { $set: doc }, { upsert: true, new: true });
-        updatedCount++;
+        if (existingSup) {
+          await JobWorkSupplier.findByIdAndUpdate(existingSup._id, { $set: doc }, { new: true });
+          updatedCount++;
+        } else {
+          await JobWorkSupplier.create(doc);
+          insertedCount++;
+        }
       } else {
-        const exists = await JobWorkSupplier.findOne(query);
-        if (!exists) {
+        if (!existingSup) {
           await JobWorkSupplier.create(doc);
           insertedCount++;
         }

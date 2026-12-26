@@ -99,6 +99,13 @@ export const createFGQC = asyncHandler(async (req, res) => {
       }
     }
 
+    const fgLine = (fgGrnDoc && itemIndex > -1) ? fgGrnDoc.items[itemIndex] : null;
+    const resolvedUnit = fgLine?.unit || unit || "PCS";
+    const resolvedHasSec = Boolean((fgLine?.hasSecondaryUnit && fgLine?.secondaryUnit) || (req.body.hasSecondaryUnit && req.body.secondaryUnit));
+    const resolvedSecUnit = resolvedHasSec ? String(fgLine?.secondaryUnit || req.body.secondaryUnit || "").trim() : "";
+    const resolvedConv = Number(fgLine?.conversionFactor || req.body.conversionFactor) || 1;
+    const resolvedSelUnit = String(fgLine?.selectedUnit || req.body.selectedUnit || resolvedUnit).trim();
+
     const createdArr = await FGQC.create([{
       company: companyId,
       fgItemId,
@@ -112,12 +119,20 @@ export const createFGQC = asyncHandler(async (req, res) => {
       customerPoReference,
       batchNumber: batchNumber || `BATCH-${Date.now().toString().slice(-6)}`,
       heatNumber,
-      unit: unit || "PCS",
+      unit: resolvedUnit,
+      selectedUnit: resolvedSelUnit,
+      hasSecondaryUnit: resolvedHasSec,
+      secondaryUnit: resolvedSecUnit,
+      conversionFactor: resolvedConv,
       lotQuantity: lotQtyNum,
       inspectedQuantity: Number(inspectedQuantity) || processedQtyNum || lotQtyNum,
       acceptedQuantity: acceptedQtyNum,
       rejectedQuantity: rejectedQtyNum,
       reworkQuantity: reworkQtyNum,
+      secondaryLotQuantity: resolvedHasSec ? parseFloat((lotQtyNum * resolvedConv).toFixed(4)) : 0,
+      secondaryAcceptedQuantity: resolvedHasSec ? parseFloat((acceptedQtyNum * resolvedConv).toFixed(4)) : 0,
+      secondaryRejectedQuantity: resolvedHasSec ? parseFloat((rejectedQtyNum * resolvedConv).toFixed(4)) : 0,
+      secondaryReworkQuantity: resolvedHasSec ? parseFloat((reworkQtyNum * resolvedConv).toFixed(4)) : 0,
       inspectionResults: Array.isArray(inspectionResults) ? inspectionResults : [],
       overallStatus: overallStatus || (rejectedQtyNum > 0 ? (acceptedQtyNum > 0 ? "Conditional" : "Rejected") : (reworkQtyNum > 0 ? "Rework" : "Accepted")),
       certificateNumber: certNumber,

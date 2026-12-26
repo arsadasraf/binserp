@@ -1,4 +1,5 @@
 import { getSessionAuthFlag } from "@/src/lib/session";
+import { formatMrpDisplay } from "@/src/utils/mrpDisplayHelper";
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { 
     X, 
@@ -481,19 +482,33 @@ export default function GRNModal({
         }
     }, [isOpen, grnType]);
 
-    // Format material options with descriptions for SearchableSelect
+    // Format material options with descriptions for SearchableSelect (deduped by _id AND normalized name+description)
     const materialOptions = useMemo(() => {
         const optionsMap = new Map<string, any>();
+        const seenNameDesc = new Set<string>();
+        const activeSelectedIds = new Set(
+            materialEntries.map((e) => (e.material ? String(e.material) : '')).filter(Boolean)
+        );
 
         // Combine safeMaterials and localExtraMaterials (newly added on-the-fly)
         const allAvailableMaterials = [...safeMaterials, ...localExtraMaterials];
 
         allAvailableMaterials.forEach((m: any) => {
             if (!m || !m._id) return;
+            const idStr = String(m._id);
+            const normName = String(m.name || '').trim().replace(/\s+/g, ' ').toLowerCase();
             const desc = (m.descriptions || m.description || '').trim();
+            const nameDescKey = `${normName}||${desc.replace(/\s+/g, ' ').toLowerCase()}`;
+
+            // Skip shadow/duplicate records with identical name+description unless already referenced on an active line
+            if (normName && seenNameDesc.has(nameDescKey) && !activeSelectedIds.has(idStr)) {
+                return;
+            }
+            if (normName) seenNameDesc.add(nameDescKey);
+
             const label = desc ? `${m.name || 'Unnamed'} — ${desc}` : (m.name || 'Unnamed');
-            optionsMap.set(String(m._id), {
-                value: String(m._id),
+            optionsMap.set(idStr, {
+                value: idStr,
                 label: label,
                 description: desc,
                 code: m.code
@@ -2090,7 +2105,7 @@ export default function GRNModal({
                                                         const itemCount = plan.fgItems?.length || plan.items?.length || 0;
                                                         return (
                                                             <option key={plan._id} value={plan._id}>
-                                                                MRP #{plan.mrpNumber} {plan.customerName ? `— ${plan.customerName}` : ''} ({itemCount} FG items) [{plan.status || 'Planned'}]
+                                                                {formatMrpDisplay(plan) || plan.mrpNumber} {plan.customerName ? `— ${plan.customerName}` : ''} ({itemCount} FG items) [{plan.status || 'Planned'}]
                                                             </option>
                                                         );
                                                     })}
@@ -2102,7 +2117,7 @@ export default function GRNModal({
                                                 <div className="bg-white dark:bg-slate-900 rounded-xl border border-purple-200/80 dark:border-purple-800/60 overflow-hidden">
                                                     <div className={`px-3 py-2 bg-purple-100/60 dark:bg-purple-950/60 flex items-center justify-between gap-2 text-[11px] ${showMrpPreviewList ? 'border-b border-purple-200/70 dark:border-purple-800/60' : ''}`}>
                                                         <span className="font-black text-purple-900 dark:text-purple-200 uppercase tracking-wider truncate">
-                                                            MRP #{selectedMrpPlanObj.mrpNumber} — Attached FG Items ({(selectedMrpPlanObj.fgItems || selectedMrpPlanObj.items).length})
+                                                            {formatMrpDisplay(selectedMrpPlanObj) || `MRP #${selectedMrpPlanObj.mrpNumber}`} — Attached FG Items ({(selectedMrpPlanObj.fgItems || selectedMrpPlanObj.items).length})
                                                         </span>
                                                         <button
                                                             type="button"

@@ -16,11 +16,19 @@ export const IncomingQCSchema = new mongoose.Schema({
     materialName: { type: String, required: true },
     batchNumber: String,
     supplierName: String,
+    unit: { type: String, default: "PCS" },
+    selectedUnit: { type: String, default: "" },
+    hasSecondaryUnit: { type: Boolean, default: false },
+    secondaryUnit: { type: String, default: "" },
+    conversionFactor: { type: Number, default: 1 },
 
     receivedQuantity: { type: Number, required: true },
     inspectedQuantity: { type: Number, required: true },
     acceptedQuantity: { type: Number, default: 0 },
     rejectedQuantity: { type: Number, default: 0 },
+    secondaryReceivedQuantity: { type: Number, default: 0 },
+    secondaryAcceptedQuantity: { type: Number, default: 0 },
+    secondaryRejectedQuantity: { type: Number, default: 0 },
 
     // Check Parameters results
     inspectionResults: [{
@@ -43,4 +51,4 @@ export const IncomingQCSchema = new mongoose.Schema({
     },
     remarks: String,
     photos: [String] // Evidence
-}, { timestamps: true });
+}, { timestamps: true });

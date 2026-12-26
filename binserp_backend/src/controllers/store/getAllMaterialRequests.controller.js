@@ -4,6 +4,7 @@ import { deliveryChallanSchema, invoiceSchema, quotationSchema } from "../../mod
 import { storePrefixSchema } from "../../models/store/index.js";
 import { componentSchema, jobSchema, processSchema } from "../../models/ppc/index.js";
 import { uploadOnS3, deleteFromS3, signPhotos } from "../../utils/s3.js";
+import { enrichDocsWithMrpPlanNames } from "../../utils/mrpPlanNameEnricher.js";
 import fs from 'fs';
 import path from 'path';
 
@@ -154,9 +155,10 @@ export const getAllMaterialRequests = async (req, res) => {
       return reqItem;
     });
 
+    const enrichedRequests = await enrichDocsWithMrpPlanNames(req, companyId, formattedRequests);
     res.status(200).json({
-      materialRequests: formattedRequests,
-      count: formattedRequests.length,
+      materialRequests: enrichedRequests,
+      count: enrichedRequests.length,
     });
   } catch (error) {
     res.status(500).json({ message: error.message });

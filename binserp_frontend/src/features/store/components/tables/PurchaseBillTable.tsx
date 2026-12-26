@@ -1,6 +1,7 @@
 import { getSessionAuthFlag } from "@/src/lib/session";
 import React, { useState, useMemo, useRef, useEffect } from 'react';
 import TablePaginationBar from '@/src/components/TablePaginationBar';
+import { formatMrpDisplay, getMrpPlanName } from '@/src/utils/mrpDisplayHelper';
 import { 
   Search, 
   Calendar, 
@@ -118,6 +119,13 @@ export default function PurchaseBillTable({
     );
   };
 
+  const getResolvedBillMrpDisplay = (bill: PurchaseBill): string => {
+    const num = getResolvedBillMrp(bill);
+    if (!num) return '';
+    const name = getMrpPlanName(bill, mrpPlanList);
+    return name ? `${name} — ${num}` : num;
+  };
+
   const mrpPlanOptions = useMemo<SearchableOption[]>(() => {
     const inactiveStatuses = new Set(['completed', 'cancelled', 'closed']);
     return (mrpPlanList || [])
@@ -132,11 +140,12 @@ export default function PurchaseBillTable({
       })
       .map((plan: any) => {
         const num = plan.mrpNumber || plan.planNumber || 'MRP';
+        const display = formatMrpDisplay(plan) || num;
         const cust = plan.customerName || plan.customerPoNumber || '';
         const st = plan.status || 'Active';
         return {
           value: String(plan._id || plan.id || num),
-          label: `${num}${cust ? ` • ${cust}` : ''}`,
+          label: `${display}${cust ? ` • ${cust}` : ''}`,
           description: `Status: ${st}`,
           mrpNumber: num,
           planId: String(plan._id || plan.id || ''),
@@ -1441,15 +1450,16 @@ export default function PurchaseBillTable({
                       )}
                       {(() => {
                         const mrpVal = getResolvedBillMrp(bill);
+                        const mrpDisplay = getResolvedBillMrpDisplay(bill);
                         return mrpVal ? (
                           <button
                             type="button"
                             onClick={() => handleOpenLinkMrp(bill)}
-                            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono font-bold text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200 dark:border-indigo-800 cursor-pointer"
-                            title="Change or unlink MRP Plan"
+                            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200 dark:border-indigo-800 cursor-pointer max-w-[180px]"
+                            title={`Linked to ${mrpDisplay} — click to change or unlink`}
                           >
-                            <Link2 size={9} />
-                            <span>{mrpVal}</span>
+                            <Link2 size={9} className="shrink-0" />
+                            <span className="truncate">{mrpDisplay}</span>
                           </button>
                         ) : (
                           <button
@@ -1773,7 +1783,7 @@ export default function PurchaseBillTable({
                     data={bills}
                     currentFilters={colFilters['mrp'] || []}
                     onFilterChange={(vals) => handleColFilterChange('mrp', vals)}
-                    getValue={(b: PurchaseBill) => getResolvedBillMrp(b) || 'No MRP'}
+                    getValue={(b: PurchaseBill) => getResolvedBillMrpDisplay(b) || 'No MRP'}
                     sortConfig={tableSortConfig}
                     onSortChange={handleTableSortChange}
                   />
@@ -1959,15 +1969,16 @@ export default function PurchaseBillTable({
                       <td className="py-3 px-2.5">
                         {(() => {
                           const currentMrp = getResolvedBillMrp(bill);
+                          const currentMrpDisplay = getResolvedBillMrpDisplay(bill);
                           return currentMrp ? (
                             <button
                               type="button"
                               onClick={() => handleOpenLinkMrp(bill)}
-                              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-mono font-bold bg-indigo-50 text-indigo-700 hover:bg-indigo-100 border border-indigo-200 dark:bg-indigo-950/60 dark:text-indigo-300 dark:border-indigo-800 transition-colors cursor-pointer group shadow-2xs max-w-[155px]"
-                              title={`Linked to ${currentMrp} — click to change or unlink`}
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-indigo-50 text-indigo-700 hover:bg-indigo-100 border border-indigo-200 dark:bg-indigo-950/60 dark:text-indigo-300 dark:border-indigo-800 transition-colors cursor-pointer group shadow-2xs max-w-[195px]"
+                              title={`Linked to ${currentMrpDisplay} — click to change or unlink`}
                             >
                               <Link2 size={11} className="text-indigo-600 dark:text-indigo-400 shrink-0" />
-                              <span className="truncate">{currentMrp}</span>
+                              <span className="truncate">{currentMrpDisplay}</span>
                               <Pencil size={10} className="opacity-0 group-hover:opacity-100 transition-opacity text-indigo-500 shrink-0" />
                             </button>
                           ) : (

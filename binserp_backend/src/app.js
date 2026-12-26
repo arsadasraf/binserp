@@ -78,10 +78,37 @@ app.use(
 );
 
 // Prevent stale browser/proxy HTTP caching on live API JSON responses (static assets remain cached)
+// Also sanitize raw MongoDB/Mongoose error messages on 4xx/5xx responses across all controllers
 app.use("/api", (_req, res, next) => {
     res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
     res.setHeader("Pragma", "no-cache");
     res.setHeader("Expires", "0");
+
+    const originalJson = res.json.bind(res);
+    res.json = (body) => {
+        if (res.statusCode >= 400 && body && typeof body === "object" && !Array.isArray(body)) {
+            const rawMessage = typeof body.message === "string" ? body.message : "";
+            const rawError = typeof body.error === "string" ? body.error : "";
+
+            if (isRawDatabaseErrorMessage(rawMessage) || isRawDatabaseErrorMessage(rawError)) {
+                const sourceText = isRawDatabaseErrorMessage(rawMessage) ? rawMessage : rawError;
+                const formatted = formatHumanReadableError(sourceText, res.statusCode);
+                // Preserve full raw error in server console logs for debugging
+                console.error(`[Sanitized ${res.statusCode} -> ${formatted.statusCode}]`, sourceText);
+
+                if (res.statusCode >= 500 && formatted.statusCode < 500) {
+                    res.status(formatted.statusCode);
+                }
+                const sanitizedBody = { ...body, message: formatted.message };
+                if (typeof sanitizedBody.error === "string" && isRawDatabaseErrorMessage(sanitizedBody.error)) {
+                    sanitizedBody.error = formatted.message;
+                }
+                return originalJson(sanitizedBody);
+            }
+        }
+        return originalJson(body);
+    };
+
     next();
 });
 // Fix for Express 5: req.query is a getter, so we must sanitize objects in-place instead of reassigning
@@ -128,6 +155,7 @@ app.use(passport.initialize());
 
 //routes import
 import { globalErrorHandler } from "./middlewares/error.middleware.js";
+import { formatHumanReadableError, isRawDatabaseErrorMessage } from "./utils/humanReadableError.js";
 import companyRoutes from "./routes/company.routes.js";
 import userRoutes from "./routes/user.routes.js";
 import storeRoutes from "./routes/store.routes.js";

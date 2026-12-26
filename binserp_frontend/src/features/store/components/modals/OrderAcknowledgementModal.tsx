@@ -1,4 +1,5 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback } from "react";
+import { createPortal } from "react-dom";
 import { 
     X, CheckCircle2, Calendar, FileText, Printer, Download, Clock, 
     Truck, Building2, ShieldCheck, ArrowRight, AlertCircle 
@@ -30,49 +31,71 @@ export default function OrderAcknowledgementModal({
     onSuccess,
     onError
 }: OrderAcknowledgementModalProps) {
-    if (!isOpen || !po) return null;
+    // Safe local YYYY-MM-DD formatter (avoids UTC off-by-one shifts & RangeError on invalid dates)
+    const toSafeDateInputValue = useCallback((raw: any): string => {
+        if (!raw) return "";
+        if (typeof raw === "string" && /^\d{4}-\d{2}-\d{2}$/.test(raw.trim())) {
+            return raw.trim();
+        }
+        const d = new Date(raw);
+        if (isNaN(d.getTime())) return "";
+        const yyyy = d.getFullYear();
+        const mm = String(d.getMonth() + 1).padStart(2, "0");
+        const dd = String(d.getDate()).padStart(2, "0");
+        return `${yyyy}-${mm}-${dd}`;
+    }, []);
 
-    // Helper to calculate default date (+14 days from today or PO date)
-    const getDefaultCommitDate = (daysAhead: number = 14) => {
-        const baseDate = po.date ? new Date(po.date) : new Date();
+    // Helper to calculate default date (+14 days from PO date or today)
+    const getDefaultCommitDate = useCallback((daysAhead: number = 14, basePo: any = po) => {
+        const parsedBase = basePo?.date ? new Date(basePo.date) : new Date();
+        const baseDate = isNaN(parsedBase.getTime()) ? new Date() : parsedBase;
         const future = new Date(baseDate.getTime() + daysAhead * 24 * 60 * 60 * 1000);
-        return future.toISOString().slice(0, 10);
+        return toSafeDateInputValue(future);
+    }, [po, toSafeDateInputValue]);
+
+    const getRowKey = (item: any, idx: number): string => {
+        return item?._id ? String(item._id) : `item-${idx}`;
     };
 
-    const [globalDispatchDate, setGlobalDispatchDate] = useState<string>(() => {
-        if (po.committedDispatchDate) {
-            return new Date(po.committedDispatchDate).toISOString().slice(0, 10);
-        }
-        return getDefaultCommitDate(14);
-    });
-
+    // Always declare hooks unconditionally BEFORE any early return (React Rules of Hooks)
+    const [globalDispatchDate, setGlobalDispatchDate] = useState<string>("");
     const [itemsCommitments, setItemsCommitments] = useState<{ [key: string]: string }>({});
-    const [acknowledgementRemarks, setAcknowledgementRemarks] = useState<string>(
-        po.acknowledgementRemarks || ""
-    );
+    const [acknowledgementRemarks, setAcknowledgementRemarks] = useState<string>("");
     const [submitting, setSubmitting] = useState(false);
 
-    // Initialize item commitment dates from existing PO items if available
+    // Initialize ONCE per modal open / PO ID so background refreshes never wipe the user's selected dates
     useEffect(() => {
-        if (po) {
-            setAcknowledgementRemarks(po.acknowledgementRemarks || "");
-            if (po.committedDispatchDate) {
-                setGlobalDispatchDate(new Date(po.committedDispatchDate).toISOString().slice(0, 10));
-            }
-        }
+        if (!isOpen || !po) return;
+
+        setAcknowledgementRemarks(po.acknowledgementRemarks || "");
+        const existingGlobal = toSafeDateInputValue(po.committedDispatchDate);
+        setGlobalDispatchDate(existingGlobal || getDefaultCommitDate(14, po));
+
         if (Array.isArray(po.items)) {
             const initialMap: { [key: string]: string } = {};
             po.items.forEach((item: any, idx: number) => {
-                const key = item._id || item.fgItem?._id || item.fgItem || `item-${idx}`;
-                if (item.committedDeliveryDate) {
-                    initialMap[key] = new Date(item.committedDeliveryDate).toISOString().slice(0, 10);
-                } else {
-                    initialMap[key] = ""; // empty = inherits global dispatch date
-                }
+                const key = getRowKey(item, idx);
+                initialMap[key] = toSafeDateInputValue(item.committedDeliveryDate);
             });
             setItemsCommitments(initialMap);
+        } else {
+            setItemsCommitments({});
         }
-    }, [po]);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [isOpen, po?._id]);
+
+    if (!isOpen || !po) return null;
+
+    const openNativeDatePicker = (e: React.MouseEvent<HTMLInputElement>) => {
+        try {
+            const inputEl = e.currentTarget as HTMLInputElement & { showPicker?: () => void };
+            if (typeof inputEl.showPicker === "function") {
+                inputEl.showPicker();
+            }
+        } catch {
+            // Browser may ignore showPicker if already open or unsupported; native click still works
+        }
+    };
 
     const handleItemDateChange = (key: string, dateVal: string) => {
         setItemsCommitments(prev => ({
@@ -82,7 +105,7 @@ export default function OrderAcknowledgementModal({
     };
 
     const handleQuickShortcut = (days: number) => {
-        const newDate = getDefaultCommitDate(days);
+        const newDate = getDefaultCommitDate(days, po);
         setGlobalDispatchDate(newDate);
     };
 
@@ -91,7 +114,7 @@ export default function OrderAcknowledgementModal({
         try {
             // Build items payload
             const updatedItems = (po.items || []).map((item: any, idx: number) => {
-                const key = item._id || item.fgItem?._id || item.fgItem || `item-${idx}`;
+                const key = getRowKey(item, idx);
                 const itemSpecificDate = itemsCommitments[key];
                 return {
                     _id: item._id,
@@ -137,7 +160,7 @@ export default function OrderAcknowledgementModal({
             acknowledgementRemarks: acknowledgementRemarks,
             acknowledgementDate: po.acknowledgementDate || new Date(),
             items: (po.items || []).map((item: any, idx: number) => {
-                const key = item._id || item.fgItem?._id || item.fgItem || `item-${idx}`;
+                const key = getRowKey(item, idx);
                 const itemSpecificDate = itemsCommitments[key];
                 return {
                     ...item,
@@ -148,8 +171,11 @@ export default function OrderAcknowledgementModal({
         generateFrontendOrderAcknowledgementPDF({ po: previewPo, companyInfo });
     };
 
-    return (
-        <div className="fixed inset-0 z-[200] flex items-center justify-center p-2 sm:p-4 md:p-6 bg-slate-950/75 backdrop-blur-md animate-in fade-in duration-200">
+    const modalContent = (
+        <div
+            className="fixed inset-0 z-[220] flex items-center justify-center p-2 sm:p-4 md:p-6 bg-slate-950/75 backdrop-blur-xs"
+            onClick={(e) => e.stopPropagation()}
+        >
             <div className="bg-white dark:bg-slate-900 rounded-2xl sm:rounded-3xl shadow-2xl w-full max-w-[98vw] xl:max-w-6xl overflow-hidden border border-slate-200 dark:border-slate-800 flex flex-col max-h-[92vh]">
                 
                 {/* Header */}
@@ -199,8 +225,9 @@ export default function OrderAcknowledgementModal({
                                 <input
                                     type="date"
                                     value={globalDispatchDate}
+                                    onClick={openNativeDatePicker}
                                     onChange={(e) => setGlobalDispatchDate(e.target.value)}
-                                    className="px-3.5 py-2 bg-white dark:bg-slate-900 border border-blue-300 dark:border-blue-700 rounded-xl text-xs font-bold text-blue-900 dark:text-blue-200 outline-none focus:ring-2 focus:ring-blue-500/20 shadow-sm"
+                                    className="px-3.5 py-2 bg-white dark:bg-slate-900 border border-blue-300 dark:border-blue-700 rounded-xl text-xs font-bold text-blue-900 dark:text-blue-200 outline-none focus:ring-2 focus:ring-blue-500/20 shadow-sm cursor-pointer"
                                 />
                             </div>
                         </div>
@@ -253,7 +280,7 @@ export default function OrderAcknowledgementModal({
                                 </thead>
                                 <tbody className="divide-y divide-slate-200 dark:divide-slate-800 bg-white dark:bg-slate-900">
                                     {(po.items || []).map((item: any, idx: number) => {
-                                        const key = item._id || item.fgItem?._id || item.fgItem || `item-${idx}`;
+                                        const key = getRowKey(item, idx);
                                         const itemVal = itemsCommitments[key] || "";
                                         const pName = item.productName || item.fgItem?.name || 'Product Item';
                                         const pDesc = item.description || item.fgItem?.description || item.fgItem?.descriptions || '';
@@ -288,9 +315,10 @@ export default function OrderAcknowledgementModal({
                                                         <input
                                                             type="date"
                                                             value={itemVal}
+                                                            onClick={openNativeDatePicker}
                                                             onChange={(e) => handleItemDateChange(key, e.target.value)}
                                                             placeholder="Use Global Date"
-                                                            className={`px-3 py-1.5 rounded-xl border text-xs font-bold outline-none transition-all ${
+                                                            className={`px-3 py-1.5 rounded-xl border text-xs font-bold outline-none transition-all cursor-pointer ${
                                                                 itemVal 
                                                                     ? "border-indigo-400 bg-indigo-50/60 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 font-extrabold" 
                                                                     : "border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-500 font-normal"
@@ -405,4 +433,6 @@ export default function OrderAcknowledgementModal({
             </div>
         </div>
     );
+
+    return typeof document !== "undefined" ? createPortal(modalContent, document.body) : modalContent;
 }

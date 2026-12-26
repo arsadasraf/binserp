@@ -26,6 +26,7 @@ import { ItemNameAndDescription } from '@/src/utils/itemDisplayHelper';
 import TablePaginationBar from '@/src/components/TablePaginationBar';
 import ColumnFilter from '../tables/ColumnFilter';
 import { isSpaceFreeMatch } from '@/src/utils/spaceFreeSearchHelper';
+import { formatMrpDisplay } from '@/src/utils/mrpDisplayHelper';
 import { getCurrentFinancialYear, getFinancialYearBounds, getFinancialYearOptions, isDateInFinancialYear, formatFinancialYearLabel } from '@/src/utils/financialYearHelper';
 
 interface CustomerPoTabProps {
@@ -2154,8 +2155,8 @@ export default function CustomerPoTab({ token, onError, onSuccess }: CustomerPoT
                                                             title="Click to view linked MRP demand plan & explosion"
                                                             className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-bold bg-indigo-50 hover:bg-indigo-100 text-indigo-700 dark:bg-indigo-950/60 dark:hover:bg-indigo-900/60 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 transition-colors cursor-pointer"
                                                         >
-                                                            <Layers size={10} />
-                                                            <span>MRP: {po.mrpNumber || (typeof po.mrpPlan === 'object' ? po.mrpPlan.mrpNumber : 'Linked')}</span>
+                                                            <Layers size={10} className="shrink-0" />
+                                                            <span className="truncate max-w-[200px]" title={formatMrpDisplay(po) || 'Linked'}>MRP: {formatMrpDisplay(po) || 'Linked'}</span>
                                                         </button>
                                                         {po.mrpPlan && typeof po.mrpPlan === 'object' && po.mrpPlan.isBOMOutdated && (
                                                             <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-100 text-amber-800 border border-amber-300 animate-pulse" title="Master FG BOM has changed. Click MRP to sync.">
@@ -2484,8 +2485,8 @@ export default function CustomerPoTab({ token, onError, onSuccess }: CustomerPoT
                                                         title="Click to view linked MRP demand plan & explosion"
                                                         className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-bold bg-indigo-50 hover:bg-indigo-100 text-indigo-700 dark:bg-indigo-950/60 dark:hover:bg-indigo-900/60 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 transition-colors cursor-pointer"
                                                     >
-                                                        <Layers size={10} />
-                                                        <span>MRP: {po.mrpNumber || (typeof po.mrpPlan === 'object' ? po.mrpPlan.mrpNumber : 'Linked')}</span>
+                                                        <Layers size={10} className="shrink-0" />
+                                                        <span className="truncate max-w-[200px]" title={formatMrpDisplay(po) || 'Linked'}>MRP: {formatMrpDisplay(po) || 'Linked'}</span>
                                                     </button>
                                                     {po.mrpPlan && typeof po.mrpPlan === 'object' && po.mrpPlan.isBOMOutdated && (
                                                         <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-100 text-amber-800 border border-amber-300 animate-pulse" title="Master FG BOM has changed. Click MRP to sync.">

@@ -3,9 +3,9 @@ import {
   X, Layers, Calendar, User, FileText, CheckCircle2, 
   Package, Clock, Check, Building2, Truck, ShieldCheck,
   RefreshCw, ChevronRight, ChevronDown, Download, Boxes, AlertTriangle, Cpu, Wrench,
-  Wallet, TrendingUp, IndianRupee, ReceiptIndianRupee, FileSpreadsheet, Loader2
+  Wallet, TrendingUp, IndianRupee, ReceiptIndianRupee, FileSpreadsheet, Loader2, Edit2
 } from 'lucide-react';
-import { apiGet, apiPost } from '@/src/lib/api';
+import { apiGet, apiPost, apiPut } from '@/src/lib/api';
 import { getCurrencySymbol } from '@/src/utils/currencyHelper';
 import { generateNestedBOMPDF } from '@/src/utils/generateNestedBOMPDF';
 import { exportMrpPlanPreviewToExcel } from '@/src/utils/mrpMatrixExcelHelper';
@@ -23,6 +23,9 @@ interface MRPDetailsModalProps {
 
 export default function MRPDetailsModal({ isOpen, onClose, mrpPlan, onPlanUpdated }: MRPDetailsModalProps) {
   const [currentPlan, setCurrentPlan] = useState(mrpPlan);
+  const [isEditingName, setIsEditingName] = useState(false);
+  const [nameDraft, setNameDraft] = useState('');
+  const [savingName, setSavingName] = useState(false);
   const [syncingBOM, setSyncingBOM] = useState(false);
   const [exportingExcel, setExportingExcel] = useState(false);
   const [loadingGRN, setLoadingGRN] = useState(false);
@@ -239,6 +242,25 @@ export default function MRPDetailsModal({ isOpen, onClose, mrpPlan, onPlanUpdate
     }
   };
 
+  const handleSavePlanName = async () => {
+    if (!currentPlan?._id || savingName) return;
+    const token = localStorage.getItem('token') || '';
+    try {
+      setSavingName(true);
+      const trimmed = nameDraft.trim();
+      const res = await apiPut(`/api/purchase/mrp/plan/${currentPlan._id}/name`, { planName: trimmed }, token);
+      const updatedPlan = res?.mrpPlan ? { ...currentPlan, planName: res.mrpPlan.planName } : { ...currentPlan, planName: trimmed };
+      setCurrentPlan(updatedPlan);
+      setIsEditingName(false);
+      if (onPlanUpdated) onPlanUpdated(updatedPlan);
+      window.dispatchEvent(new CustomEvent('mrpPlanUpdated', { detail: { planId: currentPlan._id, planName: updatedPlan.planName } }));
+    } catch (err) {
+      console.error('Failed to rename MRP plan:', err);
+    } finally {
+      setSavingName(false);
+    }
+  };
+
   if (!isOpen || !currentPlan) return null;
 
   const deduplicateReqs = (list: any[]) => {
@@ -335,9 +357,61 @@ export default function MRPDetailsModal({ isOpen, onClose, mrpPlan, onPlanUpdate
         <div className="p-4 sm:p-5 bg-white dark:bg-slate-900 text-slate-900 dark:text-white flex justify-between items-start shrink-0 border-b border-slate-200 dark:border-slate-800">
           <div className="min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
-              <span className="px-2.5 py-0.5 bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 rounded-lg text-xs font-mono font-bold">
-                {currentPlan.mrpNumber}
-              </span>
+              {isEditingName ? (
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    autoFocus
+                    value={nameDraft}
+                    onChange={(e) => setNameDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') handleSavePlanName();
+                      if (e.key === 'Escape') setIsEditingName(false);
+                    }}
+                    placeholder="Enter MRP Plan Name..."
+                    className="w-52 px-2.5 py-1 text-xs font-bold rounded-lg border border-indigo-400 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                  <button
+                    type="button"
+                    disabled={savingName}
+                    onClick={handleSavePlanName}
+                    className="p-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer disabled:opacity-50"
+                    title="Save Name"
+                  >
+                    <Check size={12} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setIsEditingName(false)}
+                    className="p-1 rounded-lg bg-slate-200 hover:bg-slate-300 dark:bg-slate-700 text-slate-700 dark:text-slate-200 cursor-pointer"
+                    title="Cancel"
+                  >
+                    <X size={12} />
+                  </button>
+                </div>
+              ) : (
+                <>
+                  {currentPlan.planName && (
+                    <span className="text-sm sm:text-base font-black text-slate-900 dark:text-white">
+                      {currentPlan.planName}
+                    </span>
+                  )}
+                  <span className="px-2.5 py-0.5 bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 rounded-lg text-xs font-mono font-bold">
+                    {currentPlan.mrpNumber}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNameDraft(currentPlan.planName || '');
+                      setIsEditingName(true);
+                    }}
+                    className="p-1 rounded-lg text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-950/60 transition-colors cursor-pointer"
+                    title={currentPlan.planName ? 'Rename MRP Plan' : 'Add MRP Plan Name'}
+                  >
+                    <Edit2 size={12} />
+                  </button>
+                </>
+              )}
               {currentPlan.isBOMOutdated && (
                 <span className="px-2 py-0.5 rounded-lg text-[10px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300 border border-amber-300 flex items-center gap-1 animate-pulse">
                   <RefreshCw size={10} /> BOM Changed
